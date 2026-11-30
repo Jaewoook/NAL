@@ -24,13 +24,15 @@ services:
       - data:/data
       - templates:/templates
       # Git-managed branding assets. In authentik: System > Brands > edit brand:
-      # - "Branding logo" > `branding/logo.svg` (or `/media/public/branding/logo.svg`)
+      # - "Branding logo" > `branding/logo-%(theme)s.svg` (or `branding/logo.svg`)
       # - "Branding favicon" > `branding/favicon.svg` (or `/media/public/branding/favicon.svg`)
       # - "Default flow background" > `branding/bg_signin.jpg`
       # - "Custom CSS" > loaded directly into Brand via ak shell or System > Brands
       # - "App icons" > `apps/<app_name>.<svg|png>` (or `/media/public/apps/<app_name>.<svg|png>`)
       - ./assets/images/bg_signin.jpg:/data/media/public/branding/bg_signin.jpg:ro
       - ./assets/images/logo.svg:/data/media/public/branding/logo.svg:ro
+      - ./assets/images/logo-light.svg:/data/media/public/branding/logo-light.svg:ro
+      - ./assets/images/logo.svg:/data/media/public/branding/logo-dark.svg:ro
       - ./assets/images/logo.png:/data/media/public/branding/logo.png:ro
       - ./assets/images/favicon.svg:/data/media/public/branding/favicon.svg:ro
       - ./assets/images/favicon.png:/data/media/public/branding/favicon.png:ro

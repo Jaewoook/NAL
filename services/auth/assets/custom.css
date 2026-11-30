@@ -4,21 +4,21 @@
    Dual-Theme Token Architecture:
      - Light Mode: Clean Warm White / Slate with Radiant Amber Accents
      - Dark Mode:  Deep Obsidian & Amber Glow
-     - Sign-In / Flow Pages: Always Obsidian Card & Wallpaper Backdrop
+     - Sign-In / Flow Pages: Adaptive Card & Wallpaper Backdrop (matches OS/theme & Turnstile)
 
    Table of Contents:
-     1. Brand Palette, Flow Tokens & PatternFly / Authentik Variable Mappings
+     1. Brand Palette & PatternFly / Authentik Variable Mappings
      2. Semantic Theme Tokens (Light Defaults & Dark Overrides)
      3. Universal Components (Primary Buttons, Toolbars, Card Grids, Sidebar Version)
      4. Dashboard Layout & Navigation (Page, Navbar, Sidebar, Titles, Breadcrumbs)
      5. Dashboard Surfaces & Data (Cards, Enterprise Cards, Tables, Modals, Tabs, Chips, Alerts)
      6. Dashboard Forms & Secondary Controls (Inputs, Selects, Buttons, Dropdowns)
-     7. Sign-In & Flow Interface (Wallpaper, Obsidian Card, Flow Inputs, Turnstile, Mobile)
+     7. Sign-In & Flow Interface (Wallpaper, Adaptive Card, Flow Inputs, Turnstile, Mobile)
      8. Status Badges, Labels & Scrollbars
    ========================================================================== */
 
 /* --------------------------------------------------------------------------
-   1. Brand Palette, Flow Tokens & PatternFly / Authentik Variable Mappings
+   1. Brand Palette & PatternFly / Authentik Variable Mappings
    -------------------------------------------------------------------------- */
 :root {
     /* Brand Amber Palette */
@@ -37,19 +37,6 @@
     --nal-text-subtle: #64748b;
     --nal-accent-soft-hover: rgba(245, 158, 11, 0.08);
     --nal-accent-soft-active: rgba(245, 158, 11, 0.12);
-
-    /* Sign-In / Flow Obsidian Palette (Always Dark) */
-    --nal-flow-bg-backdrop: #080a0f;
-    --nal-flow-bg-card: #0d1017;
-    --nal-flow-bg-input: #141822;
-    --nal-flow-bg-input-focus: #181d2a;
-    --nal-flow-bg-input-hover: #1c2230;
-    --nal-flow-border-input: #232b3c;
-    --nal-flow-text-heading: #f8fafc;
-    --nal-flow-text-body: #e2e8f0;
-    --nal-flow-text-label: #cbd5e1;
-    --nal-flow-text-muted: #94a3b8;
-    --nal-flow-text-placeholder: #64748b;
 
     /* Authentik Brand Accent */
     --ak-accent: var(--nal-amber-500) !important;
@@ -217,6 +204,28 @@ html[data-theme="light"],
     --nal-label-red: #dc2626;
     --nal-scrollbar-track: #f1f5f9;
     --nal-scrollbar-thumb: #cbd5e1;
+
+    /* Sign-In / Flow Card (Light Mode) */
+    --nal-flow-bg-backdrop: #e2e8f0;
+    --nal-flow-bg-overlay: linear-gradient(rgba(15, 23, 42, 0.25), rgba(15, 23, 42, 0.42));
+    --nal-flow-bg-card: #ffffff;
+    --nal-flow-border-card: rgba(15, 23, 42, 0.08);
+    --nal-flow-border-card-top: rgba(245, 158, 11, 0.7);
+    --nal-flow-shadow-card:
+        0 20px 45px -10px rgba(15, 23, 42, 0.22),
+        0 4px 16px -4px rgba(15, 23, 42, 0.1);
+    --nal-flow-logo-shadow: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.08));
+    --nal-flow-bg-input: #f8fafc;
+    --nal-flow-bg-input-focus: #ffffff;
+    --nal-flow-bg-input-hover: #f1f5f9;
+    --nal-flow-border-input: #cbd5e1;
+    --nal-flow-text-heading: #0f172a;
+    --nal-flow-text-body: #1e293b;
+    --nal-flow-text-label: #334155;
+    --nal-flow-text-muted: #475569;
+    --nal-flow-text-placeholder: #94a3b8;
+    --nal-flow-focus-text: #0f172a;
+    --nal-flow-color-scheme: light;
 }
 
 html.pf-theme-dark,
@@ -305,6 +314,29 @@ html[data-theme="dark"],
     --nal-label-red: #f87171;
     --nal-scrollbar-track: #080a0f;
     --nal-scrollbar-thumb: #1c2333;
+
+    /* Sign-In / Flow Card (Dark Mode — Obsidian & Amber Glow) */
+    --nal-flow-bg-backdrop: #080a0f;
+    --nal-flow-bg-overlay: linear-gradient(rgba(8, 10, 15, 0.72), rgba(8, 10, 15, 0.82));
+    --nal-flow-bg-card: #0d1017;
+    --nal-flow-border-card: rgba(255, 255, 255, 0.08);
+    --nal-flow-border-card-top: rgba(245, 158, 11, 0.4);
+    --nal-flow-shadow-card:
+        0 0 0 1px rgba(0, 0, 0, 0.8),
+        0 24px 50px -10px rgba(0, 0, 0, 0.9),
+        0 0 40px -10px rgba(245, 158, 11, 0.08);
+    --nal-flow-logo-shadow: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.7));
+    --nal-flow-bg-input: #141822;
+    --nal-flow-bg-input-focus: #181d2a;
+    --nal-flow-bg-input-hover: #1c2230;
+    --nal-flow-border-input: #232b3c;
+    --nal-flow-text-heading: #f8fafc;
+    --nal-flow-text-body: #e2e8f0;
+    --nal-flow-text-label: #cbd5e1;
+    --nal-flow-text-muted: #94a3b8;
+    --nal-flow-text-placeholder: #64748b;
+    --nal-flow-focus-text: #ffffff;
+    --nal-flow-color-scheme: dark;
 }
 
 /* --------------------------------------------------------------------------
@@ -936,7 +968,7 @@ footer[aria-label="authentik information"] button:hover :is([part~="product-vers
 }
 
 /* --------------------------------------------------------------------------
-   7. Sign-In & Flow Interface (Always Obsidian & Amber Glow)
+   7. Sign-In & Flow Interface (Adaptive Light / Dark Card & Wallpaper)
    -------------------------------------------------------------------------- */
 
 /* Wallpaper Backdrop */
@@ -966,7 +998,7 @@ body.pf-c-background-image {
     background-color: var(--nal-flow-bg-backdrop) !important;
     background-image:
         radial-gradient(ellipse 70% 45% at 50% 0%, rgba(245, 158, 11, 0.12) 0%, transparent 70%),
-        linear-gradient(rgba(8, 10, 15, 0.72), rgba(8, 10, 15, 0.82)),
+        var(--nal-flow-bg-overlay),
         var(--ak-global--background-image, none) !important;
     background-size: cover !important;
     background-position: center center !important;
@@ -980,16 +1012,13 @@ body.pf-c-background-image {
     --ak-c-login--BackgroundColorOverlay: transparent !important;
 }
 
-/* Obsidian Authentication Card */
+/* Adaptive Authentication Card */
 :is(.pf-c-login__main, .pf-c-login .pf-c-card, ak-flow-executor .pf-c-card) {
     background: var(--nal-flow-bg-card) !important;
     border-radius: 16px !important;
-    border: 1px solid rgba(255, 255, 255, 0.08) !important;
-    border-top: 1px solid rgba(245, 158, 11, 0.4) !important;
-    box-shadow:
-        0 0 0 1px rgba(0, 0, 0, 0.8),
-        0 24px 50px -10px rgba(0, 0, 0, 0.9),
-        0 0 40px -10px rgba(245, 158, 11, 0.08) !important;
+    border: 1px solid var(--nal-flow-border-card) !important;
+    border-top: 2px solid var(--nal-flow-border-card-top) !important;
+    box-shadow: var(--nal-flow-shadow-card) !important;
     padding: 2rem 1.75rem !important;
     max-width: 440px !important;
     width: 100% !important;
@@ -1025,7 +1054,7 @@ body.pf-c-background-image {
     max-height: 52px !important;
     width: auto !important;
     margin: 0 auto !important;
-    filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.7));
+    filter: var(--nal-flow-logo-shadow);
 }
 
 /* Flow Typography */
@@ -1048,7 +1077,7 @@ body.pf-c-background-image {
     font-size: 0.875rem !important;
 }
 
-/* Flow Custom Properties (Cascade into Web Components & Shadow Roots, forcing Obsidian palette) */
+/* Flow Custom Properties (Cascade into Web Components & Shadow Roots) */
 :is(
     .pf-c-login,
     .pf-c-login__main,
@@ -1067,17 +1096,6 @@ body.pf-c-background-image {
     --pf-c-form-control--BorderColor: var(--nal-flow-border-input) !important;
     --pf-c-form-control--focus--BorderColor: var(--nal-amber-500) !important;
     --pf-c-form-control--placeholder--Color: var(--nal-flow-text-placeholder) !important;
-
-    /* Always use dark-surface alert contrast inside the Obsidian flow card */
-    --nal-alert-danger-bg: rgba(239, 68, 68, 0.12);
-    --nal-alert-danger-border: rgba(239, 68, 68, 0.3);
-    --nal-alert-danger-text: #fca5a5;
-    --nal-alert-warning-bg: rgba(245, 158, 11, 0.12);
-    --nal-alert-warning-border: rgba(245, 158, 11, 0.3);
-    --nal-alert-warning-text: var(--nal-amber-200);
-    --nal-alert-success-bg: rgba(16, 185, 129, 0.12);
-    --nal-alert-success-border: rgba(16, 185, 129, 0.3);
-    --nal-alert-success-text: #86efac;
 }
 
 /* Flow Form Inputs */
@@ -1105,8 +1123,8 @@ body.pf-c-background-image {
 :host(ak-flow-input-password) :is(input, textarea, select, .pf-c-form-control):focus {
     background: var(--nal-flow-bg-input-focus) !important;
     border-color: var(--nal-amber-500) !important;
-    color: #ffffff !important;
-    -webkit-text-fill-color: #ffffff !important;
+    color: var(--nal-flow-focus-text) !important;
+    -webkit-text-fill-color: var(--nal-flow-focus-text) !important;
     outline: none !important;
     box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22) !important;
 }
@@ -1169,7 +1187,7 @@ body.pf-c-background-image {
 
 :is(.pf-c-login, .pf-c-login__main, ak-flow-executor) .pf-c-input-group .pf-c-button:hover,
 :host(ak-flow-input-password) .pf-c-input-group .pf-c-button:hover {
-    color: var(--nal-amber-400) !important;
+    color: var(--nal-accent) !important;
     background-color: var(--nal-flow-bg-input-hover) !important;
 }
 
@@ -1216,6 +1234,8 @@ ak-stage-captcha,
     border: none !important;
     margin: 0 auto !important;
     border-radius: 8px !important;
+    background-color: var(--nal-flow-bg-card) !important;
+    color-scheme: var(--nal-flow-color-scheme) !important;
     box-sizing: border-box !important;
 }
 
