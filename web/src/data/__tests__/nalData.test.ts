@@ -67,11 +67,11 @@ describe('NAL static data integrity & privacy', () => {
       HARDWARE_NODES,
       LAB_SERVICES,
     });
-    expect(serialized).not.toMatch(/home\.jaewook\.me/i);
-    expect(serialized).not.toMatch(/172\.22\./);
-    expect(serialized).not.toMatch(/backblaze/i);
+    expect(serialized).not.toMatch(/jaewook\.me/i);
+    expect(serialized).not.toMatch(/172\.22\.|192\.168\./);
+    expect(serialized).not.toMatch(/backblaze|rclone|\bb2:/i);
     expect(serialized).not.toMatch(
-      /https?:\/\/(auth|llm|aigateway|virt|remote|securityhub|code-review|storage|nginx)\.jaewook\.dev/i
+      /(auth|llm|aigateway|virt|remote|securityhub|code-review|storage|nginx|dns|omlx|ha)\.jaewook\.dev/i
     );
   });
 

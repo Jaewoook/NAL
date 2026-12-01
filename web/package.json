@@ -14,9 +14,12 @@
     "verify": "biome check . && tsc --noEmit && vitest run"
   },
   "dependencies": {
+    "clsx": "^2.1.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "roughjs": "^4.6.6"
+    "rough-notation": "^0.5.1",
+    "roughjs": "^4.6.6",
+    "tailwind-merge": "^3.7.2"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

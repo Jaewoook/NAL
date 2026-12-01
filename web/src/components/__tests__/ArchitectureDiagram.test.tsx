@@ -58,4 +58,15 @@ describe('ArchitectureDiagram', () => {
     fireEvent.click(screen.getByRole('button', { name: /Security & Monitoring/i }));
     expect(screen.getByTestId('edge-axis-atlas-left-arrow')).toBeInTheDocument();
   });
+
+  it('deselects on second click and restores focus to heading on Clear (Esc)', () => {
+    const onSelectId = vi.fn();
+    render(<ArchitectureDiagram selectedId="ai-gateway" onSelectId={onSelectId} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /AI Gateway/i }));
+    expect(onSelectId).toHaveBeenCalledWith(null);
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear \(Esc\)/i }));
+    expect(document.activeElement).toBe(document.getElementById('architecture-heading'));
+  });
 });

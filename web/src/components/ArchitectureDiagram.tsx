@@ -7,6 +7,7 @@ import {
   getFlowLabel,
   TRAFFIC_FLOWS,
 } from '../data/architecture';
+import { cn } from '../lib/cn';
 import type { DiagramComponent, DiagramNode, FlowId } from '../types/nal';
 import { SketchBox } from './SketchBox';
 
@@ -49,9 +50,10 @@ function HostZoneCard({
     <div
       data-testid={`diagram-node-${node.id}`}
       data-dimmed={isDimmed ? 'true' : 'false'}
-      className={`flex flex-col transition-opacity duration-200 motion-reduce:transition-none ${
-        isDimmed ? 'opacity-40' : 'opacity-100'
-      }`}
+      className={cn(
+        'flex flex-col transition-opacity duration-200 motion-reduce:transition-none',
+        isDimmed ? 'opacity-70' : 'opacity-100'
+      )}
     >
       <SketchBox
         seed={seed}
@@ -68,15 +70,16 @@ function HostZoneCard({
             type="button"
             onClick={() => onToggleNode(node.id)}
             aria-pressed={isSelected}
-            className="w-full rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+            className="w-full rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2"
           >
             <span className="flex items-baseline justify-between gap-2">
               <span className="text-base font-bold text-[#1D1D1F]">{node.name}</span>
               {node.badgeText && (
                 <span
-                  className={`font-mono-spec text-[11px] ${
+                  className={cn(
+                    'font-mono-spec text-[11px]',
                     node.badgeAccent ? 'text-[#005BB5]' : 'text-[#6E6E73]'
-                  }`}
+                  )}
                 >
                   {node.badgeText}
                 </span>
@@ -187,9 +190,10 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
         onClick={() => onSelectId(selected ? null : comp.id)}
         aria-pressed={selected}
         data-dimmed={dimmed ? 'true' : 'false'}
-        className={`w-full rounded-xl text-left transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] motion-reduce:transform-none motion-reduce:transition-none ${
-          dimmed ? 'opacity-40' : 'opacity-100 hover:-translate-y-0.5'
-        }`}
+        className={cn(
+          'w-full rounded-xl text-left transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2 motion-reduce:transform-none motion-reduce:transition-none',
+          dimmed ? 'opacity-70' : 'opacity-100 hover:-translate-y-0.5'
+        )}
       >
         <SketchBox
           as="span"
@@ -249,7 +253,7 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
               type="button"
               onClick={() => setActiveFlow(flow.id)}
               aria-pressed={isActive}
-              className="rounded-full transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] motion-reduce:transform-none motion-reduce:transition-none"
+              className="rounded-full transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2 motion-reduce:transform-none motion-reduce:transition-none"
             >
               <SketchBox
                 as="span"
@@ -260,9 +264,10 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
                 roughness={1.05}
                 radius={20}
                 padding={2}
-                contentClassName={`px-4 py-1.5 text-xs font-semibold sm:text-sm ${
+                contentClassName={cn(
+                  'px-4 py-1.5 text-xs font-semibold sm:text-sm',
                   isActive ? 'text-[#005BB5]' : 'text-[#1D1D1F]'
-                }`}
+                )}
               >
                 {flow.label}
               </SketchBox>
@@ -291,9 +296,10 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
           className="hidden lg:flex lg:flex-col lg:items-center lg:justify-center"
         >
           <span
-            className={`font-mono-spec mb-1 text-center text-[9px] leading-tight font-medium ${
+            className={cn(
+              'font-mono-spec mb-1 text-center text-[9px] leading-tight font-medium',
               ingressEdgeActive ? 'text-[#005BB5]' : 'text-[#8E8E93] opacity-50'
-            }`}
+            )}
           >
             {ingressEdge?.label}
           </span>
@@ -304,7 +310,7 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
               strokeWidth={ingressEdgeActive ? 2 : 1.4}
               strokeDasharray="6 5"
               strokeLinecap="round"
-              className={ingressEdgeActive ? 'ink-flow-active' : 'opacity-40'}
+              className={cn(ingressEdgeActive ? 'ink-flow-active' : 'opacity-40')}
             />
             <path
               d="M 44 16 L 52 22 L 44 28"
@@ -312,7 +318,7 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
               strokeWidth={ingressEdgeActive ? 2 : 1.4}
               strokeLinecap="round"
               strokeLinejoin="round"
-              className={ingressEdgeActive ? '' : 'opacity-40'}
+              className={cn(!ingressEdgeActive && 'opacity-40')}
             />
           </svg>
         </div>
@@ -336,9 +342,10 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
         >
           <div className="flex flex-col items-center">
             <span
-              className={`font-mono-spec mb-1 text-center text-[10px] leading-tight font-medium ${
+              className={cn(
+                'font-mono-spec mb-1 text-center text-[10px] leading-tight font-medium',
                 topAxisToAtlasActive ? 'text-[#005BB5]' : 'text-[#8E8E93] opacity-50'
-              }`}
+              )}
             >
               {activeAxisAtlasEdge?.label}
             </span>
@@ -349,7 +356,7 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
                 strokeWidth={topAxisToAtlasActive ? 2.1 : 1.4}
                 strokeDasharray="6 5"
                 strokeLinecap="round"
-                className={topAxisToAtlasActive ? 'ink-flow-active' : 'opacity-40'}
+                className={cn(topAxisToAtlasActive ? 'ink-flow-active' : 'opacity-40')}
               />
               {topAxisToAtlasBidirectional && (
                 <path
@@ -367,7 +374,7 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
                 strokeWidth={topAxisToAtlasActive ? 2.1 : 1.4}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className={topAxisToAtlasActive ? '' : 'opacity-40'}
+                className={cn(!topAxisToAtlasActive && 'opacity-40')}
               />
             </svg>
           </div>
@@ -380,7 +387,7 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
                 strokeWidth={storageEdgeActive ? 2 : 1.4}
                 strokeDasharray="6 5"
                 strokeLinecap="round"
-                className={storageEdgeActive ? 'ink-flow-active' : 'opacity-40'}
+                className={cn(storageEdgeActive ? 'ink-flow-active' : 'opacity-40')}
               />
               <path
                 d="M 78 44 L 88 53 L 76 56"
@@ -388,13 +395,14 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
                 strokeWidth={storageEdgeActive ? 2 : 1.4}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className={storageEdgeActive ? '' : 'opacity-40'}
+                className={cn(!storageEdgeActive && 'opacity-40')}
               />
             </svg>
             <span
-              className={`font-mono-spec -mt-1 text-center text-[10px] leading-tight font-medium ${
+              className={cn(
+                'font-mono-spec -mt-1 text-center text-[10px] leading-tight font-medium',
                 storageEdgeActive ? 'text-[#005BB5]' : 'text-[#8E8E93] opacity-50'
-              }`}
+              )}
             >
               {storageEdge?.label}
             </span>
@@ -462,7 +470,7 @@ export function ArchitectureDiagram({ selectedId, onSelectId }: ArchitectureDiag
                   ref={clearButtonRef}
                   type="button"
                   onClick={handleClearSelection}
-                  className="font-mono-spec rounded-full px-2.5 py-0.5 text-[11px] font-medium text-[#6E6E73] transition-colors hover:bg-[#1D1D1F]/5 hover:text-[#1D1D1F] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                  className="font-mono-spec rounded-full px-2.5 py-0.5 text-[11px] font-medium text-[#6E6E73] transition-colors hover:bg-[#1D1D1F]/5 hover:text-[#1D1D1F] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2 motion-reduce:transition-none"
                 >
                   Clear (Esc)
                 </button>

@@ -12,7 +12,7 @@ export function Hero() {
           href={GITHUB_REPO_URL}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-[#F5F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+          className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-[#F5F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2 motion-reduce:transition-none"
         >
           <span>GitHub</span>
           <span aria-hidden="true" className="text-xs text-[#6E6E73]">
@@ -61,7 +61,7 @@ export function Hero() {
         <div className="mt-9 flex flex-wrap items-center justify-center gap-3.5">
           <a
             href="#architecture"
-            className="inline-flex items-center gap-2 rounded-full bg-[#0071E3] px-6 py-3 text-sm font-semibold text-white shadow-sm transition-all hover:bg-[#005BB5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2"
+            className="inline-flex items-center gap-2 rounded-full bg-[#0071E3] px-6 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#005BB5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2 motion-reduce:transition-none"
           >
             <span>Explore Architecture</span>
             <span aria-hidden="true">↓</span>
@@ -71,7 +71,7 @@ export function Hero() {
             href={GITHUB_REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+            className="rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2"
           >
             <SketchBox
               as="span"
@@ -82,7 +82,7 @@ export function Hero() {
               roughness={1.1}
               radius={22}
               padding={2}
-              contentClassName="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-semibold text-[#1D1D1F] transition-colors hover:text-[#005BB5]"
+              contentClassName="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-semibold text-[#1D1D1F] transition-colors hover:text-[#005BB5] motion-reduce:transition-none"
             >
               <span>View on GitHub</span>
               <span aria-hidden="true" className="text-xs">

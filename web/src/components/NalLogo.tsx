@@ -1,15 +1,19 @@
 import { SITE_URL } from '../data/labServices';
+import { cn } from '../lib/cn';
 
 export interface NalLogoProps {
   className?: string;
 }
 
-export function NalLogo({ className = '' }: NalLogoProps) {
+export function NalLogo({ className }: NalLogoProps) {
   return (
     <a
       href={SITE_URL}
       aria-label="NAL — Network Attached Laboratory"
-      className={`group inline-flex items-center gap-3 rounded-xl py-1 pr-2 text-left transition-opacity hover:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${className}`}
+      className={cn(
+        'group inline-flex items-center gap-3 rounded-xl py-1 pr-2 text-left transition-opacity hover:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]',
+        className
+      )}
     >
       <svg
         viewBox="0 0 68 68"

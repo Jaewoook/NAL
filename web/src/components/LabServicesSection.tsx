@@ -1,4 +1,5 @@
 import { LAB_SERVICES } from '../data/labServices';
+import { SketchAnnotation } from './SketchAnnotation';
 import { SketchBox } from './SketchBox';
 import { LabServiceThumbnail } from './SketchIllustrations';
 
@@ -14,22 +15,17 @@ export function LabServicesSection() {
           id="lab-services-heading"
           className="inline-block text-3xl font-extrabold tracking-tight text-[#1D1D1F] sm:text-4xl"
         >
-          Lab Services
-          <svg
-            viewBox="0 0 180 12"
-            fill="none"
-            className="mt-1 h-2.5 w-40 text-[#0071E3]"
-            aria-hidden="true"
+          <SketchAnnotation
+            type="underline"
+            color="#0071E3"
+            strokeWidth={2.4}
+            padding={3}
+            animationDuration={550}
           >
-            <path
-              d="M 2 7 C 46 3, 128 3, 178 8"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-            />
-          </svg>
+            Lab Services
+          </SketchAnnotation>
         </h2>
-        <p className="mt-2 max-w-2xl text-sm text-[#6E6E73] sm:text-base">
+        <p className="mt-3 max-w-2xl text-sm text-[#6E6E73] sm:text-base">
           Public services and websites served through NAL&apos;s ingress gateway, separate from
           private internal lab components.
         </p>
@@ -70,7 +66,7 @@ export function LabServicesSection() {
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label={`${service.ctaLabel} — ${service.name}`}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#005BB5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#005BB5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2 motion-reduce:transition-none"
                 >
                   <span>{service.ctaLabel}</span>
                   <span aria-hidden="true">↗</span>

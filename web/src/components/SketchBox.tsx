@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef } from 'react';
 import rough from 'roughjs';
+import { cn } from '../lib/cn';
 
 export interface SketchBoxProps {
   children: ReactNode;
@@ -12,12 +13,9 @@ export interface SketchBoxProps {
   roughness?: number;
   bowing?: number;
   seed?: number;
-  dashed?: boolean;
   radius?: number;
   padding?: number;
 }
-
-const DISPLAY_UTILITY_RE = /\b(inline-flex|flex|inline-grid|grid|inline-block|block)\b/;
 
 function roundedRectPath(x: number, y: number, w: number, h: number, r: number): string {
   const rr = Math.min(r, w / 2, h / 2);
@@ -38,15 +36,14 @@ function roundedRectPath(x: number, y: number, w: number, h: number, r: number):
 export function SketchBox({
   children,
   as = 'div',
-  className = '',
-  contentClassName = '',
+  className,
+  contentClassName,
   stroke = '#1D1D1F',
   fill,
   strokeWidth = 1.6,
   roughness = 1.2,
   bowing = 1.1,
   seed = 42,
-  dashed = false,
   radius = 16,
   padding = 4,
 }: SketchBoxProps) {
@@ -95,7 +92,6 @@ export function SketchBox({
         roughness,
         bowing,
         seed,
-        strokeLineDash: dashed ? [7, 5] : undefined,
         disableMultiStroke: false,
       });
       svg.appendChild(sketchNode);
@@ -115,20 +111,18 @@ export function SketchBox({
     return () => {
       observer.disconnect();
     };
-  }, [stroke, fill, strokeWidth, roughness, bowing, seed, dashed, radius, padding]);
+  }, [stroke, fill, strokeWidth, roughness, bowing, seed, radius, padding]);
 
   const Wrapper = as;
-  const outerDisplay = as === 'span' && !DISPLAY_UTILITY_RE.test(className) ? 'block' : '';
-  const innerDisplay = as === 'span' && !DISPLAY_UTILITY_RE.test(contentClassName) ? 'block' : '';
 
   return (
-    <Wrapper ref={containerRef} className={`relative ${outerDisplay} ${className}`.trim()}>
+    <Wrapper ref={containerRef} className={cn('relative', as === 'span' && 'block', className)}>
       <svg
         ref={svgRef}
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
       />
-      <Wrapper className={`relative z-10 ${innerDisplay} ${contentClassName}`.trim()}>
+      <Wrapper className={cn('relative z-10', as === 'span' && 'block', contentClassName)}>
         {children}
       </Wrapper>
     </Wrapper>

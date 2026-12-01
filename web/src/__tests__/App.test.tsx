@@ -11,6 +11,7 @@ describe('NAL App integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Inspect Atlas in architecture/i }));
     expect(screen.getByTestId('field-note-inspector')).toHaveTextContent(/Atlas/i);
+    expect(document.activeElement).toBe(document.getElementById('architecture-heading'));
 
     // Aegis has no diagram node button and does not corrupt diagram selection
     expect(screen.queryByRole('button', { name: /Inspect Aegis/i })).not.toBeInTheDocument();

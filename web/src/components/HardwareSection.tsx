@@ -1,11 +1,15 @@
 import { HARDWARE_NODES } from '../data/hardware';
+import { prefersReducedMotion } from '../lib/motion';
 import type { HardwareNode } from '../types/nal';
+import { SketchAnnotation } from './SketchAnnotation';
 import { SketchBox } from './SketchBox';
 import { HardwareSketch } from './SketchIllustrations';
 
 export interface HardwareSectionProps {
   onFocusNode: (nodeId: string) => void;
 }
+
+const STAT_PADDING: [number, number] = [2, 6];
 
 const FINISH_FILLS: Record<HardwareNode['finishTint'], string> = {
   'space-gray': '#F5F5F7',
@@ -19,14 +23,14 @@ export function HardwareSection({ onFocusNode }: HardwareSectionProps) {
     onFocusNode(diagramNodeId);
     const target = document.getElementById('architecture');
     if (target && typeof target.scrollIntoView === 'function') {
-      const prefersReducedMotion =
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       target.scrollIntoView({
-        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
         block: 'start',
       });
+    }
+    const heading = document.getElementById('architecture-heading');
+    if (heading && typeof heading.focus === 'function') {
+      heading.focus({ preventScroll: true });
     }
   };
 
@@ -71,25 +75,19 @@ export function HardwareSection({ onFocusNode }: HardwareSectionProps) {
 
               <div className="mt-2 text-center">
                 <h3 className="text-base font-bold text-[#1D1D1F]">{node.name}</h3>
-                <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5 text-xs font-medium text-[#6E6E73]">
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2 text-xs font-medium text-[#6E6E73]">
                   <span>{node.subtitle}</span>
                   {node.highlightStat && (
-                    <span className="font-mono-spec relative inline-flex items-center justify-center px-2.5 py-0.5 text-[11px] font-semibold text-[#005BB5]">
-                      <svg
-                        viewBox="0 0 64 28"
-                        fill="none"
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-                      >
-                        <path
-                          d="M 10 5 C 24 1, 52 2, 58 11 C 63 20, 44 27, 22 25 C 6 24, 1 16, 6 9 C 9 5, 16 4, 24 4"
-                          stroke="#0071E3"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                      <span>{node.highlightStat}</span>
-                    </span>
+                    <SketchAnnotation
+                      type="circle"
+                      color="#0071E3"
+                      strokeWidth={1.5}
+                      padding={STAT_PADDING}
+                      animationDuration={600}
+                      className="font-mono-spec text-[11px] font-semibold text-[#005BB5]"
+                    >
+                      {node.highlightStat}
+                    </SketchAnnotation>
                   )}
                 </div>
               </div>
@@ -132,7 +130,7 @@ export function HardwareSection({ onFocusNode }: HardwareSectionProps) {
                     }
                   }}
                   aria-label={`Inspect ${node.shortName} in architecture`}
-                  className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold text-[#005BB5] transition-colors hover:bg-[#0071E3]/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                  className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold text-[#005BB5] transition-colors hover:bg-[#0071E3]/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2 motion-reduce:transition-none"
                 >
                   <span>Inspect in diagram</span>
                   <span aria-hidden="true">↑</span>
