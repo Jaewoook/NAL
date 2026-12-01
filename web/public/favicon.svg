@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <circle cx="32" cy="32" r="29" fill="#FFFFFF" stroke="#1D1D1F" stroke-width="2.5" stroke-dasharray="180 4" />
+  <circle cx="32" cy="32" r="26.5" stroke="#0071E3" stroke-width="1" stroke-opacity="0.35" />
+  <!-- N -->
+  <path d="M16 44 L16 21 L26 43 L34 20 L42 43 L42 21" stroke="#1D1D1F" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- L base -->
+  <path d="M42 43 L51 43" stroke="#14B8A6" stroke-width="2.4" stroke-linecap="round" />
+  <!-- A crossbar -->
+  <path d="M28 34 L40 34" stroke="#0071E3" stroke-width="2.4" stroke-linecap="round" />
+  <!-- Node dots -->
+  <circle cx="16" cy="21" r="2.6" fill="#FFFFFF" stroke="#6366F1" stroke-width="2" />
+  <circle cx="16" cy="44" r="2.6" fill="#6366F1" />
+  <circle cx="26" cy="43" r="2.6" fill="#0071E3" />
+  <circle cx="34" cy="20" r="3" fill="#F59E0B" />
+  <circle cx="34" cy="34" r="2.8" fill="#0071E3" stroke="#FFFFFF" stroke-width="1" />
+  <circle cx="42" cy="21" r="2.6" fill="#FFFFFF" stroke="#14B8A6" stroke-width="2" />
+  <circle cx="42" cy="43" r="2.6" fill="#14B8A6" />
+  <circle cx="51" cy="43" r="2.8" fill="#F59E0B" />
+</svg>

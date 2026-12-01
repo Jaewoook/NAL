@@ -1,0 +1,68 @@
+import type { HardwareNode } from '../types/nal';
+
+export const HARDWARE_NODES: HardwareNode[] = [
+  {
+    id: 'axis',
+    name: 'Apple Mac Mini (Axis)',
+    shortName: 'Axis',
+    subtitle: 'Mac Mini M2 · 16GB',
+    role: 'Ingress Gateway & Container Virtualization Host',
+    illustration: 'mac-mini',
+    finishTint: 'space-gray',
+    diagramNodeId: 'axis',
+    specs: {
+      processor: 'Apple M2',
+      memory: '16GB Unified Memory',
+      storage: '256GB SSD',
+      network: '1Gbps wired Ethernet',
+    },
+  },
+  {
+    id: 'atlas',
+    name: 'Apple Mac Studio (Atlas)',
+    shortName: 'Atlas',
+    subtitle: 'Mac Studio M5 Max',
+    highlightStat: '128GB',
+    role: 'Dedicated Local AI Compute Server',
+    illustration: 'mac-studio',
+    finishTint: 'sky-blue',
+    diagramNodeId: 'atlas',
+    specs: {
+      processor: 'Apple M5 Max',
+      memory: '128GB Unified Memory',
+      storage: '1TB SSD',
+      network: '2.5Gbps wired Ethernet',
+    },
+  },
+  {
+    id: 'nas',
+    name: 'Synology DS925+',
+    shortName: 'Synology DS925+',
+    subtitle: '8GB ECC · 32TB',
+    role: 'Central Persistence & Storage (NAS)',
+    illustration: 'synology-nas',
+    finishTint: 'soft-purple',
+    diagramNodeId: 'nas',
+    specs: {
+      processor: 'AMD Ryzen V1500B',
+      memory: '8GB ECC',
+      storage: '32TB HDD (RAID 5)',
+      network: '2.5Gbps wired Ethernet',
+    },
+  },
+  {
+    id: 'aegis',
+    name: 'Raspberry Pi 3B+ (Aegis)',
+    shortName: 'Aegis',
+    subtitle: 'Raspberry Pi 3B+ · Edge DNS',
+    role: 'Edge & Auxiliary DNS Node',
+    illustration: 'raspberry-pi',
+    finishTint: 'starlight',
+    specs: {
+      processor: 'Broadcom BCM2837B0 (ARM64)',
+      memory: '1GB LPDDR2',
+      storage: 'microSD',
+      network: 'Wired Ethernet (Gigabit over USB 2.0)',
+    },
+  },
+];
