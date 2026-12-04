@@ -181,6 +181,13 @@ Start, stop, or restart one or more services with:
       <td>Stable</td>
     </tr>
     <tr>
+      <td>Atlas LLM MCP</td>
+      <td align="center">Tool</td>
+      <td align="center">N/A</td>
+      <td>Local stdio agentic MCP client &amp; <code>/atlas-llm</code> slash command bridging Antigravity, Claude Code, and Codex to Atlas models via AI Gateway, distributed via GitHub Releases (<a href="./tools/atlas-llm-mcp"><code>tools/atlas-llm-mcp</code></a>)</td>
+      <td>Experimental</td>
+    </tr>
+    <tr>
       <td>oMLX</td>
       <td align="center">Daemon</td>
       <td align="center"><a href="https://omlx.home.jaewook.me">https://omlx.home.jaewook.me</a></td>

@@ -1,0 +1,72 @@
+name: Atlas LLM MCP CI & Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/atlas-llm-mcp/**'
+      - '.github/workflows/atlas-llm-mcp-release.yml'
+    tags:
+      - 'atlas-llm-mcp-v*'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/atlas-llm-mcp/**'
+      - '.github/workflows/atlas-llm-mcp-release.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create/update (e.g. atlas-llm-mcp-v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    name: Test & Build Wheel
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install package and build dependencies
+        run: |
+          python3 -m pip install --upgrade pip setuptools wheel
+          python3 -m pip install -e tools/atlas-llm-mcp
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tools/atlas-llm-mcp/tests -v
+
+      - name: Build release artifacts
+        run: |
+          mkdir -p dist
+          python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir dist tools/atlas-llm-mcp
+          cp tools/atlas-llm-mcp/install.sh dist/install.sh
+          cp tools/atlas-llm-mcp/skill/SKILL.md dist/SKILL.md
+          (cd dist && sha256sum atlas_llm_mcp-*.whl install.sh SKILL.md > SHA256SUMS.txt)
+          ls -la dist
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/atlas-llm-mcp-v') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "Atlas LLM MCP ${TAG#atlas-llm-mcp-}" \
+              --generate-notes
+          fi

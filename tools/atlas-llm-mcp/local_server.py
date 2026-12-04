@@ -1,0 +1,311 @@
+"""Local stdio agentic MCP server for Atlas LLM via NAL AI Gateway (LiteLLM).
+
+Runs directly on the user's machine (via `uvx` or `pip install`) so coding
+clients like Antigravity, Claude Code, and Codex can offload multi-step
+workspace tasks to Atlas local LLMs with direct access to local repositories.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import httpx
+from mcp.server.fastmcp import FastMCP
+
+from agent import ATLAS_SKILL_MD, format_completion, run_agent_loop
+
+GATEWAY_BASE_URL = (
+    os.environ.get("ATLAS_GATEWAY_URL")
+    or os.environ.get("AIGATEWAY_BASE_URL")
+    or "https://aigateway.jaewook.dev/v1"
+).rstrip("/")
+DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "Qwen 3.8 27B (6Bit)")
+REQUEST_TIMEOUT_SECONDS = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "300"))
+AGENT_MAX_STEPS = int(os.environ.get("AGENT_MAX_STEPS", "15"))
+DEFAULT_WORKSPACE = os.environ.get("ATLAS_DEFAULT_WORKSPACE", "").strip()
+DEFAULT_ALLOW_SHELL = os.environ.get("ATLAS_ALLOW_SHELL", "false").lower() == "true"
+DISABLE_SHELL = os.environ.get("ATLAS_DISABLE_SHELL", "false").lower() == "true"
+DEFAULT_ALLOW_WEB_FETCH = os.environ.get("ATLAS_ALLOW_WEB_FETCH", "true").lower() == "true"
+
+mcp = FastMCP(name="atlas-llm")
+
+
+def _get_api_key() -> str:
+    key = (
+        os.environ.get("ATLAS_API_KEY")
+        or os.environ.get("NAL_AIGATEWAY_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or ""
+    ).strip()
+    if not key:
+        raise ValueError(
+            "Missing LiteLLM API key. Set ATLAS_API_KEY (or NAL_AIGATEWAY_KEY) "
+            "in your MCP server environment."
+        )
+    return key
+
+
+def _gateway_headers() -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {_get_api_key()}",
+        "Content-Type": "application/json",
+    }
+
+
+@mcp.tool()
+async def list_models() -> str:
+    """List the local LLM models available to your LiteLLM API key on NAL AI Gateway."""
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.get(f"{GATEWAY_BASE_URL}/models", headers=_gateway_headers())
+        resp.raise_for_status()
+        payload = resp.json()
+
+    models = [item.get("id") for item in payload.get("data", []) if item.get("id")]
+    if not models:
+        return "No models returned by AI Gateway for this API key."
+    return json.dumps(
+        {
+            "gateway": GATEWAY_BASE_URL,
+            "default_model": DEFAULT_MODEL,
+            "models": models,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.tool()
+async def chat_completion(
+    prompt: str,
+    model: str = DEFAULT_MODEL,
+    system_prompt: str = "",
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
+) -> str:
+    """Send a single-turn prompt to a local LLM hosted on Atlas via NAL AI Gateway."""
+    messages: list[dict[str, str]] = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    return await multi_turn_chat(
+        messages=messages,
+        model=model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        reasoning_effort=reasoning_effort,
+    )
+
+
+@mcp.tool()
+async def multi_turn_chat(
+    messages: list[dict[str, str]],
+    model: str = DEFAULT_MODEL,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
+) -> str:
+    """Send a multi-turn OpenAI-format messages array to a local LLM via NAL AI Gateway."""
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+    }
+    if temperature is not None:
+        body["temperature"] = temperature
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
+    if reasoning_effort is not None:
+        body["reasoning_effort"] = reasoning_effort
+
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+        resp = await client.post(
+            f"{GATEWAY_BASE_URL}/chat/completions",
+            headers=_gateway_headers(),
+            json=body,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+    return format_completion(data)
+
+
+@mcp.tool()
+async def run_agent_task(
+    task: str,
+    workspace: str = "",
+    model: str = DEFAULT_MODEL,
+    system_prompt: str = "",
+    max_steps: int = AGENT_MAX_STEPS,
+    allow_shell: bool = DEFAULT_ALLOW_SHELL,
+    allow_web_fetch: bool = DEFAULT_ALLOW_WEB_FETCH,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
+) -> str:
+    """Offload an autonomous multi-step task in a local workspace to an Atlas LLM.
+
+    Gives the Atlas model local tools (list_files, read_file, edit_file, write_file,
+    grep_files, optional fetch_url, and opt-in run_command) scoped strictly to `workspace`.
+
+    Args:
+        task: Clear task description for the Atlas LLM agent.
+        workspace: Absolute path to the local workspace directory (defaults to ATLAS_DEFAULT_WORKSPACE or CWD).
+        model: Model name configured on AI Gateway (call list_models to see options).
+        system_prompt: Optional extra system instructions.
+        max_steps: Maximum tool-calling iterations (1-30, default 15).
+        allow_shell: Allow run_command inside workspace (default false unless ATLAS_ALLOW_SHELL=true).
+        allow_web_fetch: Allow fetch_url to read public HTTP/HTTPS docs (default true).
+        temperature: Optional sampling temperature.
+        max_tokens: Optional maximum completion tokens per step.
+        reasoning_effort: Optional reasoning effort level (e.g., 'low', 'medium', 'high').
+    """
+    resolved_dir = Path(workspace or DEFAULT_WORKSPACE or os.getcwd()).expanduser().resolve()
+    if not resolved_dir.exists() or not resolved_dir.is_dir():
+        return json.dumps(
+            {"status": "error", "error": f"Workspace directory does not exist: {resolved_dir}"},
+            indent=2,
+        )
+
+    effective_shell = allow_shell and not DISABLE_SHELL
+    result = await run_agent_loop(
+        task=task,
+        workspace=resolved_dir,
+        gateway_base_url=GATEWAY_BASE_URL,
+        api_key=_get_api_key(),
+        model=model,
+        system_prompt=system_prompt,
+        max_steps=max_steps,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        reasoning_effort=reasoning_effort,
+        allow_shell=effective_shell,
+        allow_web_fetch=allow_web_fetch,
+        allow_private_urls=False,
+        request_timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+    )
+    result["workspace"] = str(resolved_dir)
+    if allow_shell and DISABLE_SHELL:
+        result["note"] = "Shell execution disabled by ATLAS_DISABLE_SHELL=true."
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+@mcp.prompt(name="atlas-llm")
+def atlas_llm_prompt(task: str = "") -> str:
+    """Offload a coding, refactoring, review, or research task to an Atlas local LLM."""
+    base = (
+        "Delegate the requested task to Atlas LLM via the `atlas-llm` MCP server. "
+        "Prefer `run_agent_task` for multi-step workspace edits (passing the workspace root path), "
+        "or `chat_completion` for pure Q&A/review. Call `list_models` first if needed to pick an "
+        "authorized model, then verify and summarize the result."
+    )
+    if task.strip():
+        return f"{base}\n\nTask:\n{task.strip()}"
+    return base
+
+
+def install_slash_command(
+    home: Path | None = None,
+    scope: str = "global",
+    workspace: Path | None = None,
+) -> list[Path]:
+    """Install the `/atlas-llm` skill/command globally or locally into a workspace."""
+    if scope not in ("global", "local"):
+        raise ValueError(f"Invalid scope '{scope}'. Expected 'global' or 'local'.")
+
+    base = (home or Path.home()).expanduser().resolve()
+    installed: list[Path] = []
+
+    if scope == "local":
+        ws = (workspace or Path.cwd()).expanduser().resolve()
+        # Antigravity & Codex workspace skill
+        ws_skill = ws / ".agents" / "skills" / "atlas-llm" / "SKILL.md"
+        ws_skill.parent.mkdir(parents=True, exist_ok=True)
+        ws_skill.write_text(ATLAS_SKILL_MD, encoding="utf-8")
+        installed.append(ws_skill)
+
+        # Claude Code project skill/command (if project or user uses Claude Code)
+        if (ws / ".claude").is_dir() or (base / ".claude").is_dir():
+            for rel in (
+                Path(".claude/skills/atlas-llm/SKILL.md"),
+                Path(".claude/commands/atlas-llm.md"),
+            ):
+                target = ws / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(ATLAS_SKILL_MD, encoding="utf-8")
+                installed.append(target)
+        return installed
+
+    # Global scope: Antigravity global skill (always installed)
+    agy_skill = base / ".gemini" / "config" / "skills" / "atlas-llm" / "SKILL.md"
+    agy_skill.parent.mkdir(parents=True, exist_ok=True)
+    agy_skill.write_text(ATLAS_SKILL_MD, encoding="utf-8")
+    installed.append(agy_skill)
+
+    # Claude Code (if ~/.claude exists)
+    if (base / ".claude").is_dir():
+        for rel in (
+            Path(".claude/skills/atlas-llm/SKILL.md"),
+            Path(".claude/commands/atlas-llm.md"),
+        ):
+            target = base / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(ATLAS_SKILL_MD, encoding="utf-8")
+            installed.append(target)
+
+    # Codex / shared .agents (if ~/.codex or ~/.agents exists)
+    if (base / ".codex").is_dir() or (base / ".agents").is_dir():
+        for rel in (
+            Path(".codex/prompts/atlas-llm.md"),
+            Path(".agents/skills/atlas-llm/SKILL.md"),
+        ):
+            target = base / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(ATLAS_SKILL_MD, encoding="utf-8")
+            installed.append(target)
+
+    return installed
+
+
+def main() -> None:
+    """CLI entry point for `atlas-llm-mcp` (local stdio MCP server)."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="atlas-llm-mcp",
+        description="Local stdio agentic MCP server for Atlas LLMs via NAL AI Gateway.",
+    )
+    parser.add_argument(
+        "--install-skill",
+        action="store_true",
+        help="Install the /atlas-llm slash command/skill and exit.",
+    )
+    parser.add_argument(
+        "--scope",
+        choices=("global", "local"),
+        default="global",
+        help="Skill installation scope when used with --install-skill (default: global).",
+    )
+    parser.add_argument(
+        "--workspace",
+        default="",
+        help="Target workspace directory when using --scope local (default: current directory).",
+    )
+    args = parser.parse_args()
+
+    if args.install_skill:
+        ws = Path(args.workspace) if args.workspace else None
+        paths = install_slash_command(scope=args.scope, workspace=ws)
+        print(f"Installed /atlas-llm slash command / skill ({args.scope} scope):")
+        for p in paths:
+            print(f"  - {p}")
+        return
+
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()
