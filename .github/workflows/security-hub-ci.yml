@@ -104,7 +104,9 @@ jobs:
         run: go mod verify
 
       - name: Run go vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go vet -tags agent ./...
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v7
@@ -115,5 +117,10 @@ jobs:
       - name: Run Go tests with race detector
         run: go test -v -race -count=1 ./...
 
-      - name: Build security-hub binary
-        run: go build -o /tmp/security-hub ./cmd/security-hub
+      - name: Run agent-only Go tests
+        run: go test -tags agent -count=1 ./...
+
+      - name: Build security-hub binaries (hub and agent-only)
+        run: |
+          go build -o /tmp/security-hub ./cmd/security-hub
+          go build -tags agent -o /tmp/security-hub-agent ./cmd/security-hub
