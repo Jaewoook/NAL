@@ -157,6 +157,12 @@ func TestRegistryClient_CheckImageUpdates_PinnedAndLatest(t *testing.T) {
 					Body:       io.NopCloser(strings.NewReader(`{"tags":["16-alpine","16.4-alpine","16.6-alpine","17.2-alpine","16.6"]}`)),
 					Header:     make(http.Header),
 				}, nil
+			case strings.Contains(u, "goauthentik/server/tags/list"):
+				return &http.Response{
+					StatusCode: 200,
+					Body:       io.NopCloser(strings.NewReader(`{"tags":["2026.8.7","2026.8.9"]}`)),
+					Header:     make(http.Header),
+				}, nil
 			default:
 				return &http.Response{
 					StatusCode: 404,
@@ -176,12 +182,93 @@ func TestRegistryClient_CheckImageUpdates_PinnedAndLatest(t *testing.T) {
 		t.Fatalf("unexpected cloudflared update result: latest=%s outdated=%v digest=%s tags=%v", latestVer, outdated, remDigest, tags)
 	}
 
-	// 2. Flavor-pinned postgres:16.4-alpine -> preserves -alpine suffix
+	// 2. Flavor-pinned postgres:16.4-alpine -> preserves -alpine suffix and does NOT inject unflavored 'latest'
 	pgLatest, pgTags, _, pgOutdated, err := client.CheckImageUpdates(context.Background(), "docker.io/library/postgres:16.4-alpine", "sha256:222")
 	if err != nil {
 		t.Fatalf("CheckImageUpdates(postgres) error: %v", err)
 	}
 	if !pgOutdated || pgLatest != "16.6-alpine" {
 		t.Fatalf("expected 16.6-alpine as same-major latest, got latest=%s outdated=%v tags=%v", pgLatest, pgOutdated, pgTags)
+	}
+	if containsTag(pgTags, "latest") {
+		t.Fatalf("did not expect unflavored 'latest' for flavor-pinned postgres:16.4-alpine, got %v", pgTags)
+	}
+	if !containsTag(pgTags, "16.4-alpine") {
+		t.Fatalf("expected pgTags to include current tag '16.4-alpine', got %v", pgTags)
+	}
+
+	// 3. Unflavored pinned semver image includes 'latest' when HEAD /manifests/latest succeeds
+	akLatest, akTags, _, akOutdated, err := client.CheckImageUpdates(context.Background(), "ghcr.io/goauthentik/server:2026.8.7", "sha256:333")
+	if err != nil {
+		t.Fatalf("CheckImageUpdates(authentik) error: %v", err)
+	}
+	if !akOutdated || akLatest != "2026.8.9" || !containsTag(akTags, "latest") || !containsTag(akTags, "2026.8.7") {
+		t.Fatalf("expected authentik latest=2026.8.9 with 'latest' and current tag included, got latest=%s outdated=%v tags=%v", akLatest, akOutdated, akTags)
+	}
+}
+
+func TestDockerScanner_InspectImageMetadata_OCILabelsLocalOnlyAndRepoMatch(t *testing.T) {
+	ctx := context.Background()
+	runner := &fakeRunner{
+		handler: func(name string, args ...string) ([]byte, error) {
+			cmdLine := name + " " + strings.Join(args, " ")
+			switch {
+			case strings.Contains(cmdLine, "docker inspect --format {{json .Image}} matter-hub"):
+				return []byte("\"sha256:img-matter\"\n"), nil
+			case strings.Contains(cmdLine, "docker image inspect --format {{json .}} sha256:img-matter"):
+				return []byte(`{
+					"Id":"sha256:img-matter",
+					"RepoDigests":["docker.io/other/repo@sha256:wrong","ghcr.io/riddix/home-assistant-matter-hub@sha256:rightdigest"],
+					"Os":"linux",
+					"Architecture":"arm64",
+					"Config":{"Labels":{
+						"org.opencontainers.image.source":"https://github.com/riddix/home-assistant-matter-hub.git",
+						"org.opencontainers.image.version":"2.0.57"
+					}}
+				}`), nil
+			case strings.Contains(cmdLine, "docker inspect --format {{json .Image}} local-mcp"):
+				return []byte("\"sha256:img-local\"\n"), nil
+			case strings.Contains(cmdLine, "docker image inspect --format {{json .}} sha256:img-local"):
+				return []byte(`{
+					"Id":"sha256:img-local",
+					"RepoTags":["nal-llm-mcp:latest"],
+					"RepoDigests":[],
+					"Config":{"Labels":{}}
+				}`), nil
+			default:
+				return nil, errors.New("not found")
+			}
+		},
+	}
+
+	ds := NewDockerScanner(t.TempDir(), nil, nil, runner, nil)
+
+	// 1. Pulls repo-matched digest and OCI source label (and does NOT misroute home-assistant-matter-hub to home-assistant/core)
+	meta := ds.InspectImageMetadata(ctx, "matter-hub", "ghcr.io/riddix/home-assistant-matter-hub:2.0.57")
+	if !meta.Found || meta.LocalOnly || meta.Digest != "sha256:rightdigest" || meta.OCIVersion != "2.0.57" {
+		t.Fatalf("unexpected matter-hub metadata: %+v", meta)
+	}
+	if got := ResolveDockerReleaseNotesURL("ghcr.io/riddix/home-assistant-matter-hub", meta); got != "https://github.com/riddix/home-assistant-matter-hub/releases" {
+		t.Fatalf("expected matter-hub releases URL, got %q", got)
+	}
+	if got := ReleaseNotesURLForImage("homeassistant/home-assistant"); got != "https://github.com/home-assistant/core/releases" {
+		t.Fatalf("expected home-assistant/core releases URL, got %q", got)
+	}
+
+	// 2. Empty RepoDigests identifies locally built images and suppresses broken external URLs
+	localMeta := ds.InspectImageMetadata(ctx, "local-mcp", "nal-llm-mcp:latest")
+	if !localMeta.Found || !localMeta.LocalOnly || localMeta.Digest != "" {
+		t.Fatalf("expected local-only image metadata, got %+v", localMeta)
+	}
+	if got := ResolveDockerReleaseNotesURL("nal-llm-mcp", localMeta); got != "" {
+		t.Fatalf("expected empty release URL for local-only image, got %q", got)
+	}
+
+	// 3. Official Docker Hub images map to /_/<name> and -latest suffix is floating
+	if got := ReleaseNotesURLForImage("redis"); got != "https://hub.docker.com/_/redis" {
+		t.Fatalf("expected official Docker Hub URL for redis, got %q", got)
+	}
+	if !IsFloatingTag("main-latest") {
+		t.Fatalf("expected 'main-latest' to be treated as floating tag")
 	}
 }

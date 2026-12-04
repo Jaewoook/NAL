@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +27,31 @@ type ComposeImageRef struct {
 	ImageRepo     string
 	Tag           string
 	Floating      bool
+}
+
+// DockerImageMetadata holds structured metadata decoded from `docker image inspect`.
+type DockerImageMetadata struct {
+	Found        bool
+	LocalOnly    bool // True when image exists locally with empty RepoDigests (built locally, never pulled/pushed)
+	Digest       string
+	OCISource    string
+	OCIURL       string
+	OCIVersion   string
+	OCIRevision  string
+	OS           string
+	Architecture string
+}
+
+type dockerImageInspectJSON struct {
+	ID           string   `json:"Id"`
+	RepoTags     []string `json:"RepoTags"`
+	RepoDigests  []string `json:"RepoDigests"`
+	OS           string   `json:"Os"`
+	Architecture string   `json:"Architecture"`
+	Variant      string   `json:"Variant"`
+	Config       struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
 }
 
 var envDefaultRe = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)(?::-|-)?([^}]*)\}`)
@@ -90,12 +116,39 @@ func SplitImageRepoAndTag(expanded string) (string, string) {
 	return expanded, "latest"
 }
 
+// NormalizeDockerRepo splits an image repository string into canonical (domain, path)
+// following Docker's official reference normalization rules (default domain "docker.io",
+// default official namespace "library").
+func NormalizeDockerRepo(imageRepo string) (domain, path string) {
+	repo := strings.TrimSpace(imageRepo)
+	if idx := strings.Index(repo, "@"); idx > 0 {
+		repo = repo[:idx]
+	}
+	if slash := strings.IndexByte(repo, '/'); slash > 0 {
+		first := repo[:slash]
+		rest := repo[slash+1:]
+		if strings.ContainsAny(first, ".:") || first == "localhost" {
+			lowerFirst := strings.ToLower(first)
+			if lowerFirst == "index.docker.io" || lowerFirst == "registry-1.docker.io" || lowerFirst == "docker.io" {
+				if !strings.Contains(rest, "/") {
+					return "docker.io", "library/" + rest
+				}
+				return "docker.io", rest
+			}
+			return lowerFirst, rest
+		}
+		return "docker.io", repo
+	}
+	return "docker.io", "library/" + repo
+}
+
 func IsFloatingTag(tag string) bool {
-	switch strings.ToLower(tag) {
+	lower := strings.ToLower(strings.TrimSpace(tag))
+	switch lower {
 	case "latest", "main", "master", "edge", "stable", "nightly":
 		return true
 	}
-	return false
+	return strings.HasSuffix(lower, "-latest")
 }
 
 func ParseComposeImageRefs(composeDir string) ([]ComposeImageRef, error) {
@@ -185,11 +238,36 @@ func NewDockerScanner(servicesDir string, critical []string, stateful map[string
 	}
 }
 
-func (d *DockerScanner) inspectImageRepoDigest(ctx context.Context, ref string) string {
-	if d.runner == nil {
+func matchRepoDigest(digests []string, imageRef string) string {
+	if len(digests) == 0 {
 		return ""
 	}
-	dOut, err := d.runner.Run(ctx, "docker", "image", "inspect", "--format", "{{json .RepoDigests}}", ref)
+	repoPart, _ := SplitImageRepoAndTag(imageRef)
+	wantDomain, wantPath := NormalizeDockerRepo(repoPart)
+
+	fallback := ""
+	for _, d := range digests {
+		atIdx := strings.Index(d, "@sha256:")
+		if atIdx < 0 {
+			if idx := strings.Index(d, "sha256:"); idx >= 0 && fallback == "" {
+				fallback = d[idx:]
+			}
+			continue
+		}
+		digestVal := d[atIdx+1:]
+		if fallback == "" {
+			fallback = digestVal
+		}
+		gotDomain, gotPath := NormalizeDockerRepo(d[:atIdx])
+		if gotDomain == wantDomain && gotPath == wantPath {
+			return digestVal
+		}
+	}
+	return fallback
+}
+
+func (d *DockerScanner) inspectImageRepoDigest(ctx context.Context, target, imageRef string) string {
+	dOut, err := d.runner.Run(ctx, "docker", "image", "inspect", "--format", "{{json .RepoDigests}}", target)
 	if err != nil {
 		return ""
 	}
@@ -197,50 +275,155 @@ func (d *DockerScanner) inspectImageRepoDigest(ctx context.Context, ref string) 
 	if json.Unmarshal(dOut, &digests) != nil || len(digests) == 0 {
 		return ""
 	}
-	if idx := strings.Index(digests[0], "sha256:"); idx >= 0 {
-		return digests[0][idx:]
-	}
-	return ""
+	return matchRepoDigest(digests, imageRef)
 }
 
-func (d *DockerScanner) InspectContainerDigest(ctx context.Context, containerName, imageRef string) string {
-	if d.runner == nil {
-		return ""
+func (d *DockerScanner) inspectImageFull(ctx context.Context, target, imageRef string) (DockerImageMetadata, bool) {
+	raw, err := d.runner.Run(ctx, "docker", "image", "inspect", "--format", "{{json .}}", target)
+	if err != nil {
+		return DockerImageMetadata{}, false
 	}
-	if out, err := d.runner.Run(ctx, "docker", "inspect", "--format", "{{json .Image}}", containerName); err == nil {
-		if imgID := strings.Trim(strings.TrimSpace(string(out)), `"`); imgID != "" {
-			if digest := d.inspectImageRepoDigest(ctx, imgID); digest != "" {
-				return digest
+	var info dockerImageInspectJSON
+	if json.Unmarshal(raw, &info) != nil {
+		return DockerImageMetadata{}, false
+	}
+	labels := info.Config.Labels
+	ociURL := strings.TrimSpace(labels["org.opencontainers.image.url"])
+	if ociURL == "" {
+		ociURL = strings.TrimSpace(labels["org.opencontainers.image.documentation"])
+	}
+	return DockerImageMetadata{
+		Found:        true,
+		LocalOnly:    len(info.RepoDigests) == 0,
+		Digest:       matchRepoDigest(info.RepoDigests, imageRef),
+		OCISource:    strings.TrimSpace(labels["org.opencontainers.image.source"]),
+		OCIURL:       ociURL,
+		OCIVersion:   strings.TrimSpace(labels["org.opencontainers.image.version"]),
+		OCIRevision:  strings.TrimSpace(labels["org.opencontainers.image.revision"]),
+		OS:           info.OS,
+		Architecture: info.Architecture,
+	}, true
+}
+
+// InspectImageMetadata resolves the running container's actual image (or compose imageRef fallback)
+// and decodes structured Docker ImageInspect metadata including RepoDigests and OCI labels.
+func (d *DockerScanner) InspectImageMetadata(ctx context.Context, containerName, imageRef string) DockerImageMetadata {
+	if d.runner == nil {
+		return DockerImageMetadata{}
+	}
+	var targets []string
+	if containerName != "" {
+		if out, err := d.runner.Run(ctx, "docker", "inspect", "--format", "{{json .Image}}", containerName); err == nil {
+			if imgID := strings.Trim(strings.TrimSpace(string(out)), `"`); imgID != "" {
+				targets = append(targets, imgID)
 			}
 		}
 	}
-	return d.inspectImageRepoDigest(ctx, imageRef)
+	if imageRef != "" {
+		targets = append(targets, imageRef)
+	}
+	for _, target := range targets {
+		if meta, ok := d.inspectImageFull(ctx, target, imageRef); ok {
+			return meta
+		}
+		if dig := d.inspectImageRepoDigest(ctx, target, imageRef); dig != "" {
+			return DockerImageMetadata{
+				Found:  true,
+				Digest: dig,
+			}
+		}
+	}
+	return DockerImageMetadata{}
+}
+
+func (d *DockerScanner) InspectContainerDigest(ctx context.Context, containerName, imageRef string) string {
+	return d.InspectImageMetadata(ctx, containerName, imageRef).Digest
+}
+
+func normalizeGitHubReleasesURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return ""
+	}
+	if !strings.EqualFold(u.Hostname(), "github.com") {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return ""
+	}
+	repoName := strings.TrimSuffix(parts[1], ".git")
+	if repoName == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://github.com/%s/%s/releases", parts[0], repoName)
+}
+
+func isSafeHTTPSOrHTTP(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "https") || strings.EqualFold(u.Scheme, "http")
+}
+
+// ResolveDockerReleaseNotesURL determines the best release notes URL for a Docker image,
+// respecting local-only builds, curated upstream mappings, and OCI image metadata labels.
+func ResolveDockerReleaseNotesURL(imageRepo string, meta DockerImageMetadata) string {
+	if meta.LocalOnly {
+		return ""
+	}
+
+	domain, path := NormalizeDockerRepo(imageRepo)
+	pathLower := strings.ToLower(path)
+
+	// 1. Curated mappings where image repo differs from upstream release host/path
+	switch pathLower {
+	case "cloudflare/cloudflared":
+		return "https://github.com/cloudflare/cloudflared/releases"
+	case "goauthentik/server":
+		return "https://github.com/goauthentik/authentik/releases"
+	case "homeassistant/home-assistant":
+		return "https://github.com/home-assistant/core/releases"
+	case "library/postgres":
+		return "https://www.postgresql.org/docs/release/"
+	case "portainer/portainer", "portainer/portainer-ee", "portainer/portainer-ce":
+		return "https://github.com/portainer/portainer/releases"
+	case "jc21/nginx-proxy-manager":
+		return "https://github.com/NginxProxyManager/nginx-proxy-manager/releases"
+	case "open-webui/open-webui":
+		return "https://github.com/open-webui/open-webui/releases"
+	}
+
+	// 2. Authoritative OCI image labels baked into the installed image
+	if meta.OCISource != "" {
+		if gh := normalizeGitHubReleasesURL(meta.OCISource); gh != "" {
+			return gh
+		}
+		if isSafeHTTPSOrHTTP(meta.OCISource) {
+			return meta.OCISource
+		}
+	}
+	if meta.OCIURL != "" && isSafeHTTPSOrHTTP(meta.OCIURL) {
+		if gh := normalizeGitHubReleasesURL(meta.OCIURL); gh != "" {
+			return gh
+		}
+		return meta.OCIURL
+	}
+
+	// 3. Heuristic fallback based on normalized registry domain and repository path
+	if strings.HasPrefix(path, "library/") {
+		officialName := strings.TrimPrefix(path, "library/")
+		return "https://hub.docker.com/_/" + officialName
+	}
+	if (domain == "ghcr.io" || domain == "lscr.io" || domain == "docker.io") && strings.Count(path, "/") == 1 {
+		return "https://github.com/" + path + "/releases"
+	}
+	return "https://hub.docker.com/r/" + path
 }
 
 func ReleaseNotesURLForImage(repo string) string {
-	repo = strings.TrimPrefix(repo, "docker.io/")
-	repo = strings.TrimPrefix(repo, "ghcr.io/")
-	repo = strings.TrimPrefix(repo, "lscr.io/")
-	switch {
-	case strings.Contains(repo, "cloudflare/cloudflared"):
-		return "https://github.com/cloudflare/cloudflared/releases"
-	case strings.Contains(repo, "goauthentik/server"):
-		return "https://github.com/goauthentik/authentik/releases"
-	case strings.Contains(repo, "home-assistant"):
-		return "https://github.com/home-assistant/core/releases"
-	case strings.Contains(repo, "postgres"):
-		return "https://www.postgresql.org/docs/release/"
-	case strings.Contains(repo, "portainer"):
-		return "https://github.com/portainer/portainer/releases"
-	case strings.Contains(repo, "nginx-proxy-manager"):
-		return "https://github.com/NginxProxyManager/nginx-proxy-manager/releases"
-	case strings.Contains(repo, "open-webui"):
-		return "https://github.com/open-webui/open-webui/releases"
-	case strings.Count(repo, "/") == 1 && !strings.HasPrefix(repo, "library/"):
-		return "https://github.com/" + repo + "/releases"
-	default:
-		return "https://hub.docker.com/r/" + repo
-	}
+	return ResolveDockerReleaseNotesURL(repo, DockerImageMetadata{})
 }
 
 func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.ManagedItem, error) {
@@ -269,12 +452,13 @@ func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.Manage
 		}
 		for _, ref := range refs {
 			fullImage := ref.ImageRepo + ":" + ref.Tag
-			curDigest := d.InspectContainerDigest(ctx, ref.ContainerName, fullImage)
+			meta := d.InspectImageMetadata(ctx, ref.ContainerName, fullImage)
+			curDigest := meta.Digest
 			latestVer := ref.Tag
 			var availTags []string
 			var remDigest string
 			var outdated bool
-			if d.registry != nil {
+			if d.registry != nil && !meta.LocalOnly {
 				if lv, tags, rd, outd, err := d.registry.CheckImageUpdates(ctx, fullImage, curDigest); err == nil {
 					latestVer = lv
 					availTags = tags
@@ -300,7 +484,7 @@ func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.Manage
 				Outdated:        outdated,
 				CriticalPath:    d.criticalServices[ref.ServiceName],
 				Stateful:        stateful,
-				ReleaseNotesURL: ReleaseNotesURLForImage(ref.ImageRepo),
+				ReleaseNotesURL: ResolveDockerReleaseNotesURL(ref.ImageRepo, meta),
 				EoL:             models.EoLInfo{Status: models.EoLUnknown},
 				LastCheckedAt:   time.Now().UTC(),
 			})
