@@ -190,4 +190,46 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
     // Unsafe javascript: scheme MUST NOT render an anchor
     expect(within(row).queryByRole('link', { name: /Notes/i })).not.toBeInTheDocument();
   });
+
+  it('renders N/A for unavailable or unknown LTS / EoL status and Supported when supported', () => {
+    const unknownEolItem: ManagedItem = {
+      ...baseDockerItem,
+      name: 'custom-app',
+      eol: { status: 'unknown', message: 'EoL status unavailable' },
+    };
+    const supportedEolItem: ManagedItem = {
+      ...baseDockerItem,
+      name: 'postgres',
+      eol: { status: 'supported', eol_date: '2029-11-14' },
+    };
+
+    render(
+      <ItemsTable
+        items={[baseDockerItem, unknownEolItem, supportedEolItem]}
+        hubNode="Axis"
+        selectedVersions={{}}
+        onSelectVersion={vi.fn()}
+        onOpenBrokenLinkage={vi.fn()}
+        onOpenUpdateModal={vi.fn()}
+        onSkipItem={vi.fn()}
+        onUnskipItem={vi.fn()}
+        onRollbackService={vi.fn()}
+      />
+    );
+
+    const missingRow = screen.getByText('authentik').closest('tr');
+    if (!missingRow) throw new Error('expected authentik table row');
+    expect(within(missingRow).getByText('N/A')).toBeInTheDocument();
+    expect(within(missingRow).getByText('LTS / EoL status unavailable')).toBeInTheDocument();
+
+    const unknownRow = screen.getByText('custom-app').closest('tr');
+    if (!unknownRow) throw new Error('expected custom-app table row');
+    expect(within(unknownRow).getByText('N/A')).toBeInTheDocument();
+    expect(within(unknownRow).getByText('EoL status unavailable')).toBeInTheDocument();
+
+    const supportedRow = screen.getByText('postgres').closest('tr');
+    if (!supportedRow) throw new Error('expected postgres table row');
+    expect(within(supportedRow).getByText('Supported')).toBeInTheDocument();
+    expect(within(supportedRow).getByText('Supported until 2029-11-14')).toBeInTheDocument();
+  });
 });

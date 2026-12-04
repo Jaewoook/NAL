@@ -10,14 +10,12 @@ interface EolStatusCellProps {
  * Renders LTS / End-of-Life window status badges with hover tooltips.
  */
 export const EolStatusCell: React.FC<EolStatusCellProps> = ({ item }) => {
-  if (!item.eol) {
-    return <Badge tone="ok">Supported</Badge>;
-  }
+  const eol = item.eol;
 
-  if (item.eol.status === 'expired') {
+  if (eol?.status === 'expired') {
     const tooltipText =
-      item.eol.message ||
-      (item.eol.eol_date ? `End of Life reached on ${item.eol.eol_date}` : 'End of Life reached');
+      eol.message ||
+      (eol.eol_date ? `End of Life reached on ${eol.eol_date}` : 'End of Life reached');
     return (
       <div className="tooltip-wrapper">
         <Badge tone="crit">✖ EoL Expired</Badge>
@@ -26,11 +24,10 @@ export const EolStatusCell: React.FC<EolStatusCellProps> = ({ item }) => {
     );
   }
 
-  if (item.eol.status === 'expiring_soon') {
-    const daysRemaining = item.eol.days_remaining ?? 0;
+  if (eol?.status === 'expiring_soon') {
+    const daysRemaining = eol.days_remaining ?? 0;
     const tooltipText =
-      item.eol.message ||
-      `End of Life scheduled in ${daysRemaining}d (${item.eol.eol_date || 'soon'})`;
+      eol.message || `End of Life scheduled in ${daysRemaining}d (${eol.eol_date || 'soon'})`;
     return (
       <div className="tooltip-wrapper">
         <Badge tone="warn">⚠ EoL in {daysRemaining}d</Badge>
@@ -39,24 +36,24 @@ export const EolStatusCell: React.FC<EolStatusCellProps> = ({ item }) => {
     );
   }
 
-  if (item.eol.status === 'unknown') {
-    const tooltipText = item.eol.message || 'Lifecycle track not mapped';
-    return (
-      <div className="tooltip-wrapper">
-        <Badge tone="skip">Not Tracked</Badge>
-        <div className="tooltip-box">{tooltipText}</div>
-      </div>
-    );
+  if (eol?.status === 'supported') {
+    if (eol.eol_date) {
+      return (
+        <div className="tooltip-wrapper">
+          <Badge tone="ok">Supported</Badge>
+          <div className="tooltip-box">Supported until {eol.eol_date}</div>
+        </div>
+      );
+    }
+
+    return <Badge tone="ok">Supported</Badge>;
   }
 
-  if (item.eol.eol_date) {
-    return (
-      <div className="tooltip-wrapper">
-        <Badge tone="ok">Supported</Badge>
-        <div className="tooltip-box">Supported until {item.eol.eol_date}</div>
-      </div>
-    );
-  }
-
-  return <Badge tone="ok">Supported</Badge>;
+  const tooltipText = eol?.message || 'LTS / EoL status unavailable';
+  return (
+    <div className="tooltip-wrapper">
+      <Badge tone="skip">N/A</Badge>
+      <div className="tooltip-box">{tooltipText}</div>
+    </div>
+  );
 };
