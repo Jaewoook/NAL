@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildPendingUpdateRequest,
+  formatTargetVersionOptionLabel,
   getItemKey,
   getItemSortRank,
+  getVersionReleaseUrl,
   isItemUpdatable,
   isNodeScanningName,
   isSafeHttpUrl,
@@ -78,15 +80,93 @@ describe('domain helpers', () => {
     expect(getItemSortRank({ ...base, outdated: true })).toBe(2);
     expect(getItemSortRank(base)).toBe(3);
 
-    expect(resolveTargetVersion(base)).toEqual({ tags: ['1.1', '1.2'], selectedVer: '1.2' });
+    expect(resolveTargetVersion(base)).toEqual({
+      tags: ['1.1', '1.2', '1.0'],
+      selectedVer: '1.2',
+    });
     expect(resolveTargetVersion(base, '1.1')).toEqual({
-      tags: ['1.1', '1.2'],
+      tags: ['1.1', '1.2', '1.0'],
       selectedVer: '1.1',
     });
     expect(resolveTargetVersion(base, 'stale-tag')).toEqual({
-      tags: ['1.1', '1.2'],
+      tags: ['1.1', '1.2', '1.0'],
       selectedVer: '1.2',
     });
+
+    expect(formatTargetVersionOptionLabel('1.0', base)).toBe('1.0 (current)');
+    expect(formatTargetVersionOptionLabel('1.2', base)).toBe('1.2');
+
+    expect(
+      getVersionReleaseUrl(
+        { ...base, release_notes_url: 'https://github.com/goauthentik/authentik/releases' },
+        '2026.8.7'
+      )
+    ).toBe('https://github.com/goauthentik/authentik/releases/tag/version%2F2026.8.7');
+    expect(
+      getVersionReleaseUrl(
+        { ...base, release_notes_url: 'https://github.com/goauthentik/authentik/releases' },
+        'latest'
+      )
+    ).toBe('https://github.com/goauthentik/authentik/releases/latest');
+    expect(
+      getVersionReleaseUrl(
+        { ...base, release_notes_url: 'https://github.com/portainer/portainer/releases' },
+        '2.43.0-linux-arm64-alpine'
+      )
+    ).toBe('https://github.com/portainer/portainer/releases/tag/2.43.0');
+    expect(
+      getVersionReleaseUrl(
+        { ...base, release_notes_url: 'https://github.com/open-webui/open-webui/releases' },
+        '0.6.5'
+      )
+    ).toBe('https://github.com/open-webui/open-webui/releases/tag/v0.6.5');
+    expect(
+      getVersionReleaseUrl(
+        { ...base, release_notes_url: 'https://www.postgresql.org/docs/release/' },
+        '16.6-alpine'
+      )
+    ).toBe('https://www.postgresql.org/docs/release/16.6/');
+    expect(
+      getVersionReleaseUrl(
+        { ...base, release_notes_url: 'https://github.com/org/custom/releases' },
+        '2.3.1'
+      )
+    ).toBe('https://github.com/org/custom/releases?q=2.3.1');
+    expect(
+      getVersionReleaseUrl(
+        { ...base, release_notes_url: 'https://hub.docker.com/r/org/app' },
+        '1.4.0'
+      )
+    ).toBe('https://hub.docker.com/r/org/app/tags?name=1.4.0');
+    expect(
+      getVersionReleaseUrl(
+        { ...base, release_notes_url: 'https://www.postgresql.org/docs/release/' },
+        '9.6.24-alpine'
+      )
+    ).toBe('https://www.postgresql.org/docs/release/9.6.24/');
+    expect(
+      getVersionReleaseUrl(
+        { ...base, release_notes_url: 'https://hub.docker.com/_/redis' },
+        '7.4-alpine'
+      )
+    ).toBe('https://hub.docker.com/_/redis/tags?name=7.4-alpine');
+    expect(
+      resolveTargetVersion({
+        ...base,
+        current_version: 'latest',
+        latest_version: '2026.10.2',
+        available_tags: ['latest', '2026.10.2'],
+      })
+    ).toEqual({
+      tags: ['latest', '2026.10.2'],
+      selectedVer: 'latest',
+    });
+    expect(
+      getVersionReleaseUrl(
+        { ...base, target_type: 'brew', release_notes_url: 'https://brew.sh' },
+        '1.0'
+      )
+    ).toBeNull();
 
     expect(matchesDashboardTab(base, 'docker')).toBe(true);
     expect(matchesDashboardTab(base, 'brew')).toBe(false);

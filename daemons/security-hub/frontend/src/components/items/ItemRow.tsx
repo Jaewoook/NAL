@@ -1,5 +1,10 @@
 import type React from 'react';
-import { getItemKey, resolveTargetVersion } from '../../lib/domain';
+import {
+  formatTargetVersionOptionLabel,
+  getItemKey,
+  getVersionReleaseUrl,
+  resolveTargetVersion,
+} from '../../lib/domain';
 import type { ManagedItem } from '../../types';
 import { Badge, type DotStatus, StatusDot } from '../ui';
 import { EolStatusCell } from './EolStatusCell';
@@ -50,6 +55,7 @@ export const ItemRow: React.FC<ItemRowProps> = ({
   const nodeName = item.node || hubNode || 'local';
   const itemKey = getItemKey(item, hubNode);
   const { tags, selectedVer } = resolveTargetVersion(item, chosenVersion);
+  const versionReleaseUrl = getVersionReleaseUrl(item, selectedVer);
 
   const subType =
     item.target_type === 'brew' || item.target_type === 'apt'
@@ -104,18 +110,32 @@ export const ItemRow: React.FC<ItemRowProps> = ({
       </td>
 
       <td className="px-4 py-3.5 align-middle">
-        <select
-          className="ver-select"
-          aria-label={`Target version for ${item.name}`}
-          value={selectedVer}
-          onChange={(e) => onSelectVersion(itemKey, e.target.value)}
-        >
-          {tags.map((tag) => (
-            <option key={tag} value={tag}>
-              {tag}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-1.5">
+          <select
+            className="ver-select"
+            aria-label={`Target version for ${item.name}`}
+            value={selectedVer}
+            onChange={(e) => onSelectVersion(itemKey, e.target.value)}
+          >
+            {tags.map((tag) => (
+              <option key={tag} value={tag}>
+                {formatTargetVersionOptionLabel(tag, item)}
+              </option>
+            ))}
+          </select>
+          {versionReleaseUrl && (
+            <a
+              className="btn btn-ghost no-underline px-2 py-1 text-xs shrink-0"
+              href={versionReleaseUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Open release page for ${selectedVer}`}
+              aria-label={`Open release page for ${item.name} ${selectedVer}`}
+            >
+              Release ↗
+            </a>
+          )}
+        </div>
       </td>
 
       <td className="px-4 py-3.5 align-middle">

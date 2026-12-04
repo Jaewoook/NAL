@@ -47,7 +47,16 @@ export const ItemActionsCell: React.FC<ItemActionsCellProps> = ({
             </>
           ) : (
             item.outdated && (
-              <Button variant="ghost" onClick={() => onSkipItem(item, selectedVer)}>
+              <Button
+                variant="ghost"
+                disabled={selectedVer === item.current_version}
+                title={
+                  selectedVer === item.current_version
+                    ? 'Select a version other than current to skip'
+                    : undefined
+                }
+                onClick={() => onSkipItem(item, selectedVer)}
+              >
                 Skip
               </Button>
             )

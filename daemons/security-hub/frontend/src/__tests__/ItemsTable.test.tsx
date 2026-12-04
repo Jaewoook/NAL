@@ -66,6 +66,17 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
 
     const select = screen.getByLabelText('Target version for authentik') as HTMLSelectElement;
     expect(select.value).toBe('2026.4.1');
+    expect(within(select).getByRole('option', { name: '2026.2.0 (current)' })).toHaveValue(
+      '2026.2.0'
+    );
+
+    const initialReleaseLink = screen.getByRole('link', {
+      name: 'Open release page for authentik 2026.4.1',
+    });
+    expect(initialReleaseLink).toHaveAttribute(
+      'href',
+      'https://github.com/goauthentik/authentik/releases/tag/version%2F2026.4.1'
+    );
 
     fireEvent.change(select, { target: { value: '2026.3.0' } });
     expect(onSelectVersion).toHaveBeenCalledWith('Axis:docker:authentik', '2026.3.0');
@@ -84,6 +95,14 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
       />
     );
 
+    const updatedReleaseLink = screen.getByRole('link', {
+      name: 'Open release page for authentik 2026.3.0',
+    });
+    expect(updatedReleaseLink).toHaveAttribute(
+      'href',
+      'https://github.com/goauthentik/authentik/releases/tag/version%2F2026.3.0'
+    );
+
     const updateBtn = screen.getByRole('button', { name: 'Update' });
     expect(updateBtn).toHaveClass('btn-primary');
     fireEvent.click(updateBtn);
@@ -91,6 +110,21 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
     expect(onSkipItem).toHaveBeenCalledWith(baseDockerItem, '2026.3.0');
+
+    rerender(
+      <ItemsTable
+        items={[baseDockerItem]}
+        hubNode="Axis"
+        selectedVersions={{ 'Axis:docker:authentik': '2026.2.0' }}
+        onSelectVersion={onSelectVersion}
+        onOpenBrokenLinkage={vi.fn()}
+        onOpenUpdateModal={onOpenUpdateModal}
+        onSkipItem={onSkipItem}
+        onUnskipItem={vi.fn()}
+        onRollbackService={onRollbackService}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Rollback (2026.1.0)' }));
     expect(onRollbackService).toHaveBeenCalledWith('Axis', 'authentik');
