@@ -21,7 +21,7 @@ import (
 )
 
 func TestHubToAgent_MultiNodeScanAndRemoteUpdate(t *testing.T) {
-	// 1. Setup Atlas Agent (no Docker installed, only Ollama & Brew)
+	// 1. Setup Atlas Agent (no Docker installed, only Brew)
 	atlasDir := t.TempDir()
 	atlasCfg := config.DefaultConfig()
 	atlasCfg.NodeName = "Atlas"
@@ -32,15 +32,19 @@ func TestHubToAgent_MultiNodeScanAndRemoteUpdate(t *testing.T) {
 	var upgradedOnAtlas bool
 	atlasRunner := &mockCmdRunner{
 		fn: func(name string, args ...string) ([]byte, error) {
+			cmdLine := name + " " + strings.Join(args, " ")
 			if name == "docker" {
 				return []byte("docker not installed"), errors.New("exit status 127")
 			}
-			if name == "ollama" && len(args) > 0 && args[0] == "--version" {
-				return []byte("ollama version is 0.4.2"), nil
+			if strings.Contains(cmdLine, "brew info --json=v2 --installed") {
+				return []byte(`{"formulae":[{"name":"ripgrep","versions":{"stable":"14.1.1"},"installed":[{"version":"14.1.0"}],"deprecated":false}],"casks":[]}`), nil
 			}
-			if name == "brew" && len(args) >= 2 && args[0] == "upgrade" && args[1] == "ollama" {
+			if strings.Contains(cmdLine, "brew outdated --json=v2") {
+				return []byte(`{"formulae":[{"name":"ripgrep","installed_versions":["14.1.0"],"current_version":"14.1.1"}],"casks":[]}`), nil
+			}
+			if name == "brew" && len(args) >= 2 && args[0] == "upgrade" && args[1] == "ripgrep" {
 				upgradedOnAtlas = true
-				return []byte("==> Upgrading ollama 0.4.2 -> 0.5.1 on Atlas"), nil
+				return []byte("==> Upgrading ripgrep 14.1.0 -> 14.1.1 on Atlas"), nil
 			}
 			if name == "brew" && len(args) >= 2 && args[0] == "linkage" {
 				return []byte(""), nil
@@ -81,37 +85,37 @@ func TestHubToAgent_MultiNodeScanAndRemoteUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunFullScan failed: %v", err)
 	}
-	var foundAtlasOllama bool
+	var foundAtlasRipgrep bool
 	for _, it := range scanRes.Items {
-		if it.Node == "Atlas" && it.Name == "ollama" && it.CurrentVersion == "0.4.2" {
-			foundAtlasOllama = true
+		if it.Node == "Atlas" && it.Name == "ripgrep" && it.CurrentVersion == "14.1.0" {
+			foundAtlasRipgrep = true
 		}
 	}
-	if !foundAtlasOllama {
-		t.Fatalf("expected Axis multi-node scan to discover ollama 0.4.2 on Atlas, got items=%+v", scanRes.Items)
+	if !foundAtlasRipgrep {
+		t.Fatalf("expected Axis multi-node scan to discover ripgrep 14.1.0 on Atlas, got items=%+v", scanRes.Items)
 	}
 
-	// 4. Trigger update for Atlas's ollama from Axis Hub -> verifies remote execution & log aggregation in Axis SpoolStore
+	// 4. Trigger update for Atlas's ripgrep from Axis Hub -> verifies remote execution & log aggregation in Axis SpoolStore
 	axisUpd := updater.NewManager(axisCfg, axisStore, axisRunner, nil)
 	axisUpd.SetHTTPClient(lanHTTP)
 	hubTask, _ := axisStore.CreateTask(context.Background(), &models.Task{
 		Node:       "Atlas",
-		TaskType:   "daemon_upgrade",
-		TargetType: "daemon",
-		TargetName: "ollama",
-		ToVersion:  "0.5.1",
+		TaskType:   "brew_upgrade",
+		TargetType: "brew",
+		TargetName: "ripgrep",
+		ToVersion:  "14.1.1",
 	})
 	if err := axisUpd.RunUpdateSync(context.Background(), hubTask.ID, updater.UpdateRequest{
 		Node:          "Atlas",
-		TargetType:    "daemon",
-		TargetName:    "ollama",
-		TargetVersion: "0.5.1",
+		TargetType:    "brew",
+		TargetName:    "ripgrep",
+		TargetVersion: "14.1.1",
 		TriggeredBy:   "oidc:admin",
 	}); err != nil {
 		t.Fatalf("remote update on Atlas failed: %v", err)
 	}
 	if !upgradedOnAtlas {
-		t.Fatal("expected brew upgrade ollama to have executed on Atlas agent")
+		t.Fatal("expected brew upgrade ripgrep to have executed on Atlas agent")
 	}
 	finalTask, logs, _ := axisStore.GetTaskWithLogs(context.Background(), hubTask.ID)
 	if finalTask.Status != "succeeded" || len(logs) == 0 {
@@ -223,7 +227,7 @@ func TestRaspberryPiAgent_AptScanAndRemoteUpgrade(t *testing.T) {
 		fn: func(name string, args ...string) ([]byte, error) {
 			cmdLine := name + " " + strings.Join(args, " ")
 			switch {
-			case name == "docker" || name == "brew" || name == "ollama" || name == "sw_vers" || name == "softwareupdate":
+			case name == "docker" || name == "brew" || name == "sw_vers" || name == "softwareupdate":
 				return nil, errors.New("not installed")
 			case name == "dpkg-query":
 				return []byte("openssl\t3.0.11-1~deb12u2\tinstalled\n"), nil

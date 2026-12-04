@@ -2,9 +2,6 @@ package scanner
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,49 +16,13 @@ import (
 type DaemonScanner struct {
 	daemonsDir string
 	runner     CommandRunner
-	httpClient *http.Client
 }
 
 func NewDaemonScanner(daemonsDir string, runner CommandRunner) *DaemonScanner {
-	return NewDaemonScannerWithHTTP(daemonsDir, runner, nil)
-}
-
-func NewDaemonScannerWithHTTP(daemonsDir string, runner CommandRunner, httpClient *http.Client) *DaemonScanner {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 8 * time.Second}
-	}
 	return &DaemonScanner{
 		daemonsDir: daemonsDir,
 		runner:     runner,
-		httpClient: httpClient,
 	}
-}
-
-var ollamaVerRe = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
-
-func (ds *DaemonScanner) fetchLatestOllamaVersion(ctx context.Context, fallback string) string {
-	if ds.httpClient == nil {
-		return fallback
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/ollama/ollama/releases/latest", nil)
-	if err != nil {
-		return fallback
-	}
-	resp, err := ds.httpClient.Do(req)
-	if err != nil {
-		return fallback
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fallback
-	}
-	var rel struct {
-		TagName string `json:"tag_name"`
-	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel) == nil && rel.TagName != "" {
-		return strings.TrimPrefix(rel.TagName, "v")
-	}
-	return fallback
 }
 
 func isValidVersionPrefix(s string) bool {
@@ -155,29 +116,7 @@ func parseServerMonitorVersion(output string) string {
 func (ds *DaemonScanner) ScanDaemonsAndOS(ctx context.Context) ([]models.ManagedItem, error) {
 	var items []models.ManagedItem
 
-	// 1. Ollama host daemon (only report when binary is confirmed present)
-	if ds.runner != nil {
-		if out, err := ds.runner.Run(ctx, "ollama", "--version"); err == nil {
-			if m := ollamaVerRe.FindStringSubmatch(string(out)); len(m) > 1 {
-				ollamaVer := m[1]
-				latestOllama := ds.fetchLatestOllamaVersion(ctx, ollamaVer)
-				ollamaOutdated := latestOllama != "" && latestOllama != ollamaVer
-				items = append(items, models.ManagedItem{
-					TargetType:      models.TargetDaemon,
-					Name:            "ollama",
-					CurrentVersion:  ollamaVer,
-					LatestVersion:   latestOllama,
-					Outdated:        ollamaOutdated,
-					AvailableTags:   []string{latestOllama},
-					ReleaseNotesURL: "https://github.com/ollama/ollama/releases",
-					EoL:             models.EoLInfo{Status: models.EoLSupported, Message: "Active host daemon"},
-					LastCheckedAt:   time.Now().UTC(),
-				})
-			}
-		}
-	}
-
-	// 2. Server Monitor daemon (only emit on hosts where the OS service is installed)
+	// 1. Server Monitor daemon (only emit on hosts where the OS service is installed)
 	if ds.runner != nil {
 		if binPath := ds.findServerMonitorBinary(); binPath != "" {
 			statusOut, _ := ds.runner.Run(ctx, binPath, "service", "status")
@@ -208,7 +147,7 @@ func (ds *DaemonScanner) ScanDaemonsAndOS(ctx context.Context) ([]models.Managed
 		}
 	}
 
-	// 3. macOS softwareupdate check (only emit on macOS hosts where sw_vers returns an OS version)
+	// 2. macOS softwareupdate check (only emit on macOS hosts where sw_vers returns an OS version)
 	if ds.runner != nil {
 		if swVer, err := ds.runner.Run(ctx, "sw_vers", "-productVersion"); err == nil {
 			macVer := strings.TrimSpace(string(swVer))

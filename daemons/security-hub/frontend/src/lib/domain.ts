@@ -213,12 +213,7 @@ export function matchesDashboardTab(item: ManagedItem, tab: Exclude<TabType, 'lo
  * Returns true when an item supports hub-orchestrated remote/local updates.
  */
 export function isItemUpdatable(item: ManagedItem): boolean {
-  return (
-    item.target_type === 'docker' ||
-    item.target_type === 'brew' ||
-    item.target_type === 'apt' ||
-    (item.target_type === 'daemon' && item.name === 'ollama')
-  );
+  return item.target_type === 'docker' || item.target_type === 'brew' || item.target_type === 'apt';
 }
 
 /**

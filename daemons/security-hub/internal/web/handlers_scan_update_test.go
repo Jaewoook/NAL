@@ -235,8 +235,8 @@ func TestServer_AsyncScanAndConcurrencyMutex(t *testing.T) {
 				{
 					Node:           "Atlas",
 					TargetType:     models.TargetDaemon,
-					Name:           "ollama",
-					CurrentVersion: "0.4.2",
+					Name:           "server-monitor",
+					CurrentVersion: "2026-11-27.16.17",
 				},
 			},
 		})
@@ -485,8 +485,8 @@ func TestServer_SingleNodeScanAndDashboardScanningNodes(t *testing.T) {
 				{
 					Node:           "Atlas",
 					TargetType:     models.TargetDaemon,
-					Name:           "ollama",
-					CurrentVersion: "0.5.1",
+					Name:           "server-monitor",
+					CurrentVersion: "2026-11-27.16.25",
 				},
 			},
 		})

@@ -98,6 +98,18 @@ func TestManager_SecurityHardening_BrewValidationAndDockerPathTraversal(t *testi
 			t.Fatalf("expected ValidateUpdateRequest to reject dangerous tag %q", badTag)
 		}
 	}
+
+	// 3. Daemon targets are rejected as non-updatable
+	for _, daemonName := range []string{"ollama", "server-monitor"} {
+		reqDaemon := UpdateRequest{
+			Node:       "hub-local",
+			TargetType: string(models.TargetDaemon),
+			TargetName: daemonName,
+		}
+		if err := ValidateUpdateRequest(reqDaemon); err == nil {
+			t.Fatalf("expected ValidateUpdateRequest to reject daemon target %q", daemonName)
+		}
+	}
 }
 
 func TestManager_ConcurrencyAndDeadManRollbackFailureAndWrongServiceKey(t *testing.T) {

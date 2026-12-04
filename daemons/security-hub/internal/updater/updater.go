@@ -265,10 +265,7 @@ func ValidateUpdateRequest(req UpdateRequest) error {
 		}
 		return nil
 	case string(models.TargetDaemon):
-		if name != "ollama" {
-			return fmt.Errorf("unsupported daemon update target %q", req.TargetName)
-		}
-		return nil
+		return fmt.Errorf("unsupported daemon update target %q", req.TargetName)
 	default:
 		return fmt.Errorf("unsupported target_type %q", req.TargetType)
 	}
@@ -374,7 +371,7 @@ func (m *Manager) runUpdateSyncOwned(ctx context.Context, taskID string, req Upd
 	if !m.isLocalNode(req.Node) {
 		return m.forwardUpdateToAgent(ctx, taskID, req)
 	}
-	if req.TargetType == string(models.TargetBrew) || (req.TargetType == string(models.TargetDaemon) && req.TargetName == "ollama") {
+	if req.TargetType == string(models.TargetBrew) {
 		return m.runBrewUpgrade(ctx, taskID, req)
 	}
 	if req.TargetType == string(models.TargetApt) {

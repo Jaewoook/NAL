@@ -262,7 +262,7 @@ func TestScanner_HardeningChecks(t *testing.T) {
 		t.Fatalf("expected cloudflared UTC midnight diff = 1 day remaining, got %d", eolItems[2].EoL.DaysRemaining)
 	}
 
-	// 4. DaemonScanner skips ollama when runner nil, skips server-monitor when dir missing, skips macOS on sw_vers error
+	// 4. DaemonScanner skips server-monitor when dir missing and skips macOS on sw_vers error
 	linuxRunner := &fakeRunner{
 		handler: func(name string, args ...string) ([]byte, error) {
 			return nil, errors.New("command not found")
@@ -272,7 +272,7 @@ func TestScanner_HardeningChecks(t *testing.T) {
 		t.Fatalf("expected 0 daemon items when runner is nil and server-monitor missing, got %+v", items)
 	}
 	if items, _ := NewDaemonScanner(t.TempDir(), linuxRunner).ScanDaemonsAndOS(ctx); len(items) != 0 {
-		t.Fatalf("expected 0 daemon/macOS items when sw_vers/ollama/server-monitor absent, got %+v", items)
+		t.Fatalf("expected 0 daemon/macOS items when sw_vers/server-monitor absent, got %+v", items)
 	}
 
 	// 5. RegistryClient supports generic hosts (quay.io), Link pagination, non-semver safety, and error propagation

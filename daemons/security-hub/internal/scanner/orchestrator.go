@@ -58,7 +58,7 @@ func NewOrchestrator(cfg *config.Config, store db.Store, runner CommandRunner, h
 		dockerScanner: NewDockerScanner(cfg.Scanner.ServicesDir, cfg.Updater.CriticalServices, cfg.Updater.StatefulVolumes, runner, reg),
 		brewScanner:   NewBrewScanner(runner),
 		aptScanner:    NewAptScanner(runner),
-		daemonScanner: NewDaemonScannerWithHTTP(cfg.Scanner.DaemonsDir, runner, httpClient),
+		daemonScanner: NewDaemonScanner(cfg.Scanner.DaemonsDir, runner),
 		vulnScanner:   NewVulnScanner(cfg.Scanner.OSVAPIURL, httpClient, runner),
 		eolChecker:    NewEoLChecker(cfg.Scanner.EoLAPIURL, httpClient),
 	}

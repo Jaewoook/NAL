@@ -174,8 +174,8 @@ describe('domain helpers', () => {
     expect(matchesDashboardTab({ ...base, target_type: 'macos' }, 'daemons')).toBe(true);
 
     expect(isItemUpdatable(base)).toBe(true);
-    expect(isItemUpdatable({ ...base, target_type: 'daemon', name: 'ollama' })).toBe(true);
-    expect(isItemUpdatable({ ...base, target_type: 'daemon', name: 'other' })).toBe(false);
+    expect(isItemUpdatable({ ...base, target_type: 'daemon', name: 'server-monitor' })).toBe(false);
+    expect(isItemUpdatable({ ...base, target_type: 'daemon', name: 'ollama' })).toBe(false);
     expect(isItemUpdatable({ ...base, target_type: 'macos' })).toBe(false);
 
     expect(buildPendingUpdateRequest(base, '1.2', 'Axis')).toEqual({

@@ -9,7 +9,7 @@ A zero-dependency, single-binary host-level security hub, CVE vulnerability scan
 - **Unified Outdated & Linkage Detection:**
   - Scans all Docker Compose stacks under `services/*` (supporting floating tags like `:latest`/`:main` via OCI Registry v2 digest comparison as well as `.env` and `compose.yml` pinned tags).
   - Scans installed Homebrew formulas (`brew outdated`, `brew info`) and automatically detects broken dynamic library linkages (`brew linkage --test`, e.g., missing `libsimdjson` dylibs).
-  - Inspects host daemons (`ollama`, `server-monitor`) and macOS software updates.
+  - Inspects host daemons (`server-monitor`) and macOS software updates.
 - **Vulnerability Scanning (OSV.dev + Trivy):**
   - Checks running versions against OSV.dev / GitHub Security Advisories (GHSAs) and automatically integrates with `trivy image` when installed on the host.
 - **LTS / End-of-Life (EoL) Window Tracking:**
@@ -33,7 +33,7 @@ A zero-dependency, single-binary host-level security hub, CVE vulnerability scan
   - Node names auto-detect from the host's system hostname (`os.Hostname()`) by default, or can be explicitly set via `node_name` in `config.hub.yml` / `config.agent.yml`, `SECURITY_HUB_NODE_NAME`, or `-name <node-name>`.
   - Dynamically manage compute nodes via the Web UI (**⚙ Manage Nodes**) or CLI (`./security-hub hub node list|remove`).
   - **Cross-Platform Agent Service Management:** Install, inspect, and run agents as native background services using `./security-hub agent service <install|uninstall|start|stop|restart|status>` for macOS (launchd) and Linux (systemd).
-  - **Graceful Component Auto-Detection:** Automatically skips uninstalled or stopped components on each machine (e.g., if Docker is not installed or stopped on a remote node, only Homebrew, `ollama`, and macOS updates are scanned without error).
+  - **Graceful Component Auto-Detection:** Automatically skips uninstalled or stopped components on each machine (e.g., if Docker is not installed or stopped on a remote node, only Homebrew, host daemons, and macOS updates are scanned without error).
 - **Asynchronous Live Scan Streaming & Concurrency Guard:**
   - One-click `↻ Scan Now` runs asynchronously in the background while streaming real-time scan progress steps (`[Hub] Scanned 12 local components...`, `[Atlas] Querying remote agent...`) over SSE.
   - Mutex lock concurrency guard prevents concurrent scans from overlapping; simultaneous requests receive HTTP 409 Conflict and automatically hook into the live progress stream.

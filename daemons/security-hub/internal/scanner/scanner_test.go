@@ -3,7 +3,6 @@ package scanner
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -64,31 +63,22 @@ func TestBrewCasksAndDaemonSoftwareUpdate(t *testing.T) {
 		t.Fatalf("expected outdated cask orbstack 1.7.0->1.8.0, got err=%v items=%+v", err, brewItems)
 	}
 
-	httpClient := &http.Client{
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: 200,
-				Body:       io.NopCloser(strings.NewReader(`{"tag_name":"v0.5.0"}`)),
-				Header:     make(http.Header),
-			}, nil
-		}),
-	}
-	ds := NewDaemonScannerWithHTTP("..", runner, httpClient)
+	ds := NewDaemonScanner(t.TempDir(), runner)
 	dItems, err := ds.ScanDaemonsAndOS(context.Background())
 	if err != nil {
 		t.Fatalf("ScanDaemonsAndOS failed: %v", err)
 	}
-	var ollamaOutdated, macOutdated bool
+	var macOutdated bool
 	for _, it := range dItems {
-		if it.Name == "ollama" && it.Outdated && it.LatestVersion == "0.5.0" {
-			ollamaOutdated = true
+		if it.Name == "ollama" {
+			t.Fatalf("expected ollama to be omitted from daemon list, got %+v", it)
 		}
 		if it.TargetType == models.TargetMacOS && it.Outdated {
 			macOutdated = true
 		}
 	}
-	if !ollamaOutdated || !macOutdated {
-		t.Fatalf("expected both ollama (0.4.1->0.5.0) and macOS (15.1->15.2) marked outdated, got %+v", dItems)
+	if !macOutdated {
+		t.Fatalf("expected macOS (15.1->15.2) marked outdated, got %+v", dItems)
 	}
 }
 
@@ -178,7 +168,7 @@ func TestDaemonScanner_ServerMonitorInstalledRunningStoppedAndNotInstalled(t *te
 					return nil, errors.New("not installed")
 				},
 			}
-			ds := NewDaemonScannerWithHTTP(daemonsDir, runner, nil)
+			ds := NewDaemonScanner(daemonsDir, runner)
 			items, err := ds.ScanDaemonsAndOS(context.Background())
 			if err != nil {
 				t.Fatalf("ScanDaemonsAndOS failed: %v", err)
@@ -252,7 +242,7 @@ func TestDaemonScanner_ServerMonitorRootLaunchDaemonFallback(t *testing.T) {
 		},
 	}
 
-	ds := NewDaemonScannerWithHTTP(daemonsDir, runner, nil)
+	ds := NewDaemonScanner(daemonsDir, runner)
 	items, err := ds.ScanDaemonsAndOS(context.Background())
 	if err != nil {
 		t.Fatalf("ScanDaemonsAndOS failed: %v", err)
