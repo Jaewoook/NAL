@@ -1,4 +1,35 @@
 services:
+  llm-gateway:
+    build:
+      context: ./gateway
+    container_name: llm-gateway
+    restart: unless-stopped
+    expose:
+      - 8080
+    depends_on:
+      - open-webui
+    volumes:
+      - ./guest-config.yaml:/etc/llm-gateway/guest-config.yaml:ro
+    environment:
+      GUEST_CONFIG_PATH: /etc/llm-gateway/guest-config.yaml
+      OPEN_WEBUI_URL: http://open-webui:8080
+      AIGATEWAY_URL: http://aigateway:4000
+      STATIC_DIR: /app/dist/public
+      LISTEN_HOST: 0.0.0.0
+      LISTEN_PORT: 8080
+      APP_ENV: ${APP_ENV:-production}
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY}
+      GUEST_API_KEY: ${GUEST_API_KEY:-sk-openwebui-guest}
+      GUEST_SESSION_SECRET: ${GUEST_SESSION_SECRET}
+      GUEST_SESSION_TTL_MINUTES: ${GUEST_SESSION_TTL_MINUTES:-60}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-172.22.0.3/32}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY}
+      TURNSTILE_BYPASS_DEV: ${TURNSTILE_BYPASS_DEV:-false}
+    networks:
+      - default
+      - llm_internal
+
   open-webui:
     image: ghcr.io/open-webui/open-webui:${WEBUI_DOCKER_TAG-main}
     container_name: open-webui
@@ -12,6 +43,8 @@ services:
     environment:
       OPENAI_API_BASE_URL: ${OPENAI_API_BASE_URL:-http://aigateway:4000/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-sk-openwebui-service}
+      WEBUI_SESSION_COOKIE_SECURE: ${WEBUI_SESSION_COOKIE_SECURE:-true}
+      WEBUI_AUTH_COOKIE_SAME_SITE: ${WEBUI_AUTH_COOKIE_SAME_SITE:-lax}
       ENABLE_WEB_SEARCH: ${ENABLE_WEB_SEARCH:-True}
       WEB_SEARCH_ENGINE: ${WEB_SEARCH_ENGINE:-searxng}
       SEARXNG_QUERY_URL: ${SEARXNG_QUERY_URL:-http://searxng:8080/search?q=<query>}
@@ -23,6 +56,9 @@ services:
       RAG_WEB_SEARCH_CONCURRENT_REQUESTS: ${RAG_WEB_SEARCH_CONCURRENT_REQUESTS:-10}
     extra_hosts:
       - host.docker.internal:host-gateway
+    networks:
+      - default
+      - llm_internal
 
 volumes:
   open-webui:
@@ -31,3 +67,5 @@ networks:
   default:
     external: true
     name: nginx_network
+  llm_internal:
+    driver: bridge

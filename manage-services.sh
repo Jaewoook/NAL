@@ -73,11 +73,11 @@ run_action() {
 
     echo "==> ${action} ${name}"
     case "$action" in
-        start)   docker compose --project-directory "$dir" up -d ;;
+        start)   docker compose --project-directory "$dir" up -d --build ;;
         stop)    docker compose --project-directory "$dir" down ;;
         restart)
             docker compose --project-directory "$dir" down
-            docker compose --project-directory "$dir" up -d
+            docker compose --project-directory "$dir" up -d --build
             ;;
     esac
 }
