@@ -1,0 +1,49 @@
+# Guest policy configuration for llm-gateway (mounted read-only).
+# All thresholds and model allowlists can be adjusted without code changes.
+
+window_seconds: 10800
+ip_quota_multiplier: 2
+burst_rpm: 4
+global_max_concurrent_chats: 3
+
+main_models:
+  - id: "Qwen 3.8 Flash Next (4Bit)"
+    display_name: "Qwen 3.8 Flash Next"
+    supports_vision: true
+
+fallback_model:
+  id: "Qwen 4 35B A3B (4Bit)"
+  disable_thinking: true
+
+tier1:
+  max_messages: 12
+  max_tokens: 2048
+  max_context_messages: 10
+  max_context_chars: 16000
+
+tier2:
+  max_messages: 18
+  max_tokens: 1024
+  max_context_messages: 6
+  max_context_chars: 8000
+
+web_search:
+  enabled: true
+  max_per_window: 5
+  global_max_per_10m: 15
+  max_results: 5
+  searxng_url: "http://searxng:8080/search"
+
+image_upload:
+  enabled: true
+  max_per_window: 5
+  max_bytes: 5242880
+  max_dimension: 1024
+  max_source_pixels: 4096
+
+image_gen:
+  enabled: false
+  model: ""
+  max_per_window: 3
+  global_max_concurrent: 1
+  max_prompt_chars: 500
