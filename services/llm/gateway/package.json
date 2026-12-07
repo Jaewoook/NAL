@@ -7,17 +7,20 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "tsc --watch",
+    "dev": "tsc -p tsconfig.build.json --watch",
     "typecheck": "tsc --noEmit",
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
     "lint": "biome lint --error-on-warnings src",
     "lint:fix": "biome check --write src",
-    "format:check": "biome format src"
+    "format": "biome format --write src",
+    "format:check": "biome format src",
+    "check": "yarn typecheck && yarn lint && yarn format:check && yarn test"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
     "@fastify/http-proxy": "^11.7.2",
+    "cookie": "^2.0.2",
     "fastify": "^5.3.2",
     "jose": "^6.3.0",
     "lru-cache": "^11.5.4",

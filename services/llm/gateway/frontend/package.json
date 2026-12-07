@@ -9,7 +9,9 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "lint": "biome lint --error-on-warnings src",
-    "format:check": "biome format src"
+    "format": "biome format --write src",
+    "format:check": "biome format src",
+    "check": "yarn typecheck && yarn lint && yarn format:check && yarn test"
   },
   "dependencies": {
     "@marsidev/react-turnstile": "^1.6.4",
