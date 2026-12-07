@@ -56,9 +56,19 @@ services:
       RAG_WEB_SEARCH_CONCURRENT_REQUESTS: ${RAG_WEB_SEARCH_CONCURRENT_REQUESTS:-10}
     extra_hosts:
       - host.docker.internal:host-gateway
+    # NOTE: open-webui stays on `default` (nginx_network) ONLY so it can reach
+    # aigateway:4000 and searxng:8080 via Docker DNS. This is safe only while
+    # Open WebUI's Trusted Header Auth remains disabled (no header-based auth
+    # spoofing is possible from that shared network).
     networks:
       - default
       - llm_internal
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
 volumes:
   open-webui:
