@@ -49,8 +49,7 @@ export function TurnstileGate({
           siteKey={siteKey}
           options={{ theme: 'auto' }}
           scriptOptions={{
-            onError: () =>
-              setWidgetError('Failed to load verification script. Please reload.'),
+            onError: () => setWidgetError('Failed to load verification script. Please reload.'),
           }}
           onSuccess={(token) => {
             setWidgetError(null);

@@ -14,8 +14,12 @@ function safeHref(href: string | undefined): string {
   if (!href) {
     return '#';
   }
+  const trimmed = href.trim();
+  if (trimmed.startsWith('#') && trimmed.length > 1) {
+    return trimmed;
+  }
   try {
-    const parsed = new URL(href.trim());
+    const parsed = new URL(trimmed);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return parsed.toString();
     }
@@ -53,7 +57,7 @@ function CodeBlock({ children, className }: { children: ReactNode; className: st
       <button
         type="button"
         onClick={handleCopy}
-        className="absolute top-2 right-2 z-10 rounded-md bg-zinc-200/80 p-1.5 text-zinc-600 opacity-0 transition-opacity group-hover:opacity-100 hover:text-zinc-900 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:text-zinc-100"
+        className="absolute top-2 right-2 z-10 rounded-md bg-zinc-200/80 p-1.5 text-zinc-600 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:text-zinc-900 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:text-zinc-100"
         aria-label="Copy code"
       >
         {copied ? (
@@ -78,6 +82,16 @@ export function SafeMarkdown({ content }: { content: string }) {
         components={{
           a: ({ href, children }) => {
             const resolved = safeHref(href);
+            if (resolved.startsWith('#') && resolved.length > 1) {
+              return (
+                <a
+                  href={resolved}
+                  className="break-words text-violet-600 hover:underline dark:text-violet-400"
+                >
+                  {children}
+                </a>
+              );
+            }
             return (
               <a
                 href={resolved}

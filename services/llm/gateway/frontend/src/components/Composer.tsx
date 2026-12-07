@@ -99,7 +99,13 @@ function Banners({
           data-testid="fallback-banner"
           className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
         >
-          <QuotaRing percent={tier2Pct} size={15} strokeWidth={2.25} tone="fallback" className="mt-0.5" />
+          <QuotaRing
+            percent={tier2Pct}
+            size={15}
+            strokeWidth={2.25}
+            tone="fallback"
+            className="mt-0.5"
+          />
           <span>
             Priority guest quota reached — continuing in fast mode ({fallbackModel.id}). Thinking,
             web search, and image upload are paused. {tier2Pct}% fast quota left.{' '}
@@ -274,7 +280,8 @@ export function Composer({
                   onClick={() => fileRef.current?.click()}
                   disabled={uploadDisabledReason !== null}
                   title={
-                    uploadDisabledReason ?? 'Attach image (JPEG, PNG, WebP up to 20 MB, auto-resized)'
+                    uploadDisabledReason ??
+                    'Attach image (JPEG, PNG, WebP up to 20 MB, auto-resized)'
                   }
                   className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-800"
                 >

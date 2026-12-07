@@ -1,10 +1,5 @@
 import axios from 'axios';
-import type {
-  ChatMetaEvent,
-  GuestConfigResponse,
-  QuotaSnapshot,
-  SearchSource,
-} from '../types';
+import type { ChatMetaEvent, GuestConfigResponse, QuotaSnapshot, SearchSource } from '../types';
 
 export const apiClient = axios.create({
   baseURL: '/guest-api',
@@ -85,11 +80,7 @@ async function toGuestApiError(err: unknown, fallbackMsg: string): Promise<Guest
       payload.quota
     );
   }
-  return new GuestApiError(
-    err instanceof Error ? err.message : fallbackMsg,
-    0,
-    'UNKNOWN'
-  );
+  return new GuestApiError(err instanceof Error ? err.message : fallbackMsg, 0, 'UNKNOWN');
 }
 
 export async function fetchGuestConfig(): Promise<GuestConfigResponse> {

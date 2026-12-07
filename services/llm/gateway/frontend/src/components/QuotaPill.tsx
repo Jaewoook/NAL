@@ -64,28 +64,40 @@ export function QuotaPill({ quota, imageGenEnabled }: QuotaPillProps) {
               3-Hour Guest Quota
             </p>
             <div className="space-y-1.5 text-sm">
-              <div className="flex items-center justify-between">
+              <div
+                className="flex items-center justify-between"
+                title={`${quota.tier1_remaining} / ${quota.tier1_limit} remaining`}
+              >
                 <span className="text-zinc-600 dark:text-zinc-300">Priority chat</span>
                 <span className="flex items-center gap-2 font-medium tabular-nums text-zinc-900 dark:text-zinc-100">
                   <QuotaRing percent={tier1Pct} size={15} strokeWidth={2.25} tone="primary" />
                   <span className="w-9 text-right">{tier1Pct}%</span>
                 </span>
               </div>
-              <div className="flex items-center justify-between">
+              <div
+                className="flex items-center justify-between"
+                title={`${quota.tier2_remaining} / ${quota.tier2_limit} remaining`}
+              >
                 <span className="text-zinc-600 dark:text-zinc-300">Fast fallback</span>
                 <span className="flex items-center gap-2 font-medium tabular-nums text-zinc-900 dark:text-zinc-100">
                   <QuotaRing percent={tier2Pct} size={15} strokeWidth={2.25} tone="fallback" />
                   <span className="w-9 text-right">{tier2Pct}%</span>
                 </span>
               </div>
-              <div className="flex items-center justify-between">
+              <div
+                className="flex items-center justify-between"
+                title={`${quota.web_search_remaining} / ${quota.web_search_limit} remaining`}
+              >
                 <span className="text-zinc-600 dark:text-zinc-300">Web search</span>
                 <span className="flex items-center gap-2 font-medium tabular-nums text-zinc-900 dark:text-zinc-100">
                   <QuotaRing percent={webSearchPct} size={15} strokeWidth={2.25} tone="primary" />
                   <span className="w-9 text-right">{webSearchPct}%</span>
                 </span>
               </div>
-              <div className="flex items-center justify-between">
+              <div
+                className="flex items-center justify-between"
+                title={`${quota.image_upload_remaining} / ${quota.image_upload_limit} remaining`}
+              >
                 <span className="text-zinc-600 dark:text-zinc-300">Image upload</span>
                 <span className="flex items-center gap-2 font-medium tabular-nums text-zinc-900 dark:text-zinc-100">
                   <QuotaRing percent={imageUploadPct} size={15} strokeWidth={2.25} tone="primary" />
@@ -93,7 +105,10 @@ export function QuotaPill({ quota, imageGenEnabled }: QuotaPillProps) {
                 </span>
               </div>
               {imageGenEnabled && (
-                <div className="flex items-center justify-between">
+                <div
+                  className="flex items-center justify-between"
+                  title={`${quota.image_gen_remaining} / ${quota.image_gen_limit} remaining`}
+                >
                   <span className="text-zinc-600 dark:text-zinc-300">Image gen</span>
                   <span className="flex items-center gap-2 font-medium tabular-nums text-zinc-900 dark:text-zinc-100">
                     <QuotaRing percent={imageGenPct} size={15} strokeWidth={2.25} tone="primary" />

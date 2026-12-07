@@ -10,6 +10,7 @@ describe('SafeMarkdown XSS & link hardening', () => {
       '![same-origin-trigger](/oauth/oidc/login)',
       '[bad link](javascript:alert(3))',
       '[good link](https://jaewook.dev/docs)',
+      '[footnote](#user-content-fn-1)',
       '```\nplain fenced code\n```',
     ].join('\n\n');
 
@@ -24,11 +25,17 @@ describe('SafeMarkdown XSS & link hardening', () => {
     const links = Array.from(container.querySelectorAll('a'));
     for (const link of links) {
       expect(link.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);
-      expect(link.getAttribute('rel')).toContain('noopener');
-      expect(link.getAttribute('rel')).toContain('noreferrer');
+      if (link.getAttribute('target') === '_blank') {
+        expect(link.getAttribute('rel')).toContain('noopener');
+        expect(link.getAttribute('rel')).toContain('noreferrer');
+      }
     }
 
     const goodLink = links.find((a) => a.textContent === 'good link');
     expect(goodLink?.getAttribute('href')).toBe('https://jaewook.dev/docs');
+
+    const footnoteLink = links.find((a) => a.textContent === 'footnote');
+    expect(footnoteLink?.getAttribute('href')).toBe('#user-content-fn-1');
+    expect(footnoteLink?.getAttribute('target')).toBeNull();
   });
 });

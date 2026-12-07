@@ -64,6 +64,8 @@ function makeConfig(overrides?: Partial<GuestConfigResponse>): GuestConfigRespon
     fallback_model: { id: 'Qwen 4 35B A3B (4Bit)', disable_thinking: true },
     web_search_enabled: true,
     image_upload_enabled: true,
+    image_upload_max_bytes: 5 * 1024 * 1024,
+    image_upload_max_dimension: 1024,
     image_gen_enabled: false,
     verified: true,
     quota: {
@@ -225,5 +227,75 @@ describe('Guest UI App', () => {
 
     expect(await screen.findByTestId('quota-pill')).toHaveTextContent('100%');
     expect(getSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores the typed prompt and removes the orphaned user bubble when /chat rejects pre-stream', async () => {
+    vi.spyOn(apiClient, 'get').mockResolvedValueOnce({ data: makeConfig(), status: 200 });
+    vi.spyOn(apiClient, 'post').mockRejectedValueOnce({
+      isAxiosError: true,
+      message: '503',
+      response: {
+        status: 503,
+        data: { code: 'server_busy', message: 'Atlas is busy right now.' },
+      },
+    });
+
+    renderApp();
+
+    const textbox = await screen.findByRole('textbox');
+    fireEvent.change(textbox, { target: { value: 'my important prompt' } });
+
+    const sendButton = screen.getByRole('button', { name: /send/i });
+    fireEvent.click(sendButton);
+
+    await waitFor(() => {
+      expect(textbox).toHaveValue('my important prompt');
+    });
+    expect(screen.queryByText('my important prompt', { selector: 'p' })).not.toBeInTheDocument();
+  });
+
+  it('restores the typed prompt and removes empty bubbles when SSE emits an error before any token', async () => {
+    const cfg = makeConfig();
+    vi.spyOn(apiClient, 'get').mockResolvedValueOnce({ data: cfg, status: 200 });
+
+    const encoder = new TextEncoder();
+    const sseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: meta\ndata: ${JSON.stringify({
+              tier: 'standard',
+              effective_model: 'qwen-flash',
+              quota: cfg.quota,
+            })}\n\n`
+          )
+        );
+        controller.enqueue(
+          encoder.encode(
+            `event: error\ndata: ${JSON.stringify({
+              code: 'upstream_error',
+              message: 'Model inference failed.',
+            })}\n\n`
+          )
+        );
+        controller.enqueue(encoder.encode('event: done\ndata: {}\n\n'));
+        controller.close();
+      },
+    });
+    vi.spyOn(apiClient, 'post').mockResolvedValueOnce({ data: sseStream, status: 200 });
+
+    renderApp();
+
+    const textbox = await screen.findByRole('textbox');
+    fireEvent.change(textbox, { target: { value: 'retry this prompt' } });
+
+    const sendButton = screen.getByRole('button', { name: /send/i });
+    fireEvent.click(sendButton);
+
+    expect(await screen.findByText('Model inference failed.')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(textbox).toHaveValue('retry this prompt');
+    });
+    expect(screen.queryByText('retry this prompt', { selector: 'p' })).not.toBeInTheDocument();
   });
 });

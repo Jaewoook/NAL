@@ -103,9 +103,7 @@ describe('prepareImageForUpload', () => {
       getContext: vi.fn().mockReturnValue({ drawImage: vi.fn() }),
       toDataURL: toDataURLSpy,
     };
-    vi.spyOn(document, 'createElement').mockReturnValue(
-      fakeCanvas as unknown as HTMLCanvasElement
-    );
+    vi.spyOn(document, 'createElement').mockReturnValue(fakeCanvas as unknown as HTMLCanvasElement);
 
     const file = makeFakeFile(1024, 'image/png', 'shot.png');
     const result = await prepareImageForUpload(file, {

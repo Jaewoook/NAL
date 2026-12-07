@@ -35,8 +35,7 @@ export function computeScaledDimensions(
 
 function estimateBase64Bytes(base64: string): number {
   return (
-    Math.floor((base64.length * 3) / 4) -
-    (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0)
+    Math.floor((base64.length * 3) / 4) - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0)
   );
 }
 

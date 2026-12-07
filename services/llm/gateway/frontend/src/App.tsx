@@ -39,9 +39,11 @@ export function App() {
   const [webSearchActive, setWebSearchActive] = useState(false);
   const [imageGenMode, setImageGenMode] = useState(false);
   const [attachedImage, setAttachedImage] = useState<PreparedImage | null>(null);
+  const [isPreparingImage, setIsPreparingImage] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
 
   const controllerRef = useRef<AbortController | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const attachSeqRef = useRef(0);
 
   const updateConfig = useCallback(
@@ -72,6 +74,32 @@ export function App() {
     }
   }, [config]);
 
+  useEffect(() => {
+    if (!config || !selectedModelId) {
+      return;
+    }
+    const modelSupportsVision = config.models.some(
+      (m) => m.id === selectedModelId && m.supports_vision
+    );
+    if (!modelSupportsVision || config.quota.tier !== 'standard') {
+      attachSeqRef.current += 1;
+      setIsPreparingImage(false);
+      setAttachedImage(null);
+    }
+  }, [config, selectedModelId]);
+
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el || messages.length === 0) {
+      return;
+    }
+    // Auto-follow the stream while the user is near the bottom. In jsdom all
+    // heights are 0, so this is a safe no-op assignment there.
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages]);
+
   const { mutate: verifySession } = useMutation({
     mutationFn: verifyTurnstileSession,
     onSuccess: (result) => {
@@ -98,7 +126,8 @@ export function App() {
   );
 
   const { mutate: generateImage, isPending: isGeneratingImage } = useMutation({
-    mutationFn: generateGuestImage,
+    mutationFn: ({ prompt }: { prompt: string; userMessageId: string }) =>
+      generateGuestImage(prompt),
     onSuccess: (res) => {
       updateConfig((current) => ({ ...current, quota: res.quota }));
       setMessages((current) => [
@@ -111,7 +140,10 @@ export function App() {
         },
       ]);
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      // Pre-stream failure: roll back the optimistic user message and restore the prompt.
+      setMessages((current) => current.filter((m) => m.id !== vars.userMessageId));
+      setInput((curr) => (curr.length === 0 ? vars.prompt : curr));
       if (err instanceof GuestApiError) {
         if (err.code === 'turnstile_required') {
           updateConfig((current) => ({ ...current, verified: false }));
@@ -127,12 +159,13 @@ export function App() {
     },
   });
 
-  const isBusy = isStreaming || isGeneratingImage;
+  const isBusy = isStreaming || isGeneratingImage || isPreparingImage;
 
   const handleAttachImage = useCallback(
     (file: File): void => {
       const seq = attachSeqRef.current + 1;
       attachSeqRef.current = seq;
+      setIsPreparingImage(true);
       void prepareImageForUpload(file, {
         maxDimension: config?.image_upload_max_dimension,
         maxOutputBytes: config?.image_upload_max_bytes,
@@ -151,17 +184,30 @@ export function App() {
           setStatusNotice(
             err instanceof Error ? err.message : 'Could not read that image. Please try again.'
           );
+        })
+        .finally(() => {
+          if (attachSeqRef.current === seq) {
+            setIsPreparingImage(false);
+          }
         });
     },
     [config?.image_upload_max_bytes, config?.image_upload_max_dimension]
   );
+
+  const handleRemoveImage = useCallback(() => {
+    attachSeqRef.current += 1;
+    setIsPreparingImage(false);
+    setAttachedImage(null);
+  }, []);
 
   const handleStop = useCallback(() => {
     controllerRef.current?.abort();
   }, []);
 
   const handleNewChat = useCallback(() => {
+    // Invalidate any in-flight image resize so it cannot attach after reset.
     attachSeqRef.current += 1;
+    setIsPreparingImage(false);
     controllerRef.current?.abort();
     controllerRef.current = null;
     setMessages([]);
@@ -191,16 +237,21 @@ export function App() {
       config.quota.image_gen_remaining > 0;
 
     if (canUseImageGen) {
+      const imageGenUserMessageId = crypto.randomUUID();
       setMessages((current) => [
         ...current,
-        { id: crypto.randomUUID(), role: 'user', content: prompt },
+        { id: imageGenUserMessageId, role: 'user', content: prompt },
       ]);
       setInput('');
       setAttachedImage(null);
       setStatusNotice(null);
-      generateImage(prompt);
+      generateImage({ prompt, userMessageId: imageGenUserMessageId });
       return;
     }
+
+    // Invalidate any in-flight image resize so it cannot attach after this send.
+    attachSeqRef.current += 1;
+    setIsPreparingImage(false);
 
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
@@ -230,7 +281,11 @@ export function App() {
     const controller = new AbortController();
     controllerRef.current = controller;
 
+    let receivedStreamToken = false;
+    let receivedStreamError = false;
+
     const appendDelta = (field: 'content' | 'thinking', delta: string) => {
+      receivedStreamToken = true;
       setMessages((current) =>
         current.map((m) => (m.id === assistantId ? { ...m, [field]: (m[field] ?? '') + delta } : m))
       );
@@ -274,23 +329,62 @@ export function App() {
               current.map((m) => (m.id === assistantId ? { ...m, sources } : m))
             );
           },
-          onThinking: (delta) => appendDelta('thinking', delta),
-          onContent: (delta) => appendDelta('content', delta),
-          onError: (err) => setStatusNotice(err.message),
+          onThinking: (delta) => {
+            receivedStreamToken = true;
+            appendDelta('thinking', delta);
+          },
+          onContent: (delta) => {
+            receivedStreamToken = true;
+            appendDelta('content', delta);
+          },
+          onError: (err) => {
+            receivedStreamError = true;
+            setStatusNotice(err.message);
+          },
         }
       );
+
+      if (!receivedStreamToken && receivedStreamError) {
+        // Pre-token SSE error: roll back the optimistic user message and empty
+        // assistant placeholder, then restore the prompt & attachment.
+        setMessages((current) =>
+          current.filter((m) => m.id !== userMessage.id && m.id !== assistantId)
+        );
+        setInput((curr) => (curr.length === 0 ? prompt : curr));
+        if (attachment) {
+          setAttachedImage((curr) => curr ?? attachment);
+        }
+      } else if (!receivedStreamToken) {
+        // Stream ended cleanly without any tokens: remove empty assistant placeholder.
+        setMessages((current) =>
+          current.filter(
+            (m) =>
+              !(m.id === assistantId && m.content.length === 0 && (m.thinking ?? '').length === 0)
+          )
+        );
+      }
     } catch (err) {
-      // Remove empty assistant placeholder if request failed before any tokens streamed
-      setMessages((current) =>
-        current.filter(
-          (m) =>
-            !(
-              m.id === assistantId &&
-              m.content.length === 0 &&
-              (m.thinking ?? '').length === 0
-            )
-        )
-      );
+      const cancelled = axios.isCancel(err) || (err instanceof Error && err.name === 'AbortError');
+      if (!receivedStreamToken && !cancelled) {
+        // Pre-stream failure: roll back the optimistic user message and the
+        // empty assistant placeholder, then restore the prompt & attachment so
+        // the user can retry without retyping.
+        setMessages((current) =>
+          current.filter((m) => m.id !== userMessage.id && m.id !== assistantId)
+        );
+        setInput((curr) => (curr.length === 0 ? prompt : curr));
+        if (attachment) {
+          setAttachedImage((curr) => curr ?? attachment);
+        }
+      } else {
+        // Remove empty assistant placeholder if request failed before any tokens streamed
+        setMessages((current) =>
+          current.filter(
+            (m) =>
+              !(m.id === assistantId && m.content.length === 0 && (m.thinking ?? '').length === 0)
+          )
+        );
+      }
       if (err instanceof GuestApiError) {
         if (err.code === 'turnstile_required') {
           updateConfig((current) => ({ ...current, verified: false }));
@@ -370,7 +464,7 @@ export function App() {
         quota={config.quota}
         onNewChat={handleNewChat}
       />
-      <main className="flex-1 overflow-y-auto">
+      <main ref={mainRef} className="flex-1 overflow-y-auto">
         {!config.verified && (
           <TurnstileGate
             siteKey={config.turnstile_site_key}
@@ -379,14 +473,14 @@ export function App() {
             errorMessage={turnstileError}
           />
         )}
-        <MessageList messages={messages} isStreaming={isBusy} />
+        <MessageList messages={messages} isStreaming={isStreaming || isGeneratingImage} />
       </main>
       <Composer
         input={input}
         onInputChange={setInput}
         onSend={() => void handleSend()}
         onStop={handleStop}
-        isStreaming={isBusy}
+        isStreaming={isStreaming || isGeneratingImage}
         verified={config.verified}
         quota={config.quota}
         selectedModel={selectedModel}
@@ -397,7 +491,7 @@ export function App() {
         imageUploadEnabled={config.image_upload_enabled}
         attachedImagePreview={attachedImage?.previewUrl ?? null}
         onAttachImage={handleAttachImage}
-        onRemoveImage={() => setAttachedImage(null)}
+        onRemoveImage={handleRemoveImage}
         imageGenEnabled={config.image_gen_enabled}
         imageGenMode={imageGenMode}
         onToggleImageGenMode={() => setImageGenMode((v) => !v)}
