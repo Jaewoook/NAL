@@ -91,7 +91,7 @@ describe('SessionSigner', () => {
 
     const cookiePair = headerValue.split(';')[0] ?? '';
     const t61m = t0 + 61 * 60 * 1000;
-    const parsedAt61m = await signer.parseCookie({ headers: { cookie: cookiePair } });
+    const parsedAt61m = await signer.parseCookie({ headers: { cookie: cookiePair } }, t61m);
 
     expect(parsedAt61m).not.toBeNull();
     expect(parsedAt61m?.guestId).toBe(s0.guestId);
@@ -111,7 +111,21 @@ describe('SessionSigner', () => {
     const tampered = `${payload.slice(0, -1)}Z.invalidsig`;
 
     expect(
-      await signer.parseCookie({ headers: { cookie: `nal_guest_session=${tampered}` } })
+      await signer.parseCookie(
+        { headers: { cookie: `nal_guest_session=${tampered}` } },
+        1_700_000_000_000
+      )
+    ).toBeNull();
+  });
+
+  it('returns null once the 3-hour JWT exp has passed', async () => {
+    const t0 = 1_700_000_000_000;
+    const { headerValue } = await signer.issueCookie(null, t0, true);
+    const cookiePair = headerValue.split(';')[0] ?? '';
+
+    expect(await signer.parseCookie({ headers: { cookie: cookiePair } }, t0)).not.toBeNull();
+    expect(
+      await signer.parseCookie({ headers: { cookie: cookiePair } }, t0 + (windowSeconds + 1) * 1000)
     ).toBeNull();
   });
 });

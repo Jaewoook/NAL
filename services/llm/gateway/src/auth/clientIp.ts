@@ -12,16 +12,22 @@ function normalizeIp(raw: string): string {
   return trimmed;
 }
 
+export function isTrustedPeer(
+  req: Pick<IncomingMessage, 'socket'>,
+  trustedProxies: net.BlockList
+): boolean {
+  const peerIp = normalizeIp(req.socket?.remoteAddress ?? '127.0.0.1');
+  const family = net.isIP(peerIp);
+  return family !== 0 && trustedProxies.check(peerIp, family === 4 ? 'ipv4' : 'ipv6');
+}
+
 export function extractClientIp(
   req: Pick<IncomingMessage, 'headers' | 'socket'>,
   trustedProxies: net.BlockList
 ): string {
   const peerIp = normalizeIp(req.socket?.remoteAddress ?? '127.0.0.1');
-  const family = net.isIP(peerIp);
-  const isTrusted =
-    family !== 0 && trustedProxies.check(peerIp, family === 4 ? 'ipv4' : 'ipv6');
 
-  if (isTrusted) {
+  if (isTrustedPeer(req, trustedProxies)) {
     const cfConnectingIp = req.headers['cf-connecting-ip'];
     if (typeof cfConnectingIp === 'string') {
       const candidate = normalizeIp(cfConnectingIp);

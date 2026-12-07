@@ -1,23 +1,8 @@
 import { LRUCache } from 'lru-cache';
 import type { GuestPolicy } from '../config/config.js';
 
-export type QuotaTier = 'standard' | 'fallback' | 'exhausted';
-
-export interface QuotaSnapshot {
-  tier: QuotaTier;
-  window_seconds: number;
-  tier1_remaining: number;
-  tier1_limit: number;
-  tier2_remaining: number;
-  tier2_limit: number;
-  web_search_remaining: number;
-  web_search_limit: number;
-  image_upload_remaining: number;
-  image_upload_limit: number;
-  image_gen_remaining: number;
-  image_gen_limit: number;
-  reset_at: string | null;
-}
+export type { QuotaSnapshot, QuotaTier } from '../shared/contracts.js';
+import type { QuotaSnapshot, QuotaTier } from '../shared/contracts.js';
 
 export interface ChatQuotaDecision {
   tier: QuotaTier;
@@ -250,9 +235,23 @@ export class QuotaTracker {
     return { allowed: true, retryAfterSeconds: 0 };
   }
 
-  checkChatAllowed(guestId: string, clientIp: string, nowMs: number): ChatQuotaDecision {
-    const guest = this.guestBuckets.peek(guestId);
-    const ip = this.ipBuckets.peek(clientIp);
+  /** Remove one occurrence of `timestampMs` from `list` (no-op if not present). */
+  private removeTimestamp(list: number[], timestampMs: number): void {
+    const idx = list.indexOf(timestampMs);
+    if (idx !== -1) {
+      list.splice(idx, 1);
+    }
+  }
+
+  /**
+   * Shared allow/deny evaluation for chat decisions. Pure: it only reads and
+   * prunes the (already-resolved) buckets, never records new activity.
+   */
+  private evaluateChatDecision(
+    guest: Bucket | undefined,
+    ip: Bucket | undefined,
+    nowMs: number
+  ): ChatQuotaDecision {
     if (guest) {
       this.pruneBucket(guest, nowMs);
     }
@@ -300,7 +299,46 @@ export class QuotaTracker {
     };
   }
 
+  checkChatAllowed(guestId: string, clientIp: string, nowMs: number): ChatQuotaDecision {
+    return this.evaluateChatDecision(
+      this.guestBuckets.peek(guestId),
+      this.ipBuckets.peek(clientIp),
+      nowMs
+    );
+  }
+
   consumeChat(guestId: string, clientIp: string, nowMs: number): ChatQuotaDecision {
+    const guest = this.getOrCreate(this.guestBuckets, guestId);
+    const ip = this.getOrCreate(this.ipBuckets, clientIp);
+    const decision = this.evaluateChatDecision(guest, ip, nowMs);
+    if (decision.burstLimited || decision.tier === 'exhausted') {
+      return decision;
+    }
+
+    guest.chats.push(nowMs);
+    guest.burst.push(nowMs);
+    ip.chats.push(nowMs);
+    ip.burst.push(nowMs);
+
+    const postSnapshot = this.buildSnapshot(guest, ip, nowMs);
+    return {
+      tier: decision.tier,
+      burstLimited: false,
+      retryAfterSeconds: 0,
+      resetAt: postSnapshot.reset_at,
+      snapshot: postSnapshot,
+    };
+  }
+
+  /**
+   * Enforce only the per-minute burst budget (e.g. image generation, which has
+   * its own separate 3-hour allowance) without consuming a chat slot.
+   */
+  consumeBurst(
+    guestId: string,
+    clientIp: string,
+    nowMs: number
+  ): { allowed: boolean; retryAfterSeconds: number; snapshot: QuotaSnapshot } {
     const guest = this.getOrCreate(this.guestBuckets, guestId);
     const ip = this.getOrCreate(this.ipBuckets, clientIp);
     this.pruneBucket(guest, nowMs);
@@ -313,46 +351,44 @@ export class QuotaTracker {
     if (guestBurstExceeded || ipBurstExceeded) {
       const oldestBurst = guestBurstExceeded ? guest.burst[0] : ip.burst[0];
       const retryMs = Math.max(1000, (oldestBurst ?? nowMs) + BURST_WINDOW_MS - nowMs);
-      const snapshot = this.buildSnapshot(guest, ip, nowMs);
       return {
-        tier: snapshot.tier,
-        burstLimited: true,
+        allowed: false,
         retryAfterSeconds: Math.ceil(retryMs / 1000),
-        resetAt: snapshot.reset_at,
-        snapshot,
+        snapshot: this.buildSnapshot(guest, ip, nowMs),
       };
     }
 
-    const grantedTier = this.computeTier(guest.chats.length, ip.chats.length);
-    if (grantedTier === 'exhausted') {
-      const guestTotal = this.policy.tier1.max_messages + this.policy.tier2.max_messages;
-      const guestExhausted = guest.chats.length >= guestTotal;
-      const blockingOldest = guestExhausted ? guest.chats[0] : ip.chats[0];
-      const resetMs = (blockingOldest ?? nowMs) + this.windowMs;
-      const retryAfterSeconds = Math.max(1, Math.ceil((resetMs - nowMs) / 1000));
-      const snapshot = this.buildSnapshot(guest, ip, nowMs);
-      return {
-        tier: 'exhausted',
-        burstLimited: false,
-        retryAfterSeconds,
-        resetAt: new Date(resetMs).toISOString(),
-        snapshot,
-      };
-    }
-
-    guest.chats.push(nowMs);
     guest.burst.push(nowMs);
-    ip.chats.push(nowMs);
     ip.burst.push(nowMs);
+    return { allowed: true, retryAfterSeconds: 0, snapshot: this.buildSnapshot(guest, ip, nowMs) };
+  }
 
-    const postSnapshot = this.buildSnapshot(guest, ip, nowMs);
-    return {
-      tier: grantedTier,
-      burstLimited: false,
-      retryAfterSeconds: 0,
-      resetAt: postSnapshot.reset_at,
-      snapshot: postSnapshot,
-    };
+  /**
+   * Undo a consumed chat when the upstream request failed (5xx / network error)
+   * so the visitor's 3-hour allowance isn't burned by gateway-side failures.
+   * The burst entry is intentionally left intact to keep anti-flood pacing.
+   */
+  refundChat(guestId: string, clientIp: string, timestampMs: number): void {
+    const guest = this.guestBuckets.peek(guestId);
+    const ip = this.ipBuckets.peek(clientIp);
+    if (guest) {
+      this.removeTimestamp(guest.chats, timestampMs);
+    }
+    if (ip) {
+      this.removeTimestamp(ip.chats, timestampMs);
+    }
+  }
+
+  /** Undo a consumed image generation on upstream failure. */
+  refundImageGen(guestId: string, clientIp: string, timestampMs: number): void {
+    const guest = this.guestBuckets.peek(guestId);
+    const ip = this.ipBuckets.peek(clientIp);
+    if (guest) {
+      this.removeTimestamp(guest.imageGens, timestampMs);
+    }
+    if (ip) {
+      this.removeTimestamp(ip.imageGens, timestampMs);
+    }
   }
 
   consumeWebSearch(

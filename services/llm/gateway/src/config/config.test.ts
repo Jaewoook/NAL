@@ -7,8 +7,8 @@ const guestConfigPath = fileURLToPath(new URL('../../../guest-config.yaml', impo
 function baseEnv(): Record<string, string | undefined> {
   return {
     GUEST_API_KEY: 'test-guest-key',
-    WEBUI_SECRET_KEY: 'test-webui-secret',
-    GUEST_SESSION_SECRET: 'test-session-secret',
+    WEBUI_SECRET_KEY: 'test-webui-secret-key-at-least-32-chars',
+    GUEST_SESSION_SECRET: 'test-session-secret-at-least-32-chars',
     TURNSTILE_SECRET_KEY: 'test-turnstile-secret',
     TURNSTILE_SITE_KEY: 'test-turnstile-site',
   };
@@ -91,5 +91,39 @@ describe('loadConfig', () => {
     expect(() =>
       loadConfig(guestConfigPath, { ...baseEnv(), TRUSTED_PROXY_CIDRS: '192.168.1.1' })
     ).toThrow('Invalid CIDR format');
+  });
+
+  it('enforces 32-character minimum secrets only in production', () => {
+    expect(() =>
+      loadConfig(guestConfigPath, {
+        ...baseEnv(),
+        APP_ENV: 'production',
+        WEBUI_SECRET_KEY: 'short-webui-secret',
+      })
+    ).toThrow('WEBUI_SECRET_KEY must be at least 32 characters in production');
+
+    expect(() =>
+      loadConfig(guestConfigPath, {
+        ...baseEnv(),
+        APP_ENV: 'production',
+        GUEST_SESSION_SECRET: 'short-session-secret',
+      })
+    ).toThrow('GUEST_SESSION_SECRET must be at least 32 characters in production');
+
+    const config = loadConfig(guestConfigPath, {
+      ...baseEnv(),
+      APP_ENV: 'test',
+      WEBUI_SECRET_KEY: 'short-webui-secret',
+      GUEST_SESSION_SECRET: 'short-session-secret',
+    });
+
+    expect(config.webUISecretKey).toBe('short-webui-secret');
+    expect(config.guestSessionSecret).toBe('short-session-secret');
+  });
+
+  it('rejects invalid OPEN_WEBUI_URL schemes', () => {
+    expect(() =>
+      loadConfig(guestConfigPath, { ...baseEnv(), OPEN_WEBUI_URL: 'ftp://bad-scheme' })
+    ).toThrow();
   });
 });

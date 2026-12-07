@@ -31,7 +31,8 @@ export class SessionSigner {
   }
 
   async parseCookie(
-    req: Pick<IncomingMessage, 'headers'> & { cookies?: Record<string, string | undefined> }
+    req: Pick<IncomingMessage, 'headers'> & { cookies?: Record<string, string | undefined> },
+    nowMs: number = Date.now()
   ): Promise<GuestSession | null> {
     let cookieValue = req.cookies?.[GUEST_SESSION_COOKIE_NAME];
     if (!cookieValue && typeof req.headers.cookie === 'string' && req.headers.cookie.length > 0) {
@@ -49,6 +50,8 @@ export class SessionSigner {
     try {
       const { payload } = await jwtVerify(cookieValue, this.secretKey, {
         algorithms: ['HS256'],
+        requiredClaims: ['exp'],
+        currentDate: new Date(nowMs),
       });
 
       const { guestId, issuedAt, verifiedUntil } = payload as {
@@ -95,6 +98,7 @@ export class SessionSigner {
     const session: GuestSession = { guestId, issuedAt, verifiedUntil };
     const cookieValue = await new SignJWT({ guestId, issuedAt, verifiedUntil })
       .setProtectedHeader({ alg: 'HS256' })
+      .setExpirationTime(nowSec + this.windowSeconds)
       .sign(this.secretKey);
 
     const cookieOptions: GuestCookieOptions = {

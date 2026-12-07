@@ -33,16 +33,25 @@ const WebSearchConfigSchema = z.object({
   max_per_window: z.number().int().min(0),
   global_max_per_10m: z.number().int().positive(),
   max_results: z.number().int().positive(),
-  searxng_url: z.url(),
+  searxng_url: z.url({ protocol: /^https?$/ }),
 });
 
-const ImageUploadConfigSchema = z.object({
-  enabled: z.boolean(),
-  max_per_window: z.number().int().min(0),
-  max_bytes: z.number().int().positive(),
-  max_dimension: z.number().int().positive(),
-  max_source_pixels: z.number().int().positive(),
-});
+const ImageUploadConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    max_per_window: z.number().int().min(0),
+    max_bytes: z.number().int().positive(),
+    max_dimension: z.number().int().positive(),
+    max_source_dimension: z.number().int().positive().optional(),
+    max_source_pixels: z.number().int().positive().optional(),
+  })
+  .refine((val) => val.max_source_dimension !== undefined || val.max_source_pixels !== undefined, {
+    message: 'image_upload requires at least one of max_source_dimension or max_source_pixels',
+  })
+  .transform((val) => {
+    const dim = val.max_source_dimension ?? val.max_source_pixels ?? 8192;
+    return { ...val, max_source_dimension: dim, max_source_pixels: dim };
+  });
 
 const ImageGenConfigSchema = z.object({
   enabled: z.boolean(),
@@ -104,12 +113,12 @@ const EnvSchema = z
     LISTEN_PORT: optionalNonEmpty('8080')
       .transform((v) => Number(v))
       .pipe(z.number().int().min(1).max(65535)),
-    OPEN_WEBUI_URL: optionalNonEmpty('http://open-webui:8080').transform((v) =>
-      v.replace(/\/+$/, '')
-    ),
-    AIGATEWAY_URL: optionalNonEmpty('http://aigateway:4000').transform((v) =>
-      v.replace(/\/+$/, '')
-    ),
+    OPEN_WEBUI_URL: optionalNonEmpty('http://open-webui:8080')
+      .pipe(z.url({ protocol: /^https?$/ }))
+      .transform((v) => v.replace(/\/+$/, '')),
+    AIGATEWAY_URL: optionalNonEmpty('http://aigateway:4000')
+      .pipe(z.url({ protocol: /^https?$/ }))
+      .transform((v) => v.replace(/\/+$/, '')),
     STATIC_DIR: optionalNonEmpty('./dist/public'),
     APP_ENV: optionalNonEmpty('production'),
     TURNSTILE_BYPASS_DEV: optionalNonEmpty('false').transform((v) => v.toLowerCase() === 'true'),
@@ -143,6 +152,22 @@ const EnvSchema = z
           code: 'custom',
           path: ['TURNSTILE_SITE_KEY'],
           message: 'TURNSTILE_SITE_KEY is required',
+        });
+      }
+    }
+    if (data.APP_ENV === 'production') {
+      if (data.WEBUI_SECRET_KEY.trim().length < 32) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['WEBUI_SECRET_KEY'],
+          message: 'WEBUI_SECRET_KEY must be at least 32 characters in production',
+        });
+      }
+      if (data.GUEST_SESSION_SECRET.trim().length < 32) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['GUEST_SESSION_SECRET'],
+          message: 'GUEST_SESSION_SECRET must be at least 32 characters in production',
         });
       }
     }

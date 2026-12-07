@@ -8,7 +8,11 @@ const basePolicy: GuestPolicy = {
   burst_rpm: 4,
   global_max_concurrent_chats: 3,
   main_models: [
-    { id: 'Qwen 3.8 Flash Next (4Bit)', display_name: 'Qwen 3.8 Flash Next', supports_vision: true },
+    {
+      id: 'Qwen 3.8 Flash Next (4Bit)',
+      display_name: 'Qwen 3.8 Flash Next',
+      supports_vision: true,
+    },
   ],
   fallback_model: { id: 'Qwen 4 35B A3B (4Bit)', disable_thinking: true },
   tier1: { max_messages: 12, max_tokens: 2048, max_context_messages: 10, max_context_chars: 16000 },
@@ -26,6 +30,7 @@ const basePolicy: GuestPolicy = {
     max_bytes: 5242880,
     max_dimension: 1024,
     max_source_pixels: 4096,
+    max_source_dimension: 4096,
   },
   image_gen: {
     enabled: false,
@@ -153,6 +158,47 @@ describe('QuotaTracker', () => {
     expect(tracker.acquireImageGenSlot()).toBeNull();
     g1?.();
     expect(tracker.acquireImageGenSlot()).not.toBeNull();
+  });
+
+  it('enforces burst_rpm via consumeBurst and refunds chats/image gens on upstream failure', () => {
+    const tracker = new QuotaTracker(basePolicy);
+    const t0 = 1_700_000_000_000;
+
+    // burst_rpm = 4: first four burst consumptions allowed, fifth blocked
+    for (let i = 0; i < 4; i++) {
+      const ok = tracker.consumeBurst('g1', '203.0.113.20', t0 + i * 1000);
+      expect(ok.allowed).toBe(true);
+      expect(ok.retryAfterSeconds).toBe(0);
+    }
+
+    const blocked = tracker.consumeBurst('g1', '203.0.113.20', t0 + 4000);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterSeconds).toBeGreaterThan(0);
+    expect(blocked.snapshot.tier1_remaining).toBe(12); // consumeBurst must not burn chat quota
+
+    // Allowed again once the 60s burst window slides
+    expect(tracker.consumeBurst('g1', '203.0.113.20', t0 + 60_001).allowed).toBe(true);
+
+    // consumeChat burns a chat slot + burst entry; refundChat restores only the chat slot
+    const chatTs = t0 + 61_000;
+    const consumed = tracker.consumeChat('g1', '203.0.113.20', chatTs);
+    expect(consumed.snapshot.tier1_remaining).toBe(11);
+
+    tracker.refundChat('g1', '203.0.113.20', chatTs);
+    expect(tracker.getSnapshot('g1', '203.0.113.20', chatTs).tier1_remaining).toBe(12);
+
+    // Refund is idempotent-safe: refunding a non-existent timestamp is a no-op
+    tracker.refundChat('g1', '203.0.113.20', chatTs);
+    tracker.refundChat('unknown-guest', '203.0.113.99', chatTs);
+    expect(tracker.getSnapshot('g1', '203.0.113.20', chatTs).tier1_remaining).toBe(12);
+
+    // consumeImageGen burns the 3/3h image gen allowance; refundImageGen restores it
+    const genTs = t0 + 62_000;
+    expect(tracker.consumeImageGen('g1', '203.0.113.20', genTs).allowed).toBe(true);
+    expect(tracker.getSnapshot('g1', '203.0.113.20', genTs).image_gen_remaining).toBe(2);
+
+    tracker.refundImageGen('g1', '203.0.113.20', genTs);
+    expect(tracker.getSnapshot('g1', '203.0.113.20', genTs).image_gen_remaining).toBe(3);
   });
 
   it('evicts oldest buckets via LRU when exceeding maxBuckets', () => {

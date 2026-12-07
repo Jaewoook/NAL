@@ -25,6 +25,7 @@ function signJwt(payload: Record<string, unknown>, secret: string): string {
 describe('Gateway Edge Router & Open WebUI Proxy', () => {
   const webUISecret = 'super-webui-secret';
   let openWebUIHits: string[] = [];
+  let lastProxiedHeaders: http.IncomingHttpHeaders = {};
   let wsUpgrades = 0;
   let mockOpenWebUI: http.Server;
   let mockOpenWebUIUrl = '';
@@ -40,6 +41,7 @@ describe('Gateway Edge Router & Open WebUI Proxy', () => {
     await fs.writeFile(path.join(staticDir, 'assets', 'app.js'), 'console.log("guest");');
 
     mockOpenWebUI = http.createServer((req, res) => {
+      lastProxiedHeaders = req.headers;
       openWebUIHits.push(`${req.method ?? 'GET'} ${req.url ?? '/'}`);
       if (req.url === '/oauth/oidc/login') {
         res.writeHead(302, {
@@ -64,7 +66,7 @@ describe('Gateway Edge Router & Open WebUI Proxy', () => {
     const mockWss = new WebSocketServer({ noServer: true });
     mockOpenWebUI.on('upgrade', (req, socket, head) => {
       wsUpgrades += 1;
-      mockWss.handleUpgrade(req, socket, head, (ws) => {
+      mockWss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
         ws.send('hello-ws');
         ws.close();
       });
@@ -129,7 +131,8 @@ describe('Gateway Edge Router & Open WebUI Proxy', () => {
           max_per_window: 5,
           max_bytes: 5 * 1024 * 1024,
           max_dimension: 1024,
-          max_source_pixels: 4096,
+          max_source_dimension: 8192,
+          max_source_pixels: 8192,
         },
         image_gen: {
           enabled: false,
@@ -188,12 +191,13 @@ describe('Gateway Edge Router & Open WebUI Proxy', () => {
       { id: 'user-1', exp: Math.floor(Date.now() / 1000) - 60 },
       webUISecret
     );
-
-    for (const headers of [
+    const invalidHeaderCases: Array<Record<string, string>> = [
       {},
       { Cookie: `token=${expiredJwt}` },
       { Authorization: 'Bearer sk-personal-openwebui-key' },
-    ]) {
+    ];
+
+    for (const headers of invalidHeaderCases) {
       const res = await fetch(`${gatewayUrl}/api/v1/chats`, { headers });
       expect(res.status).toBe(401);
     }
@@ -232,7 +236,7 @@ describe('Gateway Edge Router & Open WebUI Proxy', () => {
         headers: { Cookie: `token=${validJwt}` },
       });
       let received = '';
-      ws.on('message', (data) => {
+      ws.on('message', (data: Buffer) => {
         received = data.toString('utf8');
       });
       ws.on('close', () => resolve(received));
@@ -292,5 +296,66 @@ describe('Gateway Edge Router & Open WebUI Proxy', () => {
     expect(adminRes.headers.get('location')).toBe('/');
 
     expect(openWebUIHits).toEqual(['GET /oauth/oidc/login', 'GET /oauth/oidc/callback?code=123']);
+  });
+
+  it('strips spoofed forwarding headers from untrusted peers and sets x-forwarded-for from the socket', async () => {
+    openWebUIHits = [];
+    lastProxiedHeaders = {};
+    const validJwt = signJwt(
+      { id: 'user-1', exp: Math.floor(Date.now() / 1000) + 3600 },
+      webUISecret
+    );
+
+    const res = await fetch(`${gatewayUrl}/api/v1/chats`, {
+      headers: {
+        Cookie: `token=${validJwt}`,
+        'X-Forwarded-For': '6.6.6.6',
+        'CF-Connecting-IP': '7.7.7.7',
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(lastProxiedHeaders['cf-connecting-ip']).toBeUndefined();
+    expect(lastProxiedHeaders['x-forwarded-for']).toBe('127.0.0.1');
+  });
+
+  it('serves Guest UI with 200 and CSP on unauthenticated HEAD / and HEAD /guest-assets/*', async () => {
+    openWebUIHits = [];
+
+    const headRoot = await fetch(`${gatewayUrl}/`, { method: 'HEAD' });
+    expect(headRoot.status).toBe(200);
+    expect(headRoot.headers.get('content-security-policy')).toContain("object-src 'none'");
+    expect(await headRoot.text()).toBe('');
+
+    const headAsset = await fetch(`${gatewayUrl}/guest-assets/assets/app.js`, {
+      method: 'HEAD',
+    });
+    expect(headAsset.status).toBe(200);
+    expect(headAsset.headers.get('content-security-policy')).toContain("object-src 'none'");
+    expect(headAsset.headers.get('content-type')).toContain('javascript');
+    expect(await headAsset.text()).toBe('');
+
+    expect(openWebUIHits).toHaveLength(0);
+  });
+
+  it('proxies authenticated WebSocket upgrade using Authorization: Bearer without a Cookie header', async () => {
+    const validJwt = signJwt(
+      { id: 'user-1', exp: Math.floor(Date.now() / 1000) + 3600 },
+      webUISecret
+    );
+    const upgradesBefore = wsUpgrades;
+
+    const wsMessage = await new Promise<string>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${gatewayPort}/ws/socket.io/`, {
+        headers: { Authorization: `Bearer ${validJwt}` },
+      });
+      let received = '';
+      ws.on('message', (data: Buffer) => {
+        received = data.toString('utf8');
+      });
+      ws.on('close', () => resolve(received));
+      ws.on('error', reject);
+    });
+    expect(wsMessage).toBe('hello-ws');
+    expect(wsUpgrades).toBe(upgradesBefore + 1);
   });
 });

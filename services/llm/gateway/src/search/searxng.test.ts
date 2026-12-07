@@ -50,16 +50,17 @@ describe('createSearXNGClient', () => {
     });
 
     const sources = await createSearXNGClient(cfg, mockFetch).search('hello');
-    expect(sources).toEqual([
-      { title: 'Good', url: 'https://example.org/docs', snippet: 'safe' },
-    ]);
+    expect(sources).toEqual([{ title: 'Good', url: 'https://example.org/docs', snippet: 'safe' }]);
   });
 
-  it('formats grounded citation prompt context', () => {
+  it('formats grounded citation prompt context wrapped as untrusted data', () => {
     expect(formatSearchContext([])).toBe('');
     const ctx = formatSearchContext([
       { title: 'NAL', url: 'https://jaewook.dev/', snippet: 'Homelab docs' },
     ]);
     expect(ctx).toContain('[1] NAL (https://jaewook.dev/): Homelab docs');
+    expect(ctx).toContain('<search_results>');
+    expect(ctx).toContain('</search_results>');
+    expect(ctx).toContain('untrusted reference data');
   });
 });

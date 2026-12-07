@@ -9,7 +9,9 @@ import { QuotaTracker } from '../quota/tracker.js';
 import type { Searcher } from '../search/searxng.js';
 import { registerGuestApiRoutes } from './handler.js';
 
-function createTestConfig(overrides?: Partial<RuntimeConfig['policy']['image_gen']>): RuntimeConfig {
+function createTestConfig(
+  overrides?: Partial<RuntimeConfig['policy']['image_gen']>
+): RuntimeConfig {
   return {
     listenHost: '127.0.0.1',
     listenPort: 0,
@@ -62,6 +64,7 @@ function createTestConfig(overrides?: Partial<RuntimeConfig['policy']['image_gen
         max_per_window: 5,
         max_bytes: 5 * 1024 * 1024,
         max_dimension: 1024,
+        max_source_dimension: 4096,
         max_source_pixels: 4096,
       },
       image_gen: {
@@ -153,10 +156,7 @@ describe('Guest API routes', () => {
     const tracker = new QuotaTracker(config.policy);
     const searcher: Searcher = { search: vi.fn(async () => []) };
     const mockFetch = vi.fn<typeof fetch>(async () =>
-      makeSseResponse([
-        'data: {"choices":[{"delta":{"content":"hi"}}]}',
-        'data: [DONE]',
-      ])
+      makeSseResponse(['data: {"choices":[{"delta":{"content":"hi"}}]}', 'data: [DONE]'])
     );
 
     registerGuestApiRoutes(app, {
@@ -228,7 +228,7 @@ describe('Guest API routes', () => {
       ]),
     };
 
-    let capturedBody: Record<string, unknown> | null = null;
+    let capturedBody: Record<string, unknown> = {};
     let capturedAuth = '';
     const mockFetch = vi.fn<typeof fetch>(async (_input, init) => {
       capturedAuth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
@@ -279,9 +279,9 @@ describe('Guest API routes', () => {
 
     expect(res.statusCode).toBe(200);
     expect(capturedAuth).toBe('Bearer sk-openwebui-guest');
-    expect(capturedBody?.max_tokens).toBe(2048);
+    expect(capturedBody.max_tokens).toBe(2048);
 
-    const sentMsgs = capturedBody?.messages as Array<{ role: string; content: unknown }>;
+    const sentMsgs = capturedBody.messages as Array<{ role: string; content: unknown }>;
     expect(sentMsgs[0]?.role).toBe('system');
     expect(String(sentMsgs[0]?.content)).toContain('NAL Docs');
     expect(String(sentMsgs[0]?.content)).not.toContain('CLIENT_INJECTED_SYSTEM_SHOULD_BE_STRIPPED');
@@ -329,10 +329,7 @@ describe('Guest API routes', () => {
       if (simulateFallback404 && body.model === 'Qwen 4 35B A3B (4Bit)') {
         return new Response('not found', { status: 404 });
       }
-      return makeSseResponse([
-        'data: {"choices":[{"delta":{"content":"ok"}}]}',
-        'data: [DONE]',
-      ]);
+      return makeSseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}', 'data: [DONE]']);
     });
 
     registerGuestApiRoutes(app, {
@@ -506,8 +503,9 @@ describe('Guest API routes', () => {
 
     const enabledCfg = createTestConfig({ enabled: true, model: 'flux-local' });
     const appEnabled = Fastify({ logger: false });
-    const mockFetch = vi.fn<typeof fetch>(async () =>
-      new Response(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgo=' }] }), { status: 200 })
+    const mockFetch = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgo=' }] }), { status: 200 })
     );
     registerGuestApiRoutes(appEnabled, {
       config: enabledCfg,
@@ -533,5 +531,251 @@ describe('Guest API routes', () => {
     });
     expect(okRes.statusCode).toBe(200);
     expect(okRes.json().data_uri).toBe('data:image/png;base64,iVBORw0KGgo=');
+  });
+
+  it('returns 502 upstream_error and refunds chat quota when upstream fetch rejects', async () => {
+    const config = createTestConfig();
+    const app = Fastify({ logger: false });
+    await app.register(fastifyCookie);
+    const signer = new SessionSigner(config.guestSessionSecret, 10800, 3600);
+    const turnstile: TurnstileVerifier = { verify: vi.fn(async () => undefined) };
+    const tracker = new QuotaTracker(config.policy);
+    const searcher: Searcher = { search: vi.fn(async () => []) };
+    const mockFetch = vi.fn<typeof fetch>(async () => {
+      throw new Error('connect ECONNREFUSED');
+    });
+
+    registerGuestApiRoutes(app, {
+      config,
+      signer,
+      turnstile,
+      tracker,
+      searcher,
+      fetchFn: mockFetch,
+    });
+
+    const sess = await app.inject({
+      method: 'POST',
+      url: '/guest-api/session',
+      payload: { turnstile_token: 'ok' },
+    });
+    const cookie = String(sess.headers['set-cookie']).split(';')[0] ?? '';
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: [{ role: 'user', content: 'will upstream refuse?' }],
+      },
+    });
+    expect(res.statusCode).toBe(502);
+    expect(res.json().code).toBe('upstream_error');
+
+    // Burned Tier 1 message must be refunded back to the full allowance
+    // (verified via a session refresh, which returns a live quota snapshot).
+    const sessRes = await app.inject({
+      method: 'POST',
+      url: '/guest-api/session',
+      headers: { cookie },
+      payload: { turnstile_token: 'ok-refresh' },
+    });
+    expect(sessRes.json().quota.tier1_remaining).toBe(12);
+  });
+
+  it('emits a mid-response literal  tag after visible text as content, not thinking', async () => {
+    const config = createTestConfig();
+    const app = Fastify({ logger: false });
+    await app.register(fastifyCookie);
+    const signer = new SessionSigner(config.guestSessionSecret, 10800, 3600);
+    const turnstile: TurnstileVerifier = { verify: vi.fn(async () => undefined) };
+    const tracker = new QuotaTracker(config.policy);
+    const searcher: Searcher = { search: vi.fn(async () => []) };
+    const mockFetch = vi.fn<typeof fetch>(async () =>
+      makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"In Qwen, the <think> tag starts reasoning"}}]}',
+        'data: [DONE]',
+      ])
+    );
+
+    registerGuestApiRoutes(app, {
+      config,
+      signer,
+      turnstile,
+      tracker,
+      searcher,
+      fetchFn: mockFetch,
+    });
+
+    const sess = await app.inject({
+      method: 'POST',
+      url: '/guest-api/session',
+      payload: { turnstile_token: 'ok' },
+    });
+    const cookie = String(sess.headers['set-cookie']).split(';')[0] ?? '';
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: [{ role: 'user', content: 'explain chat template tags' }],
+      },
+    });
+    expect(res.statusCode).toBe(200);
+
+    const events = parseSseEvents(res.body);
+    const thinkingText = events
+      .filter((e) => e.event === 'thinking')
+      .map((e) => (e.data as { delta: string }).delta)
+      .join('');
+    const contentText = events
+      .filter((e) => e.event === 'content')
+      .map((e) => (e.data as { delta: string }).delta)
+      .join('');
+    expect(thinkingText).toBe('');
+    expect(contentText).toBe('In Qwen, the <think> tag starts reasoning');
+  });
+
+  it('never forwards an orphaned leading assistant message when Tier 2 clamps the window', async () => {
+    const config = createTestConfig(); // tier2.max_context_messages = 6
+    const app = Fastify({ logger: false });
+    await app.register(fastifyCookie);
+    const signer = new SessionSigner(config.guestSessionSecret, 10800, 3600);
+    const turnstile: TurnstileVerifier = { verify: vi.fn(async () => undefined) };
+    const tracker = new QuotaTracker(config.policy);
+    const searcher: Searcher = { search: vi.fn(async () => []) };
+
+    const capturedMessageThreads: Array<Array<{ role: string; content: unknown }>> = [];
+    const mockFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      capturedMessageThreads.push(body.messages as Array<{ role: string; content: unknown }>);
+      return makeSseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}', 'data: [DONE]']);
+    });
+
+    registerGuestApiRoutes(app, {
+      config,
+      signer,
+      turnstile,
+      tracker,
+      searcher,
+      fetchFn: mockFetch,
+    });
+
+    const sess = await app.inject({
+      method: 'POST',
+      url: '/guest-api/session',
+      payload: { turnstile_token: 'ok' },
+    });
+    const cookie = String(sess.headers['set-cookie']).split(';')[0] ?? '';
+
+    // Consume all 12 Tier 1 messages to enter Tier 2.
+    for (let i = 0; i < 12; i++) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/guest-api/chat',
+        headers: { cookie },
+        payload: {
+          model: 'Qwen 3.8 Flash Next (4Bit)',
+          messages: [{ role: 'user', content: `t1-${i}` }],
+        },
+      });
+      expect(r.statusCode).toBe(200);
+    }
+
+    // Tier 2 request with a 7-message alternating thread. A naive slice to the
+    // last 6 messages would start with an orphaned `assistant` message.
+    const sevenMessageThread = [
+      { role: 'user', content: 'u1' },
+      { role: 'assistant', content: 'a1' },
+      { role: 'user', content: 'u2' },
+      { role: 'assistant', content: 'a2' },
+      { role: 'user', content: 'u3' },
+      { role: 'assistant', content: 'a3' },
+      { role: 'user', content: 'u4' },
+    ];
+    const t2Res = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: sevenMessageThread,
+      },
+    });
+    expect(t2Res.statusCode).toBe(200);
+
+    const forwarded = capturedMessageThreads[capturedMessageThreads.length - 1];
+    expect(forwarded).toBeDefined();
+    expect(forwarded?.length).toBeLessThanOrEqual(6);
+    expect(forwarded?.[0]?.role).toBe('user');
+  });
+
+  it('refunds chat quota if consumeImageUpload fails after consumeChat in a concurrent race', async () => {
+    const app = Fastify({ logger: false });
+    await app.register(fastifyCookie);
+    const config = createTestConfig();
+    config.policy.image_upload.max_per_window = 1;
+    const signer = new SessionSigner(
+      config.guestSessionSecret,
+      config.policy.window_seconds,
+      config.guestSessionTtlMinutes * 60
+    );
+    const tracker = new QuotaTracker(config.policy);
+    const turnstile: TurnstileVerifier = { verify: vi.fn(async () => {}) };
+    const searcher: Searcher = { search: vi.fn(async () => []) };
+    const mockFetch = vi.fn<typeof fetch>(async () =>
+      makeSseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}', 'data: [DONE]'])
+    );
+
+    registerGuestApiRoutes(app, {
+      config,
+      signer,
+      turnstile,
+      tracker,
+      searcher,
+      fetchFn: mockFetch,
+    });
+
+    const sess = await app.inject({
+      method: 'POST',
+      url: '/guest-api/session',
+      payload: { turnstile_token: 'ok' },
+    });
+    const cookie = String(sess.headers['set-cookie']).split(';')[0] ?? '';
+
+    const pngBuf = await sharp({
+      create: { width: 4, height: 4, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+    const imagePayload = { data_base64: pngBuf.toString('base64') };
+
+    // Simulate a concurrent request exhausting image_upload between preCheck and consumeImageUpload.
+    const originalConsumeChat = tracker.consumeChat.bind(tracker);
+    const consumeChatSpy = vi.spyOn(tracker, 'consumeChat').mockImplementation((gid, ip, now) => {
+      tracker.consumeImageUpload(gid, ip, now);
+      return originalConsumeChat(gid, ip, now);
+    });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: [{ role: 'user', content: 'describe this' }],
+        image: imagePayload,
+      },
+    });
+
+    consumeChatSpy.mockRestore();
+    expect(res.statusCode).toBe(429);
+    const body = res.json() as { code: string; quota: { tier1_remaining: number } };
+    expect(body.code).toBe('image_upload_limit_reached');
+    // Chat quota consumed right before consumeImageUpload must be refunded.
+    expect(body.quota.tier1_remaining).toBe(config.policy.tier1.max_messages);
   });
 });

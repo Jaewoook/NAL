@@ -3,6 +3,7 @@ import path from 'node:path';
 import fastifyCookie from '@fastify/cookie';
 import fastifyHttpProxy from '@fastify/http-proxy';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { extractClientIp, isTrustedPeer } from '../auth/clientIp.js';
 import { extractOpenWebUIToken, verifyOpenWebUIJwt } from '../auth/jwt.js';
 import { type GuestApiDeps, registerGuestApiRoutes } from '../guest/handler.js';
 
@@ -33,7 +34,9 @@ function isApiOrWsPath(pathname: string): boolean {
     pathname.startsWith('/ws/') ||
     pathname === '/ws' ||
     pathname.startsWith('/ollama/') ||
-    pathname.startsWith('/openai/')
+    pathname.startsWith('/openai/') ||
+    pathname === '/ollama' ||
+    pathname === '/openai'
   );
 }
 
@@ -41,14 +44,11 @@ export function createGatewayApp(deps: GuestApiDeps): FastifyInstance {
   const now = (): number => (deps.nowFn ? deps.nowFn() : Date.now());
   const staticRoot = path.resolve(deps.config.staticDir);
 
-  const dynamicBodyLimit = Math.max(
-    8 * 1024 * 1024,
-    Math.ceil(deps.config.policy.image_upload.max_bytes * 1.4) + 1024 * 1024
-  );
-
   const app = Fastify({
     logger: deps.config.appEnv !== 'test',
-    bodyLimit: dynamicBodyLimit,
+    bodyLimit: 64 * 1024,
+    requestTimeout: 30_000,
+    return503OnClosing: true,
     forceCloseConnections: true,
   });
 
@@ -63,6 +63,22 @@ export function createGatewayApp(deps: GuestApiDeps): FastifyInstance {
     http2: false,
     internalRewriteLocationHeader: false,
     replyOptions: {
+      timeout: 120_000,
+      rewriteRequestHeaders: (request, headers) => {
+        const clientIp = extractClientIp(request.raw, deps.config.trustedProxyBlockList);
+        const trusted = isTrustedPeer(request.raw, deps.config.trustedProxyBlockList);
+        const next = { ...headers };
+        if (!trusted) {
+          delete next['x-forwarded-for'];
+          delete next['x-forwarded-host'];
+          delete next['x-forwarded-proto'];
+          delete next['x-forwarded-port'];
+          delete next['x-real-ip'];
+          delete next['cf-connecting-ip'];
+        }
+        next['x-forwarded-for'] = clientIp;
+        return next;
+      },
       rewriteHeaders: (headers, req) => {
         const rawPath = (req?.url ?? '').split('?')[0] ?? '';
         if (rawPath === '/oauth/oidc/login' || rawPath === '/oauth/oidc/callback') {
@@ -79,6 +95,7 @@ export function createGatewayApp(deps: GuestApiDeps): FastifyInstance {
         return reply.code(400).send({ error: 'Bad Request' });
       }
       const rawPath = req.url.split('?')[0] ?? '';
+      const isGetOrHead = req.method === 'GET' || req.method === 'HEAD';
 
       const token = extractOpenWebUIToken(req);
       const claims = token
@@ -86,7 +103,15 @@ export function createGatewayApp(deps: GuestApiDeps): FastifyInstance {
         : null;
 
       // Case 1: Authenticated NAL user -> transparent proxy (HTTP, SSE, WebSocket) to Open WebUI at /
-      if (claims !== null) {
+      if (claims !== null && token !== null) {
+        // If the verified token came via Authorization: Bearer (no session cookie), mirror it
+        // into the cookie header so @fastify/http-proxy's WebSocket client forwards the
+        // verified session token to Open WebUI on upgrades.
+        if (req.headers.upgrade?.toLowerCase() === 'websocket' && !req.cookies?.token) {
+          req.headers.cookie = req.headers.cookie
+            ? `${req.headers.cookie}; token=${encodeURIComponent(token)}`
+            : `token=${encodeURIComponent(token)}`;
+        }
         return;
       }
 
@@ -103,13 +128,13 @@ export function createGatewayApp(deps: GuestApiDeps): FastifyInstance {
         return;
       }
 
-      // Case 4: Unauthenticated GET /auth (e.g. post Sign-Out) -> land cleanly in Guest Mode
-      if (req.method === 'GET' && rawPath === '/auth') {
+      // Case 4: Unauthenticated GET/HEAD /auth (e.g. post Sign-Out) -> land cleanly in Guest Mode
+      if (isGetOrHead && rawPath === '/auth') {
         return reply.redirect('/');
       }
 
       // Case 5: Guest UI static assets at / and /guest-assets/*
-      if (req.method === 'GET' && (rawPath === '/' || rawPath.startsWith('/guest-assets/'))) {
+      if (isGetOrHead && (rawPath === '/' || rawPath.startsWith('/guest-assets/'))) {
         let targetPath: string;
         if (rawPath === '/') {
           targetPath = path.join(staticRoot, 'index.html');
@@ -118,11 +143,11 @@ export function createGatewayApp(deps: GuestApiDeps): FastifyInstance {
           try {
             decodedRel = decodeURIComponent(rawPath.slice('/guest-assets/'.length));
           } catch {
-            return reply.code(404).send({ error: 'Not Found' });
+            return reply.code(404).send(req.method === 'HEAD' ? '' : { error: 'Not Found' });
           }
           const resolved = path.resolve(staticRoot, decodedRel);
           if (!resolved.startsWith(`${staticRoot}${path.sep}`)) {
-            return reply.code(404).send({ error: 'Not Found' });
+            return reply.code(404).send(req.method === 'HEAD' ? '' : { error: 'Not Found' });
           }
           targetPath = resolved;
         }
@@ -134,17 +159,24 @@ export function createGatewayApp(deps: GuestApiDeps): FastifyInstance {
           .header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
 
         try {
-          const buffer = await fs.readFile(targetPath);
-          return reply
-            .code(200)
+          const stat = await fs.stat(targetPath);
+          if (!stat.isFile()) {
+            return reply.code(404).send(req.method === 'HEAD' ? '' : 'Not Found');
+          }
+          reply
             .header('Content-Type', getContentType(targetPath))
             .header(
               'Cache-Control',
               rawPath === '/' ? 'no-cache' : 'public, max-age=31536000, immutable'
-            )
-            .send(buffer);
+            );
+          if (req.method === 'HEAD') {
+            reply.header('Content-Length', String(stat.size));
+            return reply.code(200).send('');
+          }
+          const buffer = await fs.readFile(targetPath);
+          return reply.code(200).send(buffer);
         } catch {
-          return reply.code(404).send('Not Found');
+          return reply.code(404).send(req.method === 'HEAD' ? '' : 'Not Found');
         }
       }
 

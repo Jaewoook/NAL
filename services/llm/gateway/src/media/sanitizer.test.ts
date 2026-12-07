@@ -9,6 +9,7 @@ const defaultCfg: ImageUploadConfig = {
   max_bytes: 5 * 1024 * 1024,
   max_dimension: 1024,
   max_source_pixels: 4096,
+  max_source_dimension: 4096,
 };
 
 describe('sanitizeImage', () => {
@@ -44,6 +45,29 @@ describe('sanitizeImage', () => {
     const webpRes = await sanitizeImage(webpBuf, defaultCfg);
     expect(webpRes.mimeType).toBe('image/jpeg');
     expect(webpRes.width).toBe(64);
+  });
+
+  it('preserves alpha by re-encoding transparent WebP as PNG', async () => {
+    const transparentWebpBuf = await sharp({
+      create: { width: 64, height: 64, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.5 } },
+    })
+      .webp()
+      .toBuffer();
+
+    const inMeta = await sharp(transparentWebpBuf).metadata();
+    expect(inMeta.format).toBe('webp');
+    expect(inMeta.hasAlpha).toBe(true);
+
+    const result = await sanitizeImage(transparentWebpBuf, defaultCfg);
+    expect(result.mimeType).toBe('image/png');
+    expect(result.dataUri).toMatch(/^data:image\/png;base64,/);
+    expect(result.width).toBe(64);
+    expect(result.height).toBe(64);
+
+    const outBuf = Buffer.from(result.dataUri.split(',')[1] ?? '', 'base64');
+    const outMeta = await sharp(outBuf).metadata();
+    expect(outMeta.format).toBe('png');
+    expect(outMeta.hasAlpha).toBe(true);
   });
 
   it('rejects SVG, PDF, and oversized payloads', async () => {

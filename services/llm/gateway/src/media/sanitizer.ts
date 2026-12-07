@@ -44,10 +44,7 @@ function hasAllowedMagicBytes(raw: Buffer): boolean {
   return false;
 }
 
-export async function sanitizeImage(
-  raw: Buffer,
-  cfg: ImageUploadConfig
-): Promise<SanitizedImage> {
+export async function sanitizeImage(raw: Buffer, cfg: ImageUploadConfig): Promise<SanitizedImage> {
   if (raw.byteLength === 0) {
     throw new Error('Empty image buffer');
   }
@@ -60,8 +57,9 @@ export async function sanitizeImage(
     throw new Error('Unsupported image format');
   }
 
-  const limitInputPixels = cfg.max_source_pixels * cfg.max_source_pixels;
-  const meta = await sharp(raw, { limitInputPixels }).metadata();
+  const maxSourceDim = cfg.max_source_dimension ?? cfg.max_source_pixels;
+  const limitInputPixels = maxSourceDim * maxSourceDim;
+  const meta = await sharp(raw, { limitInputPixels, failOn: 'error' }).metadata();
 
   const format = meta.format ?? '';
   if (format !== 'jpeg' && format !== 'png' && format !== 'webp') {
@@ -77,18 +75,20 @@ export async function sanitizeImage(
     throw new Error('Could not determine image dimensions');
   }
 
-  if (meta.width > cfg.max_source_pixels || meta.height > cfg.max_source_pixels) {
+  if (meta.width > maxSourceDim || meta.height > maxSourceDim) {
     throw new Error('Image dimensions exceed max_source_pixels limit');
   }
 
-  const pipeline = sharp(raw, { limitInputPixels }).rotate().resize({
+  const pipeline = sharp(raw, { limitInputPixels, failOn: 'error' }).rotate().resize({
     width: cfg.max_dimension,
     height: cfg.max_dimension,
     fit: 'inside',
     withoutEnlargement: true,
   });
 
-  if (format === 'png' && meta.hasAlpha === true) {
+  // Preserve transparency for BOTH alpha-bearing PNG and WebP inputs: browser
+  // Canvas toBlob('image/webp') uploads would otherwise flatten onto black JPEG.
+  if ((format === 'png' || format === 'webp') && meta.hasAlpha === true) {
     const { data, info } = await pipeline
       .png({ compressionLevel: 8 })
       .toBuffer({ resolveWithObject: true });
@@ -100,9 +100,7 @@ export async function sanitizeImage(
     };
   }
 
-  const { data, info } = await pipeline
-    .jpeg({ quality: 85 })
-    .toBuffer({ resolveWithObject: true });
+  const { data, info } = await pipeline.jpeg({ quality: 85 }).toBuffer({ resolveWithObject: true });
   return {
     dataUri: `data:image/jpeg;base64,${data.toString('base64')}`,
     mimeType: 'image/jpeg',

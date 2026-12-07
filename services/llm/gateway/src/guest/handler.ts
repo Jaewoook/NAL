@@ -1,11 +1,11 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { extractClientIp } from '../auth/clientIp.js';
 import { GUEST_SESSION_COOKIE_NAME, type SessionSigner } from '../auth/session.js';
 import type { TurnstileVerifier } from '../auth/turnstile.js';
 import type { ModelConfig, RuntimeConfig, TierConfig } from '../config/config.js';
 import { sanitizeImage } from '../media/sanitizer.js';
-import type { QuotaTracker } from '../quota/tracker.js';
+import type { ChatQuotaDecision, QuotaTracker } from '../quota/tracker.js';
 import { formatSearchContext, type Searcher, type SearchSource } from '../search/searxng.js';
 
 export interface GuestApiDeps {
@@ -19,17 +19,20 @@ export interface GuestApiDeps {
 }
 
 const SessionBodySchema = z.object({
-  turnstile_token: z.string().optional().default(''),
+  turnstile_token: z.string().max(4096).optional().default(''),
 });
 
 const ChatBodySchema = z.object({
-  model: z.string().min(1),
-  messages: z.array(
-    z.object({
-      role: z.string(),
-      content: z.string(),
-    })
-  ),
+  model: z.string().min(1).max(256),
+  messages: z
+    .array(
+      z.object({
+        role: z.string().max(32),
+        content: z.string(),
+      })
+    )
+    .min(1)
+    .max(200),
   web_search: z.boolean().optional().default(false),
   image: z
     .object({
@@ -46,7 +49,9 @@ type OutgoingMessage =
   | { role: 'system' | 'user' | 'assistant'; content: string }
   | {
       role: 'user';
-      content: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
+      content: Array<
+        { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+      >;
     };
 
 interface UpstreamStreamChunk {
@@ -65,9 +70,16 @@ function sseEvent(name: string, payload: unknown): string {
   return `event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`;
 }
 
+interface ThinkStreamState {
+  inThinking: boolean;
+  tagBuffer: string;
+  /** True once any non-whitespace visible content has been emitted. */
+  hasEmittedContent: boolean;
+}
+
 function parseThinkStream(
   raw: string,
-  state: { inThinking: boolean; tagBuffer: string }
+  state: ThinkStreamState
 ): { thinking: string; content: string } {
   let out = state.tagBuffer + raw;
   state.tagBuffer = '';
@@ -95,25 +107,33 @@ function parseThinkStream(
         state.inThinking = false;
         out = out.slice(closeIdx + THINK_CLOSE.length);
       }
+    } else if (state.hasEmittedContent) {
+      // `<think>` may ONLY open at the very start of the visible output. Once
+      // real content has begun, never search for the tag or hold characters
+      // back — everything else is literal content.
+      content += out;
+      out = '';
     } else {
-      const openIdx = out.indexOf(THINK_OPEN);
-      if (openIdx === -1) {
-        let hold = 0;
-        const maxHold = Math.min(THINK_OPEN.length - 1, out.length);
-        for (let l = maxHold; l >= 1; l -= 1) {
-          if (out.endsWith(THINK_OPEN.slice(0, l))) {
-            hold = l;
-            break;
-          }
-        }
-        const emitLen = out.length - hold;
-        content += out.slice(0, emitLen);
-        state.tagBuffer = out.slice(emitLen);
+      const trimmedStart = out.trimStart();
+      const leadingWsLen = out.length - trimmedStart.length;
+      if (trimmedStart.length === 0) {
+        // Only leading whitespace so far; keep it but don't mark content begun.
+        content += out;
+        out = '';
+      } else if (trimmedStart.startsWith(THINK_OPEN)) {
+        // Discard leading whitespace + opening tag and switch to thinking.
+        content += out.slice(0, leadingWsLen);
+        state.inThinking = true;
+        out = trimmedStart.slice(THINK_OPEN.length);
+      } else if (THINK_OPEN.startsWith(trimmedStart)) {
+        // Could still be the start of a split `<think>` tag at position 0.
+        state.tagBuffer = out;
         out = '';
       } else {
-        content += out.slice(0, openIdx);
-        state.inThinking = true;
-        out = out.slice(openIdx + THINK_OPEN.length);
+        // Visible non-think content has begun; `<think>` can no longer open.
+        state.hasEmittedContent = true;
+        content += out;
+        out = '';
       }
     }
   }
@@ -121,7 +141,7 @@ function parseThinkStream(
   return { thinking, content };
 }
 
-function flushThinkStream(state: { inThinking: boolean; tagBuffer: string }): {
+function flushThinkStream(state: ThinkStreamState): {
   thinking: string;
   content: string;
 } {
@@ -145,6 +165,11 @@ function clampMessages(
     windowed = windowed.slice(1);
   }
 
+  // Never let a clamped window start with an orphaned `assistant` message.
+  while (windowed.length > 1 && windowed[0]?.role !== 'user') {
+    windowed = windowed.slice(1);
+  }
+
   const last = windowed[windowed.length - 1];
   if (last) {
     const othersChars = windowed
@@ -162,6 +187,100 @@ function clampMessages(
   return windowed;
 }
 
+/**
+ * Read an upstream OpenAI-style SSE stream, split `<think>` reasoning from
+ * visible content, and write normalized `thinking`/`content`/`done`/`error`
+ * SSE events to the hijacked reply. Always ends the raw response.
+ */
+async function pipeUpstreamSse(
+  upstreamBody: ReadableStream<Uint8Array>,
+  reply: FastifyReply,
+  streamState: ThinkStreamState
+): Promise<void> {
+  const reader = upstreamBody.getReader();
+  let sseBuffer = '';
+
+  const handleDataLine = (payload: string): void => {
+    if (payload === '' || payload === '[DONE]') {
+      return;
+    }
+    let chunk: UpstreamStreamChunk;
+    try {
+      chunk = JSON.parse(payload) as UpstreamStreamChunk;
+    } catch {
+      return;
+    }
+
+    const delta = chunk.choices?.[0]?.delta;
+    if (!delta) {
+      return;
+    }
+
+    if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+      reply.raw.write(sseEvent('thinking', { delta: delta.reasoning_content }));
+    }
+
+    if (typeof delta.content === 'string' && delta.content.length > 0) {
+      const parsed = parseThinkStream(delta.content, streamState);
+      if (parsed.thinking.length > 0) {
+        reply.raw.write(sseEvent('thinking', { delta: parsed.thinking }));
+      }
+      if (parsed.content.length > 0) {
+        reply.raw.write(sseEvent('content', { delta: parsed.content }));
+      }
+    }
+  };
+
+  try {
+    const decoder = new TextDecoder();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      sseBuffer += decoder.decode(value, { stream: true });
+      let newlineIdx = sseBuffer.indexOf('\n');
+      while (newlineIdx !== -1) {
+        const line = sseBuffer.slice(0, newlineIdx).replace(/\r$/, '');
+        sseBuffer = sseBuffer.slice(newlineIdx + 1);
+        if (line.startsWith('data:')) {
+          handleDataLine(line.slice(5).trim());
+        }
+        newlineIdx = sseBuffer.indexOf('\n');
+      }
+    }
+
+    const trailing = sseBuffer.trim();
+    if (trailing.startsWith('data:')) {
+      handleDataLine(trailing.slice(5).trim());
+    }
+
+    const flushed = flushThinkStream(streamState);
+    if (flushed.thinking.length > 0) {
+      reply.raw.write(sseEvent('thinking', { delta: flushed.thinking }));
+    }
+    if (flushed.content.length > 0) {
+      reply.raw.write(sseEvent('content', { delta: flushed.content }));
+    }
+
+    reply.raw.write(sseEvent('done', {}));
+  } catch (err) {
+    if (!(err instanceof Error && err.name === 'AbortError') && !reply.raw.writableEnded) {
+      reply.raw.write(
+        sseEvent('error', {
+          code: 'stream_error',
+          message: 'Response stream interrupted.',
+        })
+      );
+    }
+  } finally {
+    reader.releaseLock();
+    if (!reply.raw.writableEnded) {
+      reply.raw.end();
+    }
+  }
+}
+
 function findModel(models: ModelConfig[], id: unknown): ModelConfig | undefined {
   if (typeof id !== 'string') {
     return undefined;
@@ -173,13 +292,36 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
   const now = (): number => (deps.nowFn ? deps.nowFn() : Date.now());
   const fetchFn = deps.fetchFn ?? fetch;
 
+  /** Shared 429 (burst-limited / quota-exhausted) responder for chat decisions. */
+  const sendChatDenial = (
+    reply: FastifyReply,
+    decision: ChatQuotaDecision
+  ): ReturnType<FastifyReply['send']> => {
+    reply.header('Retry-After', String(decision.retryAfterSeconds));
+    if (decision.burstLimited) {
+      return reply.code(429).send({
+        code: 'burst_limited',
+        retry_after_seconds: decision.retryAfterSeconds,
+        quota: decision.snapshot,
+      });
+    }
+    return reply.code(429).send({
+      code: 'quota_exceeded',
+      retry_after_seconds: decision.retryAfterSeconds,
+      reset_at: decision.resetAt,
+      quota: decision.snapshot,
+    });
+  };
+
   app.get('/guest-api/health', async () => {
     return { status: 'ok' };
   });
 
-  app.get('/guest-api/config', async (req) => {
+  app.get('/guest-api/config', async (req, reply) => {
     const nowMs = now();
-    const session = await deps.signer.parseCookie(req);
+    reply.header('Cache-Control', 'no-store');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    const session = await deps.signer.parseCookie(req, nowMs);
     const clientIp = extractClientIp(req.raw, deps.config.trustedProxyBlockList);
     const verified = deps.signer.isVerified(session, nowMs);
     const quota = deps.tracker.getSnapshot(session?.guestId ?? 'anonymous', clientIp, nowMs);
@@ -199,8 +341,10 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
     };
   });
 
-  app.post('/guest-api/session', async (req, reply) => {
+  app.post('/guest-api/session', { bodyLimit: 16 * 1024 }, async (req, reply) => {
     const nowMs = now();
+    reply.header('Cache-Control', 'no-store');
+    reply.header('X-Content-Type-Options', 'nosniff');
     const clientIp = extractClientIp(req.raw, deps.config.trustedProxyBlockList);
     const sessionLimit = deps.tracker.consumeSessionAttempt(clientIp, nowMs);
     if (!sessionLimit.allowed) {
@@ -212,7 +356,7 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
       });
     }
 
-    const existing = await deps.signer.parseCookie(req);
+    const existing = await deps.signer.parseCookie(req, nowMs);
     const parsedBody = SessionBodySchema.safeParse(req.body ?? {});
     const token = parsedBody.success ? parsedBody.data.turnstile_token : '';
 
@@ -241,372 +385,314 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
     return { verified: true, quota };
   });
 
-  app.post('/guest-api/chat', async (req, reply) => {
-    const nowMs = now();
-    const clientIp = extractClientIp(req.raw, deps.config.trustedProxyBlockList);
-    const session = await deps.signer.parseCookie(req);
+  app.post(
+    '/guest-api/chat',
+    {
+      bodyLimit: Math.max(
+        8 * 1024 * 1024,
+        Math.ceil(deps.config.policy.image_upload.max_bytes * 1.4) + 1024 * 1024
+      ),
+    },
+    async (req, reply) => {
+      const nowMs = now();
+      const clientIp = extractClientIp(req.raw, deps.config.trustedProxyBlockList);
+      const session = await deps.signer.parseCookie(req, nowMs);
 
-    if (!session || !deps.signer.isVerified(session, nowMs)) {
-      return reply.code(403).send({
-        code: 'turnstile_required',
-        message: 'Please complete verification before chatting.',
-      });
-    }
-
-    const parsedBody = ChatBodySchema.safeParse(req.body);
-    if (!parsedBody.success) {
-      return reply.code(400).send({
-        code: 'invalid_request',
-        message: 'Invalid chat request payload.',
-      });
-    }
-    const body = parsedBody.data;
-    const selectedModel = findModel(deps.config.policy.main_models, body.model);
-    if (!selectedModel) {
-      return reply.code(400).send({
-        code: 'invalid_model',
-        message: 'Model is not available in guest mode.',
-      });
-    }
-
-    const filtered: Array<{ role: 'user' | 'assistant'; content: string }> = body.messages
-      .filter(
-        (m): m is { role: 'user' | 'assistant'; content: string } =>
-          m.role === 'user' || m.role === 'assistant'
-      )
-      .map((m) => ({ role: m.role, content: m.content }));
-
-    const lastFiltered = filtered[filtered.length - 1];
-    if (lastFiltered?.role !== 'user' || lastFiltered.content.trim().length === 0) {
-      return reply.code(400).send({
-        code: 'invalid_messages',
-        message: 'The latest message must be a non-empty user message.',
-      });
-    }
-
-    const policy = deps.config.policy;
-    const rawImageBase64 =
-      typeof body.image?.data_base64 === 'string' && body.image.data_base64.length > 0
-        ? body.image.data_base64
-        : null;
-
-    if (rawImageBase64 !== null && (!policy.image_upload.enabled || !selectedModel.supports_vision)) {
-      return reply.code(400).send({
-        code: 'image_upload_unsupported',
-        message: 'Image upload is not enabled for this model.',
-      });
-    }
-
-    // Acquire global concurrency gate BEFORE burst/quota check and BEFORE decoding images
-    const releaseSlot = deps.tracker.acquireChatSlot();
-    if (!releaseSlot) {
-      return reply.code(503).send({
-        code: 'server_busy',
-        message: 'Atlas is busy right now. Try again shortly or sign in with your NAL account.',
-      });
-    }
-
-    try {
-      // Pre-check burst, tier exhaustion, and image-upload sub-quota BEFORE CPU-heavy image decode or consuming chat quota
-      const preCheck = deps.tracker.checkChatAllowed(session.guestId, clientIp, nowMs);
-      if (preCheck.burstLimited) {
-        reply.header('Retry-After', String(preCheck.retryAfterSeconds));
-        return reply.code(429).send({
-          code: 'burst_limited',
-          retry_after_seconds: preCheck.retryAfterSeconds,
-          quota: preCheck.snapshot,
-        });
-      }
-      if (preCheck.tier === 'exhausted') {
-        reply.header('Retry-After', String(preCheck.retryAfterSeconds));
-        return reply.code(429).send({
-          code: 'quota_exceeded',
-          retry_after_seconds: preCheck.retryAfterSeconds,
-          reset_at: preCheck.resetAt,
-          quota: preCheck.snapshot,
+      if (!session || !deps.signer.isVerified(session, nowMs)) {
+        return reply.code(403).send({
+          code: 'turnstile_required',
+          message: 'Please complete verification before chatting.',
         });
       }
 
-      let sanitizedDataUri: string | null = null;
-      if (preCheck.tier === 'standard' && rawImageBase64 !== null) {
-        if (preCheck.snapshot.image_upload_remaining <= 0) {
-          return reply.code(429).send({
-            code: 'image_upload_limit_reached',
-            reset_at: preCheck.snapshot.reset_at,
-            quota: preCheck.snapshot,
-          });
-        }
-        try {
-          const decoded = Buffer.from(rawImageBase64, 'base64');
-          const sanitized = await sanitizeImage(decoded, policy.image_upload);
-          sanitizedDataUri = sanitized.dataUri;
-        } catch (err) {
-          return reply.code(400).send({
-            code: 'invalid_image',
-            message: err instanceof Error ? err.message : 'Invalid image upload.',
-          });
-        }
-      }
-
-      const decision = deps.tracker.consumeChat(session.guestId, clientIp, nowMs);
-      if (decision.burstLimited) {
-        reply.header('Retry-After', String(decision.retryAfterSeconds));
-        return reply.code(429).send({
-          code: 'burst_limited',
-          retry_after_seconds: decision.retryAfterSeconds,
-          quota: decision.snapshot,
+      const parsedBody = ChatBodySchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        return reply.code(400).send({
+          code: 'invalid_request',
+          message: 'Invalid chat request payload.',
         });
       }
-      if (decision.tier === 'exhausted') {
-        reply.header('Retry-After', String(decision.retryAfterSeconds));
-        return reply.code(429).send({
-          code: 'quota_exceeded',
-          retry_after_seconds: decision.retryAfterSeconds,
-          reset_at: decision.resetAt,
-          quota: decision.snapshot,
+      const body = parsedBody.data;
+      const selectedModel = findModel(deps.config.policy.main_models, body.model);
+      if (!selectedModel) {
+        return reply.code(400).send({
+          code: 'invalid_model',
+          message: 'Model is not available in guest mode.',
         });
       }
 
-      let effectiveModel: string;
-      let thinkingEnabled: boolean;
-      let tierCfg: TierConfig;
+      const filtered: Array<{ role: 'user' | 'assistant'; content: string }> = body.messages
+        .filter(
+          (m): m is { role: 'user' | 'assistant'; content: string } =>
+            m.role === 'user' || m.role === 'assistant'
+        )
+        .map((m) => ({ role: m.role, content: m.content }));
 
-      if (decision.tier === 'standard') {
-        effectiveModel = selectedModel.id;
-        thinkingEnabled = true;
-        tierCfg = policy.tier1;
-      } else {
-        effectiveModel = policy.fallback_model.id;
-        thinkingEnabled = !policy.fallback_model.disable_thinking;
-        tierCfg = policy.tier2;
-      }
-
-      const clamped = clampMessages(
-        filtered,
-        tierCfg.max_context_messages,
-        tierCfg.max_context_chars
-      );
-      let outgoingMessages: OutgoingMessage[] = clamped.map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
-
-      // Image upload consumption (standard tier only; silently ignored in fallback tier)
-      if (decision.tier === 'standard' && sanitizedDataUri !== null) {
-        const imgDecision = deps.tracker.consumeImageUpload(session.guestId, clientIp, nowMs);
-        if (!imgDecision.allowed) {
-          return reply.code(429).send({
-            code: 'image_upload_limit_reached',
-            reset_at: imgDecision.resetAt,
-            quota: deps.tracker.getSnapshot(session.guestId, clientIp, nowMs),
-          });
-        }
-
-        for (let i = outgoingMessages.length - 1; i >= 0; i -= 1) {
-          const msg = outgoingMessages[i];
-          if (msg && msg.role === 'user' && typeof msg.content === 'string') {
-            outgoingMessages[i] = {
-              role: 'user',
-              content: [
-                { type: 'text', text: msg.content },
-                { type: 'image_url', image_url: { url: sanitizedDataUri } },
-              ],
-            };
-            break;
-          }
-        }
-      }
-
-      const abortController = new AbortController();
-      reply.raw.on('close', () => {
-        abortController.abort();
-      });
-
-      // Web search (standard tier only; ignored in fallback tier)
-      let sources: SearchSource[] = [];
-      let webSearchUsed = false;
-      let webSearchLimitReached = false;
-
-      if (decision.tier === 'standard' && body.web_search === true && policy.web_search.enabled) {
-        const wsDecision = deps.tracker.consumeWebSearch(session.guestId, clientIp, nowMs);
-        if (wsDecision.allowed) {
-          const latestUser = [...clamped].reverse().find((m) => m.role === 'user');
-          if (latestUser) {
-            sources = await deps.searcher.search(latestUser.content, abortController.signal);
-            if (sources.length > 0) {
-              outgoingMessages = [
-                { role: 'system', content: formatSearchContext(sources) },
-                ...outgoingMessages,
-              ];
-              webSearchUsed = true;
-            }
-          }
-        } else {
-          webSearchLimitReached = true;
-        }
-      }
-
-      const doUpstream = async (modelId: string, withThinking: boolean): Promise<Response> => {
-        const payload: Record<string, unknown> = {
-          model: modelId,
-          messages: outgoingMessages,
-          stream: true,
-          max_tokens: tierCfg.max_tokens,
-        };
-        if (!withThinking) {
-          payload.chat_template_kwargs = { enable_thinking: false };
-        }
-        return fetchFn(`${deps.config.aiGatewayUrl}/v1/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${deps.config.guestApiKey}`,
-          },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(120_000)]),
+      const lastFiltered = filtered[filtered.length - 1];
+      if (lastFiltered?.role !== 'user' || lastFiltered.content.trim().length === 0) {
+        return reply.code(400).send({
+          code: 'invalid_messages',
+          message: 'The latest message must be a non-empty user message.',
         });
-      };
-
-      let upstream = await doUpstream(effectiveModel, thinkingEnabled);
-
-      // Fallback resilience: retry against main_models[0] with thinking disabled if fallback model fails
-      if (decision.tier === 'fallback' && (upstream.status === 404 || upstream.status >= 500)) {
-        const primaryModel = policy.main_models[0];
-        if (primaryModel && primaryModel.id !== effectiveModel) {
-          await upstream.body?.cancel();
-          effectiveModel = primaryModel.id;
-          thinkingEnabled = false;
-          upstream = await doUpstream(effectiveModel, false);
-        }
       }
 
-      reply.hijack();
-      reply.raw.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no',
-      });
+      const policy = deps.config.policy;
+      const rawImageBase64 =
+        typeof body.image?.data_base64 === 'string' && body.image.data_base64.length > 0
+          ? body.image.data_base64
+          : null;
 
-      const liveQuota = deps.tracker.getSnapshot(session.guestId, clientIp, nowMs);
-      reply.raw.write(
-        sseEvent('meta', {
-          tier: decision.tier,
-          effective_model: effectiveModel,
-          thinking_enabled: thinkingEnabled,
-          web_search_used: webSearchUsed,
-          web_search_limit_reached: webSearchLimitReached,
-          quota: liveQuota,
-        })
-      );
-
-      if (sources.length > 0) {
-        reply.raw.write(sseEvent('sources', sources));
+      if (
+        rawImageBase64 !== null &&
+        (!policy.image_upload.enabled || !selectedModel.supports_vision)
+      ) {
+        return reply.code(400).send({
+          code: 'image_upload_unsupported',
+          message: 'Image upload is not enabled for this model.',
+        });
       }
 
-      if (!upstream.ok || !upstream.body) {
-        await upstream.body?.cancel();
-        reply.raw.write(
-          sseEvent('error', {
-            code: 'upstream_error',
-            message: 'Model inference failed. Please try again shortly.',
-          })
-        );
-        reply.raw.end();
-        return;
+      // Acquire global concurrency gate BEFORE burst/quota check and BEFORE decoding images
+      const releaseSlot = deps.tracker.acquireChatSlot();
+      if (!releaseSlot) {
+        return reply.code(503).send({
+          code: 'server_busy',
+          message: 'Atlas is busy right now. Try again shortly or sign in with your NAL account.',
+        });
       }
-
-      const streamState = { inThinking: false, tagBuffer: '' };
-      const reader = upstream.body.getReader();
-      const decoder = new TextDecoder();
-      let sseBuffer = '';
-
-      const handleDataLine = (payload: string): void => {
-        if (payload === '' || payload === '[DONE]') {
-          return;
-        }
-        let chunk: UpstreamStreamChunk;
-        try {
-          chunk = JSON.parse(payload) as UpstreamStreamChunk;
-        } catch {
-          return;
-        }
-
-        const delta = chunk.choices?.[0]?.delta;
-        if (!delta) {
-          return;
-        }
-
-        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
-          reply.raw.write(sseEvent('thinking', { delta: delta.reasoning_content }));
-        }
-
-        if (typeof delta.content === 'string' && delta.content.length > 0) {
-          const parsed = parseThinkStream(delta.content, streamState);
-          if (parsed.thinking.length > 0) {
-            reply.raw.write(sseEvent('thinking', { delta: parsed.thinking }));
-          }
-          if (parsed.content.length > 0) {
-            reply.raw.write(sseEvent('content', { delta: parsed.content }));
-          }
-        }
-      };
 
       try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) {
-            break;
+        // Pre-check burst, tier exhaustion, and image-upload sub-quota BEFORE CPU-heavy image decode or consuming chat quota
+        const preCheck = deps.tracker.checkChatAllowed(session.guestId, clientIp, nowMs);
+        if (preCheck.burstLimited || preCheck.tier === 'exhausted') {
+          return sendChatDenial(reply, preCheck);
+        }
+
+        let sanitizedDataUri: string | null = null;
+        if (preCheck.tier === 'standard' && rawImageBase64 !== null) {
+          if (preCheck.snapshot.image_upload_remaining <= 0) {
+            return reply.code(429).send({
+              code: 'image_upload_limit_reached',
+              reset_at: preCheck.snapshot.reset_at,
+              quota: preCheck.snapshot,
+            });
           }
-          sseBuffer += decoder.decode(value, { stream: true });
-          let newlineIdx = sseBuffer.indexOf('\n');
-          while (newlineIdx !== -1) {
-            const line = sseBuffer.slice(0, newlineIdx).replace(/\r$/, '');
-            sseBuffer = sseBuffer.slice(newlineIdx + 1);
-            if (line.startsWith('data:')) {
-              handleDataLine(line.slice(5).trim());
+          // Cheap reject BEFORE decoding: base64 of an over-limit image is
+          // ~4/3 the raw byte size (plus line-wrapping slack).
+          const maxBase64Len = Math.ceil((policy.image_upload.max_bytes * 4) / 3) + 64;
+          if (rawImageBase64.length > maxBase64Len) {
+            return reply.code(400).send({
+              code: 'invalid_image',
+              message: 'Image exceeds max_bytes limit',
+            });
+          }
+          try {
+            const decoded = Buffer.from(rawImageBase64, 'base64');
+            const sanitized = await sanitizeImage(decoded, policy.image_upload);
+            sanitizedDataUri = sanitized.dataUri;
+          } catch (err) {
+            return reply.code(400).send({
+              code: 'invalid_image',
+              message: err instanceof Error ? err.message : 'Invalid image upload.',
+            });
+          }
+        }
+
+        const decision = deps.tracker.consumeChat(session.guestId, clientIp, nowMs);
+        if (decision.burstLimited || decision.tier === 'exhausted') {
+          return sendChatDenial(reply, decision);
+        }
+
+        let effectiveModel: string;
+        let thinkingEnabled: boolean;
+        let tierCfg: TierConfig;
+
+        if (decision.tier === 'standard') {
+          effectiveModel = selectedModel.id;
+          thinkingEnabled = true;
+          tierCfg = policy.tier1;
+        } else {
+          effectiveModel = policy.fallback_model.id;
+          thinkingEnabled = !policy.fallback_model.disable_thinking;
+          tierCfg = policy.tier2;
+        }
+
+        const clamped = clampMessages(
+          filtered,
+          tierCfg.max_context_messages,
+          tierCfg.max_context_chars
+        );
+        let outgoingMessages: OutgoingMessage[] = clamped.map((m) => ({
+          role: m.role,
+          content: m.content,
+        }));
+
+        // Image upload consumption (standard tier only; silently ignored in fallback tier)
+        if (decision.tier === 'standard' && sanitizedDataUri !== null) {
+          const imgDecision = deps.tracker.consumeImageUpload(session.guestId, clientIp, nowMs);
+          if (!imgDecision.allowed) {
+            deps.tracker.refundChat(session.guestId, clientIp, nowMs);
+            return reply.code(429).send({
+              code: 'image_upload_limit_reached',
+              reset_at: imgDecision.resetAt,
+              quota: deps.tracker.getSnapshot(session.guestId, clientIp, nowMs),
+            });
+          }
+
+          for (let i = outgoingMessages.length - 1; i >= 0; i -= 1) {
+            const msg = outgoingMessages[i];
+            if (msg && msg.role === 'user' && typeof msg.content === 'string') {
+              outgoingMessages[i] = {
+                role: 'user',
+                content: [
+                  { type: 'text', text: msg.content },
+                  { type: 'image_url', image_url: { url: sanitizedDataUri } },
+                ],
+              };
+              break;
             }
-            newlineIdx = sseBuffer.indexOf('\n');
           }
         }
 
-        const trailing = sseBuffer.trim();
-        if (trailing.startsWith('data:')) {
-          handleDataLine(trailing.slice(5).trim());
+        const abortController = new AbortController();
+        reply.raw.on('close', () => {
+          abortController.abort();
+        });
+
+        // Web search (standard tier only; ignored in fallback tier)
+        let sources: SearchSource[] = [];
+        let webSearchUsed = false;
+        let webSearchLimitReached = false;
+
+        if (decision.tier === 'standard' && body.web_search === true && policy.web_search.enabled) {
+          const wsDecision = deps.tracker.consumeWebSearch(session.guestId, clientIp, nowMs);
+          if (wsDecision.allowed) {
+            const latestUser = [...clamped].reverse().find((m) => m.role === 'user');
+            if (latestUser) {
+              sources = await deps.searcher.search(latestUser.content, abortController.signal);
+              if (sources.length > 0) {
+                outgoingMessages = [
+                  { role: 'system', content: formatSearchContext(sources) },
+                  ...outgoingMessages,
+                ];
+                webSearchUsed = true;
+              }
+            }
+          } else {
+            webSearchLimitReached = true;
+          }
         }
 
-        const flushed = flushThinkStream(streamState);
-        if (flushed.thinking.length > 0) {
-          reply.raw.write(sseEvent('thinking', { delta: flushed.thinking }));
-        }
-        if (flushed.content.length > 0) {
-          reply.raw.write(sseEvent('content', { delta: flushed.content }));
+        const doUpstream = async (modelId: string, withThinking: boolean): Promise<Response> => {
+          const payload: Record<string, unknown> = {
+            model: modelId,
+            messages: outgoingMessages,
+            stream: true,
+            max_tokens: tierCfg.max_tokens,
+          };
+          if (!withThinking) {
+            payload.chat_template_kwargs = { enable_thinking: false };
+          }
+          return fetchFn(`${deps.config.aiGatewayUrl}/v1/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${deps.config.guestApiKey}`,
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(120_000)]),
+          });
+        };
+
+        let upstream: Response;
+        try {
+          upstream = await doUpstream(effectiveModel, thinkingEnabled);
+
+          // Fallback resilience: retry against main_models[0] with thinking
+          // disabled if the fallback model fails.
+          if (decision.tier === 'fallback' && (upstream.status === 404 || upstream.status >= 500)) {
+            const primaryModel = policy.main_models[0];
+            if (primaryModel && primaryModel.id !== effectiveModel) {
+              await upstream.body?.cancel();
+              effectiveModel = primaryModel.id;
+              thinkingEnabled = false;
+              upstream = await doUpstream(effectiveModel, false);
+            }
+          }
+        } catch {
+          deps.tracker.refundChat(session.guestId, clientIp, nowMs);
+          if (abortController.signal.aborted) {
+            // Client already disconnected — close quietly.
+            reply.hijack();
+            if (!reply.raw.writableEnded) {
+              reply.raw.end();
+            }
+            return;
+          }
+          return reply.code(502).send({
+            code: 'upstream_error',
+            message: 'Model inference failed. Please try again shortly.',
+          });
         }
 
-        reply.raw.write(sseEvent('done', {}));
-      } catch (err) {
-        if (!(err instanceof Error && err.name === 'AbortError') && !reply.raw.writableEnded) {
+        if (!upstream.ok || !upstream.body) {
+          deps.tracker.refundChat(session.guestId, clientIp, nowMs);
+        }
+
+        reply.hijack();
+        reply.raw.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+
+        const liveQuota = deps.tracker.getSnapshot(session.guestId, clientIp, nowMs);
+        reply.raw.write(
+          sseEvent('meta', {
+            tier: decision.tier,
+            effective_model: effectiveModel,
+            thinking_enabled: thinkingEnabled,
+            web_search_used: webSearchUsed,
+            web_search_limit_reached: webSearchLimitReached,
+            quota: liveQuota,
+          })
+        );
+
+        if (sources.length > 0) {
+          reply.raw.write(sseEvent('sources', sources));
+        }
+
+        if (!upstream.ok || !upstream.body) {
+          await upstream.body?.cancel();
           reply.raw.write(
             sseEvent('error', {
-              code: 'stream_error',
-              message: 'Response stream interrupted.',
+              code: 'upstream_error',
+              message: 'Model inference failed. Please try again shortly.',
             })
           );
-        }
-      } finally {
-        reader.releaseLock();
-        if (!reply.raw.writableEnded) {
           reply.raw.end();
+          return;
         }
-      }
-    } finally {
-      releaseSlot();
-    }
-  });
 
-  app.post('/guest-api/images/generations', async (req, reply) => {
+        const streamState: ThinkStreamState = {
+          inThinking: false,
+          tagBuffer: '',
+          hasEmittedContent: false,
+        };
+        await pipeUpstreamSse(upstream.body, reply, streamState);
+      } finally {
+        releaseSlot();
+      }
+    }
+  );
+
+  app.post('/guest-api/images/generations', { bodyLimit: 16 * 1024 }, async (req, reply) => {
     const nowMs = now();
     const policy = deps.config.policy;
+
+    reply.header('Cache-Control', 'no-store');
+    reply.header('X-Content-Type-Options', 'nosniff');
 
     if (!policy.image_gen.enabled) {
       return reply.code(503).send({
@@ -616,7 +702,7 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
     }
 
     const clientIp = extractClientIp(req.raw, deps.config.trustedProxyBlockList);
-    const session = await deps.signer.parseCookie(req);
+    const session = await deps.signer.parseCookie(req, nowMs);
     if (!session || !deps.signer.isVerified(session, nowMs)) {
       return reply.code(403).send({
         code: 'turnstile_required',
@@ -645,6 +731,16 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
       });
     }
 
+    const burst = deps.tracker.consumeBurst(session.guestId, clientIp, nowMs);
+    if (!burst.allowed) {
+      reply.header('Retry-After', String(burst.retryAfterSeconds));
+      return reply.code(429).send({
+        code: 'burst_limited',
+        retry_after_seconds: burst.retryAfterSeconds,
+        quota: burst.snapshot,
+      });
+    }
+
     const releaseSlot = deps.tracker.acquireImageGenSlot();
     if (!releaseSlot) {
       return reply.code(503).send({
@@ -668,32 +764,51 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
         abortController.abort();
       });
 
-      const upstream = await fetchFn(`${deps.config.aiGatewayUrl}/v1/images/generations`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${deps.config.guestApiKey}`,
-        },
-        body: JSON.stringify({
-          model: policy.image_gen.model,
-          prompt,
-          response_format: 'b64_json',
-          n: 1,
-        }),
-        signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(120_000)]),
-      });
-
-      if (!upstream.ok) {
-        await upstream.body?.cancel();
+      let upstream: Response;
+      let json: { data?: Array<{ b64_json?: unknown }> };
+      try {
+        upstream = await fetchFn(`${deps.config.aiGatewayUrl}/v1/images/generations`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${deps.config.guestApiKey}`,
+          },
+          body: JSON.stringify({
+            model: policy.image_gen.model,
+            prompt,
+            response_format: 'b64_json',
+            n: 1,
+          }),
+          signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(120_000)]),
+        });
+        json = (await upstream.json()) as { data?: Array<{ b64_json?: unknown }> };
+      } catch {
+        deps.tracker.refundImageGen(session.guestId, clientIp, nowMs);
+        if (abortController.signal.aborted) {
+          // Client already disconnected — close quietly.
+          reply.hijack();
+          if (!reply.raw.writableEnded) {
+            reply.raw.end();
+          }
+          return;
+        }
         return reply.code(502).send({
           code: 'upstream_error',
           message: 'Upstream image generation failed.',
         });
       }
 
-      const json = (await upstream.json()) as { data?: Array<{ b64_json?: unknown }> };
+      if (!upstream.ok) {
+        deps.tracker.refundImageGen(session.guestId, clientIp, nowMs);
+        return reply.code(502).send({
+          code: 'upstream_error',
+          message: 'Upstream image generation failed.',
+        });
+      }
+
       const b64 = json.data?.[0]?.b64_json;
       if (typeof b64 !== 'string' || b64.length === 0) {
+        deps.tracker.refundImageGen(session.guestId, clientIp, nowMs);
         return reply.code(502).send({
           code: 'upstream_error',
           message: 'Malformed upstream image response.',
