@@ -94,16 +94,26 @@ afterEach(() => {
 });
 
 describe('Guest UI App', () => {
-  it('renders Atlas AI branding, Sign in link, circular quota ring percentage, and hides image generation when disabled', async () => {
+  it('renders Atlas AI logo link to nal.jaewook.dev, quiet footer Sign in, circular quota ring, and hides Guest badge', async () => {
     vi.spyOn(apiClient, 'get').mockResolvedValueOnce({ data: makeConfig(), status: 200 });
 
     renderApp();
 
-    const signIn = await screen.findByTestId('sign-in-link');
+    const brandLink = await screen.findByTestId('brand-link');
+    expect(brandLink.getAttribute('href')).toBe('https://nal.jaewook.dev');
+    expect(brandLink).toHaveTextContent('Atlas AI');
+
+    const signIn = screen.getByTestId('sign-in-link');
     expect(signIn.getAttribute('href')).toBe('/oauth/oidc/login');
+    expect(signIn.closest('footer')).not.toBeNull();
+    expect(signIn.closest('header')).toBeNull();
+
     expect(screen.getByRole('heading', { name: 'Atlas AI' })).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Message Atlas AI...')).toBeInTheDocument();
+    expect(screen.queryByText(/^Guest$/)).not.toBeInTheDocument();
     expect(screen.queryByText(/NAL AI/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/local/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Built on/i).length).toBeGreaterThanOrEqual(2);
 
     const quotaPill = screen.getByTestId('quota-pill');
     expect(quotaPill.closest('footer')).not.toBeNull();
@@ -120,6 +130,11 @@ describe('Guest UI App', () => {
     expect(popover).toHaveTextContent('100%');
     expect(popover).not.toHaveTextContent('12 / 12');
 
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('quota-popover')).not.toBeInTheDocument();
+
+    expect(screen.getByRole('button', { name: 'Toggle web search' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Attach image' })).toBeInTheDocument();
     expect(screen.queryByTestId('image-gen-toggle')).not.toBeInTheDocument();
     expect(screen.queryByTestId('low-quota-notice')).not.toBeInTheDocument();
   });

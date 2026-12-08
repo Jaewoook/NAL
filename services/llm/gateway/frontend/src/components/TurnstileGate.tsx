@@ -29,11 +29,14 @@ export function TurnstileGate({
   return (
     <div
       data-testid="turnstile-gate"
-      className="mx-auto my-4 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-zinc-200 bg-white p-5 text-center shadow-sm dark:border-zinc-800 dark:bg-zinc-900"
+      className="mx-3 my-3 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-zinc-200 bg-white px-2.5 py-4 text-center shadow-sm sm:mx-auto sm:my-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900"
     >
       <div className="flex items-center gap-2 text-sm font-medium text-zinc-800 dark:text-zinc-200">
-        <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-        <span>Quick human check to start guest chat</span>
+        <ShieldCheck
+          aria-hidden="true"
+          className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+        />
+        <span>Quick human check to start chatting</span>
       </div>
       {bypassDev ? (
         <button
@@ -44,24 +47,26 @@ export function TurnstileGate({
           Continue as Guest (Dev Mode)
         </button>
       ) : (
-        <Turnstile
-          ref={turnstileRef}
-          siteKey={siteKey}
-          options={{ theme: 'auto' }}
-          scriptOptions={{
-            onError: () => setWidgetError('Failed to load verification script. Please reload.'),
-          }}
-          onSuccess={(token) => {
-            setWidgetError(null);
-            void onVerified(token);
-          }}
-          onExpire={() => {
-            turnstileRef.current?.reset();
-          }}
-          onError={() => {
-            setWidgetError('Verification challenge failed. Please retry.');
-          }}
-        />
+        <div className="flex w-full max-w-full justify-center overflow-x-auto">
+          <Turnstile
+            ref={turnstileRef}
+            siteKey={siteKey}
+            options={{ theme: 'auto' }}
+            scriptOptions={{
+              onError: () => setWidgetError('Failed to load verification script. Please reload.'),
+            }}
+            onSuccess={(token) => {
+              setWidgetError(null);
+              void onVerified(token);
+            }}
+            onExpire={() => {
+              turnstileRef.current?.reset();
+            }}
+            onError={() => {
+              setWidgetError('Verification challenge failed. Please retry.');
+            }}
+          />
+        </div>
       )}
       {displayError ? (
         <p className="text-xs text-red-600 dark:text-red-400">{displayError}</p>

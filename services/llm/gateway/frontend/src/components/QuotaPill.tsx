@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { QuotaSnapshot } from '../types';
 import { QuotaRing, toQuotaPercent } from './QuotaRing';
 
@@ -9,6 +9,19 @@ export interface QuotaPillProps {
 
 export function QuotaPill({ quota, imageGenEnabled }: QuotaPillProps) {
   const [isQuotaOpen, setIsQuotaOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isQuotaOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsQuotaOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isQuotaOpen]);
 
   const isExhausted = quota.tier === 'exhausted';
   const isFallback = quota.tier === 'fallback';
@@ -39,7 +52,7 @@ export function QuotaPill({ quota, imageGenEnabled }: QuotaPillProps) {
       <button
         type="button"
         data-testid="quota-pill"
-        aria-label={`Guest quota ${quotaLabel}`}
+        aria-label={`Usage quota ${quotaLabel}`}
         aria-expanded={isQuotaOpen}
         onClick={() => setIsQuotaOpen((v) => !v)}
         className="flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white/80 px-2.5 py-1 text-xs text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
@@ -52,16 +65,17 @@ export function QuotaPill({ quota, imageGenEnabled }: QuotaPillProps) {
         <>
           <button
             type="button"
+            data-backdrop="true"
             aria-label="Close quota menu"
             onClick={() => setIsQuotaOpen(false)}
             className="fixed inset-0 z-40 cursor-default"
           />
           <div
             data-testid="quota-popover"
-            className="absolute right-0 bottom-full z-50 mb-2 w-64 space-y-2 rounded-xl border border-zinc-200 bg-white p-3 text-left shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
+            className="absolute right-0 bottom-full z-50 mb-2 w-[min(16rem,calc(100dvw-1.5rem))] space-y-2 rounded-xl border border-zinc-200 bg-white p-3 text-left shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
           >
             <p className="text-xs font-semibold tracking-wide text-zinc-500 uppercase dark:text-zinc-400">
-              3-Hour Guest Quota
+              3-Hour Usage Quota
             </p>
             <div className="space-y-1.5 text-sm">
               <div

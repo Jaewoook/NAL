@@ -464,7 +464,7 @@ export function App() {
         quota={config.quota}
         onNewChat={handleNewChat}
       />
-      <main ref={mainRef} className="flex-1 overflow-y-auto">
+      <main ref={mainRef} className="main-scroll flex-1 overflow-y-auto">
         {!config.verified && (
           <TurnstileGate
             siteKey={config.turnstile_site_key}

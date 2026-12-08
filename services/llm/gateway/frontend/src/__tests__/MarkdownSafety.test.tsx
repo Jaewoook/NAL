@@ -38,4 +38,28 @@ describe('SafeMarkdown XSS & link hardening', () => {
     expect(footnoteLink?.getAttribute('href')).toBe('#user-content-fn-1');
     expect(footnoteLink?.getAttribute('target')).toBeNull();
   });
+
+  it('wraps GFM tables and code blocks in keyboard-scrollable regions for small viewports', () => {
+    const md = [
+      '| Column A | Column B | Column C |',
+      '| --- | --- | --- |',
+      '| Value 1 | Value 2 | Value 3 |',
+      '',
+      '```ts',
+      'const greeting = "hello world";',
+      '```',
+    ].join('\n');
+
+    const { container } = render(<SafeMarkdown content={md} />);
+
+    const tableRegion = container.querySelector('section[aria-label="Scrollable data table"]');
+    expect(tableRegion).not.toBeNull();
+    expect(tableRegion?.getAttribute('tabindex')).toBe('0');
+    expect(tableRegion?.querySelector('table')).not.toBeNull();
+
+    const codeRegion = container.querySelector('section[aria-label="ts code snippet"]');
+    expect(codeRegion).not.toBeNull();
+    expect(codeRegion?.getAttribute('tabindex')).toBe('0');
+    expect(codeRegion?.querySelector('pre')).not.toBeNull();
+  });
 });

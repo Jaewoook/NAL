@@ -1,14 +1,4 @@
-import {
-  AlertTriangle,
-  Clock,
-  Globe,
-  ImagePlus,
-  LogIn,
-  Send,
-  Square,
-  Wand2,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, Clock, Globe, ImagePlus, Send, Square, Wand2, X } from 'lucide-react';
 import { type ChangeEvent, type KeyboardEvent, useRef } from 'react';
 import type { FallbackModel, GuestModel, QuotaSnapshot } from '../types';
 import { QuotaPill } from './QuotaPill';
@@ -67,7 +57,7 @@ function Banners({
           role="alert"
           className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300"
         >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{statusNotice}</span>
         </div>
       )}
@@ -75,22 +65,24 @@ function Banners({
       {quota.tier === 'exhausted' && (
         <div
           data-testid="exhausted-banner"
-          className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-900"
+          className="space-y-1.5 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-900"
         >
           <div className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
-            <Clock className="h-4 w-4 text-violet-600 dark:text-violet-400" />
-            <span>You&apos;ve reached the guest limit for this 3-hour window</span>
+            <Clock
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-400"
+            />
+            <span>Usage limit reached for this 3-hour window</span>
           </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Resets {resetTimeDisplay === null ? 'soon' : `at ${resetTimeDisplay}`}.
+            Resets {resetTimeDisplay === null ? 'soon' : `at ${resetTimeDisplay}`}. NAL member?{' '}
+            <a
+              href="/oauth/oidc/login"
+              className="text-zinc-600 underline hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
+            >
+              Sign in
+            </a>
           </p>
-          <a
-            href="/oauth/oidc/login"
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-900 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 dark:bg-zinc-100 dark:text-zinc-900"
-          >
-            <LogIn className="h-4 w-4" />
-            <span>Sign in with NAL Account</span>
-          </a>
         </div>
       )}
 
@@ -107,11 +99,8 @@ function Banners({
             className="mt-0.5"
           />
           <span>
-            Priority guest quota reached — continuing in fast mode ({fallbackModel.id}). Thinking,
-            web search, and image upload are paused. {tier2Pct}% fast quota left.{' '}
-            <a href="/oauth/oidc/login" className="font-medium underline">
-              Sign in with NAL Account
-            </a>
+            Priority quota reached — continuing in fast mode ({fallbackModel.id}). Thinking, web
+            search, and image upload are paused. {tier2Pct}% fast quota left.
           </span>
         </div>
       )}
@@ -122,13 +111,7 @@ function Banners({
           className="flex items-center justify-center gap-1.5 text-center text-xs text-zinc-500 dark:text-zinc-400"
         >
           <QuotaRing percent={tier1Pct} size={14} strokeWidth={2.25} tone="primary" />
-          <span>
-            {tier1Pct}% priority quota left in this 3-hour window —{' '}
-            <a href="/oauth/oidc/login" className="text-zinc-700 underline dark:text-zinc-300">
-              sign in with NAL Account
-            </a>{' '}
-            for full access.
-          </span>
+          <span>{tier1Pct}% priority quota left in this 3-hour window.</span>
         </p>
       )}
     </div>
@@ -210,7 +193,7 @@ export function Composer({
   };
 
   const placeholder = isExhausted
-    ? 'Sign in with NAL Account to continue'
+    ? 'Usage limit reached for this 3-hour window'
     : !verified
       ? 'Complete the verification check above to start chatting'
       : imageGenMode && imageGenEnabled
@@ -221,7 +204,7 @@ export function Composer({
 
   return (
     <div className="border-t border-zinc-200 bg-white/80 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/80">
-      <div className="mx-auto max-w-3xl space-y-2 px-4 py-3">
+      <div className="safe-bottom-bar mx-auto max-w-3xl space-y-2 pt-2.5 sm:pt-3">
         <Banners quota={quota} fallbackModel={fallbackModel} statusNotice={statusNotice} />
 
         <div className="rounded-2xl border border-zinc-200 bg-white shadow-sm transition focus-within:border-violet-400 focus-within:ring-2 focus-within:ring-violet-500/40 dark:border-zinc-800 dark:bg-zinc-900 dark:focus-within:border-violet-600">
@@ -237,9 +220,9 @@ export function Composer({
                   type="button"
                   onClick={onRemoveImage}
                   aria-label="Remove attached image"
-                  className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-zinc-800 text-white shadow hover:bg-zinc-700"
+                  className="touch-hit-extend absolute -top-2 -right-2 flex h-6 w-6 items-center justify-center rounded-full bg-zinc-800 text-white shadow hover:bg-zinc-700"
                 >
-                  <X className="h-3 w-3" />
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
@@ -252,11 +235,11 @@ export function Composer({
             placeholder={placeholder}
             disabled={isExhausted || !verified}
             rows={input.length > 200 ? 4 : 2}
-            className="max-h-40 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none disabled:cursor-not-allowed dark:text-zinc-100 dark:placeholder:text-zinc-500"
+            className="max-h-40 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-zinc-900 placeholder:text-zinc-400 focus:outline-none disabled:cursor-not-allowed sm:px-4 sm:text-sm dark:text-zinc-100 dark:placeholder:text-zinc-500"
           />
 
-          <div className="flex items-center justify-between gap-2 px-2 pb-2">
-            <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
+            <div className="flex flex-wrap items-center gap-1">
               {webSearchEnabled && (
                 <button
                   type="button"
@@ -265,10 +248,11 @@ export function Composer({
                   onClick={onToggleWebSearch}
                   disabled={webSearchDisabledReason !== null}
                   title={webSearchDisabledReason ?? 'Toggle web search'}
+                  aria-label="Toggle web search"
                   aria-pressed={webSearchActive}
-                  className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 data-[active=true]:bg-violet-100 data-[active=true]:text-violet-700 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:data-[active=true]:bg-violet-900/40 dark:data-[active=true]:text-violet-300"
+                  className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 data-[active=true]:bg-violet-100 data-[active=true]:text-violet-700 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:data-[active=true]:bg-violet-900/40 dark:data-[active=true]:text-violet-300"
                 >
-                  <Globe className="h-3.5 w-3.5" />
+                  <Globe aria-hidden="true" className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                   <span className="hidden sm:inline">Web</span>
                 </button>
               )}
@@ -283,9 +267,10 @@ export function Composer({
                     uploadDisabledReason ??
                     'Attach image (JPEG, PNG, WebP up to 20 MB, auto-resized)'
                   }
-                  className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  aria-label="Attach image"
+                  className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-800"
                 >
-                  <ImagePlus className="h-3.5 w-3.5" />
+                  <ImagePlus aria-hidden="true" className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                   <span className="hidden sm:inline">Image</span>
                 </button>
               )}
@@ -298,10 +283,11 @@ export function Composer({
                   onClick={onToggleImageGenMode}
                   disabled={imageGenDisabledReason !== null}
                   title={imageGenDisabledReason ?? 'Generate image'}
+                  aria-label="Toggle image generation"
                   aria-pressed={imageGenMode}
-                  className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 data-[active=true]:bg-violet-100 data-[active=true]:text-violet-700 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:data-[active=true]:bg-violet-900/40 dark:data-[active=true]:text-violet-300"
+                  className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 data-[active=true]:bg-violet-100 data-[active=true]:text-violet-700 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:data-[active=true]:bg-violet-900/40 dark:data-[active=true]:text-violet-300"
                 >
-                  <Wand2 className="h-3.5 w-3.5" />
+                  <Wand2 aria-hidden="true" className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                   <span className="hidden sm:inline">Generate</span>
                 </button>
               )}
@@ -315,7 +301,7 @@ export function Composer({
                   aria-label="Stop generating"
                   className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-sm text-white transition-opacity hover:opacity-90 dark:bg-zinc-100 dark:text-zinc-900"
                 >
-                  <Square className="h-3.5 w-3.5 fill-current" />
+                  <Square aria-hidden="true" className="h-3.5 w-3.5 fill-current" />
                   <span>Stop</span>
                 </button>
               ) : (
@@ -324,9 +310,9 @@ export function Composer({
                   onClick={onSend}
                   disabled={!canSend}
                   aria-label="Send message"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-600 text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 dark:bg-violet-500 dark:hover:bg-violet-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg bg-violet-600 text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 sm:h-8 sm:w-8 dark:bg-violet-500 dark:hover:bg-violet-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600"
                 >
-                  <Send className="h-4 w-4" />
+                  <Send aria-hidden="true" className="h-4 w-4" />
                 </button>
               )}
             </div>
@@ -342,15 +328,22 @@ export function Composer({
         </div>
 
         <footer className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
-            Guest chats are not saved.{' '}
+          <p className="min-w-0 flex-1 text-[11px] leading-snug text-zinc-400 dark:text-zinc-500">
+            Built on{' '}
+            <a
+              href="https://nal.jaewook.dev"
+              className="text-zinc-500 hover:text-zinc-700 hover:underline dark:text-zinc-400 dark:hover:text-zinc-300"
+            >
+              NAL
+            </a>{' '}
+            · Chats are not saved ·{' '}
             <a
               href="/oauth/oidc/login"
-              className="text-zinc-500 underline hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-300"
+              data-testid="sign-in-link"
+              className="text-zinc-400 underline decoration-zinc-300 underline-offset-2 hover:text-zinc-600 dark:text-zinc-500 dark:decoration-zinc-700 dark:hover:text-zinc-300"
             >
-              Sign in with NAL Account
-            </a>{' '}
-            for saved history and full Atlas models.
+              Sign in
+            </a>
           </p>
           <QuotaPill quota={quota} imageGenEnabled={imageGenEnabled} />
         </footer>

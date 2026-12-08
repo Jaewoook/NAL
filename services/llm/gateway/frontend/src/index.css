@@ -2,4 +2,80 @@
 
 :root {
   color-scheme: light dark;
+  --target-size: 24px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
+@layer base {
+  :where(
+      button:not([data-backdrop]),
+      select,
+      textarea,
+      input:not([type="checkbox"], [type="radio"]),
+      [role="button"]
+    ) {
+    min-block-size: var(--target-size);
+    min-inline-size: var(--target-size);
+  }
+
+  body {
+    overflow-wrap: break-word;
+  }
+
+  img,
+  video {
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+
+  :where(a, code) {
+    overflow-wrap: anywhere;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p,
+  li {
+    text-wrap: pretty;
+  }
+}
+
+@layer utilities {
+  .safe-top-bar {
+    padding-top: max(0.625rem, env(safe-area-inset-top, 0px));
+    padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+    padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+  }
+
+  .safe-bottom-bar {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+    padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+    padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+  }
+
+  .main-scroll {
+    overscroll-behavior-y: contain;
+    scroll-padding-top: calc(3.5rem + env(safe-area-inset-top, 0px));
+    scroll-padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .touch-hit-extend {
+    min-block-size: 24px;
+    min-inline-size: 24px;
+  }
+
+  .touch-hit-extend::after {
+    content: "";
+    position: absolute;
+    inset: -10px;
+  }
 }

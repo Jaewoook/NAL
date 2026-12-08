@@ -57,18 +57,25 @@ function CodeBlock({ children, className }: { children: ReactNode; className: st
       <button
         type="button"
         onClick={handleCopy}
-        className="absolute top-2 right-2 z-10 rounded-md bg-zinc-200/80 p-1.5 text-zinc-600 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:text-zinc-900 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:text-zinc-100"
+        className="absolute top-2 right-2 z-10 flex items-center justify-center rounded-md bg-zinc-200/90 p-1.5 text-zinc-600 opacity-100 transition-opacity hover:text-zinc-900 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 dark:bg-zinc-800/90 dark:text-zinc-300 dark:hover:text-zinc-100"
         aria-label="Copy code"
       >
         {copied ? (
-          <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+          <Check aria-hidden="true" className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
         ) : (
-          <Copy className="h-3.5 w-3.5" />
+          <Copy aria-hidden="true" className="h-3.5 w-3.5" />
         )}
       </button>
-      <pre className="overflow-x-auto p-4 text-sm text-zinc-800 dark:text-zinc-200">
-        <code>{rawText}</code>
-      </pre>
+      <section
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-scrollable region per WCAG 1.4.10
+        tabIndex={0}
+        aria-label={language.length > 0 ? `${language} code snippet` : 'Code snippet'}
+        className="overflow-x-auto focus:ring-2 focus:ring-violet-500/40 focus:outline-none"
+      >
+        <pre className="p-3.5 pr-12 text-xs text-zinc-800 sm:p-4 sm:text-sm dark:text-zinc-200">
+          <code>{rawText}</code>
+        </pre>
+      </section>
     </div>
   );
 }
@@ -119,6 +126,28 @@ export function SafeMarkdown({ content }: { content: string }) {
               {children}
             </code>
           ),
+          table: ({ children }) => (
+            <section
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-scrollable table wrapper per WCAG 1.4.10
+              tabIndex={0}
+              aria-label="Scrollable data table"
+              className="my-3 overflow-x-auto rounded-lg border border-zinc-200 focus:ring-2 focus:ring-violet-500/40 focus:outline-none dark:border-zinc-800"
+            >
+              <table className="w-full border-collapse text-left text-xs sm:text-sm">
+                {children}
+              </table>
+            </section>
+          ),
+          th: ({ children }) => (
+            <th className="border-b border-zinc-200 bg-zinc-50 px-3 py-2 font-medium text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-200">
+              {children}
+            </th>
+          ),
+          td: ({ children }) => (
+            <td className="border-b border-zinc-100 px-3 py-2 text-zinc-700 dark:border-zinc-800/60 dark:text-zinc-300">
+              {children}
+            </td>
+          ),
         }}
       >
         {content}
@@ -137,7 +166,7 @@ function SourceChip({ source }: { source: SearchSource }) {
       rel="noopener noreferrer"
       className="inline-flex max-w-[220px] items-center gap-1 truncate rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
     >
-      <Globe className="h-3 w-3 shrink-0 text-violet-500 dark:text-violet-400" />
+      <Globe aria-hidden="true" className="h-3 w-3 shrink-0 text-violet-500 dark:text-violet-400" />
       <span className="truncate">{label}</span>
     </a>
   );
@@ -158,7 +187,7 @@ function AssistantMessage({
       {thinking.length > 0 && (
         <details className="group mb-2 rounded-lg border border-zinc-200 bg-zinc-50/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900/40">
           <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-zinc-500 select-none dark:text-zinc-400">
-            <Sparkles className="h-3.5 w-3.5 text-zinc-400" />
+            <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
             <span>Thinking</span>
           </summary>
           <div className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
@@ -199,8 +228,8 @@ function AssistantMessage({
 
 function UserMessage({ msg }: { msg: ChatMessage }) {
   return (
-    <div className="flex justify-end py-4">
-      <div className="flex max-w-[85%] flex-col items-end gap-2">
+    <div className="flex justify-end py-3 sm:py-4">
+      <div className="flex max-w-[90%] min-w-0 flex-col items-end gap-2 sm:max-w-[85%]">
         {msg.imagePreviewUrl && (
           <img
             src={msg.imagePreviewUrl}
@@ -208,8 +237,8 @@ function UserMessage({ msg }: { msg: ChatMessage }) {
             className="h-24 w-24 rounded-lg border border-zinc-200 object-cover dark:border-zinc-700"
           />
         )}
-        <div className="rounded-2xl rounded-tr-sm bg-violet-600 px-4 py-2.5 text-white shadow-sm dark:bg-violet-500">
-          <p className="whitespace-pre-wrap text-sm leading-relaxed">{msg.content}</p>
+        <div className="max-w-full rounded-2xl rounded-tr-sm bg-violet-600 px-3.5 py-2.5 text-white shadow-sm sm:px-4 dark:bg-violet-500">
+          <p className="break-words whitespace-pre-wrap text-sm leading-relaxed">{msg.content}</p>
         </div>
       </div>
     </div>
@@ -219,16 +248,25 @@ function UserMessage({ msg }: { msg: ChatMessage }) {
 export function MessageList({ messages, isStreaming }: MessageListProps) {
   if (messages.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 px-6 py-16 text-center">
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-violet-200 bg-violet-600/10 dark:border-violet-800 dark:bg-violet-400/10">
-          <Sparkles className="h-8 w-8 text-violet-600 dark:text-violet-400" />
+      <div className="flex h-full flex-col items-center justify-center gap-3.5 px-4 py-10 text-center sm:gap-4 sm:px-6 sm:py-16">
+        <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-200 bg-violet-600/10 sm:h-16 sm:w-16 dark:border-violet-800 dark:bg-violet-400/10">
+          <Sparkles
+            aria-hidden="true"
+            className="h-7 w-7 text-violet-600 sm:h-8 sm:w-8 dark:text-violet-400"
+          />
         </div>
-        <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
+        <h1 className="text-[clamp(1.75rem,1.25rem+2.5vw,2.25rem)] font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
           Atlas AI
         </h1>
         <p className="max-w-sm text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
-          Try local Atlas models as a guest. Chats stay in your browser only and clear when you
-          close this tab.
+          Built on{' '}
+          <a
+            href="https://nal.jaewook.dev"
+            className="font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-2 hover:text-zinc-900 dark:text-zinc-300 dark:decoration-zinc-700 dark:hover:text-zinc-100"
+          >
+            NAL
+          </a>{' '}
+          — private, stateless chat that clears when you close this tab.
         </p>
       </div>
     );
@@ -237,7 +275,7 @@ export function MessageList({ messages, isStreaming }: MessageListProps) {
   const lastId = messages[messages.length - 1]?.id;
 
   return (
-    <div className="mx-auto max-w-3xl divide-y divide-zinc-100 px-4 py-6 dark:divide-zinc-800/60">
+    <div className="mx-auto max-w-3xl divide-y divide-zinc-100 px-3 py-4 sm:px-4 sm:py-6 dark:divide-zinc-800/60">
       {messages.map((msg) =>
         msg.role === 'user' ? (
           <UserMessage key={msg.id} msg={msg} />
