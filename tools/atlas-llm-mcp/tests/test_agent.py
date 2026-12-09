@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import sys
 import tempfile
@@ -46,7 +47,7 @@ class _FakeAsyncClient:
         return None
 
     async def post(self, url: str, headers: dict[str, str], json: dict[str, Any]) -> _FakeResponse:
-        self.requests.append({"url": url, "headers": headers, "json": json})
+        self.requests.append({"url": url, "headers": headers, "json": copy.deepcopy(json)})
         return _FakeResponse(self._responses.pop(0))
 
 
@@ -318,6 +319,207 @@ class AgentToolsTest(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 local_server.install_slash_command(home=fake_home, scope="invalid")
+
+    def test_image_encoding_validation_and_build_user_content(self) -> None:
+        tiny_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+            b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_path = root / "sample.png"
+            img_path.write_bytes(tiny_png)
+            text_path = root / "not_an_image.png"
+            text_path.write_text("definitely not a png", encoding="utf-8")
+
+            # No images -> plain string for backward compatibility
+            plain = asyncio.run(agent.build_user_content("hello", images=None))
+            self.assertEqual(plain, "hello")
+
+            # Local path + file:// URI + data:image/jpg normalization
+            parts = asyncio.run(
+                agent.build_user_content(
+                    "describe these",
+                    images=[
+                        str(img_path),
+                        img_path.as_uri(),
+                        "data:image/jpg;base64,/9j/4AAQ",
+                    ],
+                )
+            )
+            self.assertIsInstance(parts, list)
+            self.assertEqual(parts[0], {"type": "text", "text": "describe these"})
+            self.assertTrue(parts[1]["image_url"]["url"].startswith("data:image/png;base64,"))
+            self.assertEqual(parts[1]["image_url"]["url"], parts[2]["image_url"]["url"])
+            self.assertEqual(parts[3]["image_url"]["url"], "data:image/jpeg;base64,/9j/4AAQ")
+
+            # Invalid magic bytes rejected
+            with self.assertRaises(ValueError):
+                asyncio.run(agent.resolve_image_url(str(text_path)))
+
+            # Missing file rejected
+            with self.assertRaises(ValueError):
+                asyncio.run(agent.resolve_image_url(str(root / "missing.png")))
+
+            # Unsupported data URI MIME rejected
+            with self.assertRaises(ValueError):
+                asyncio.run(agent.resolve_image_url("data:text/plain;base64,aGVsbG8="))
+
+            # Oversized image rejected
+            with patch.object(agent, "MAX_IMAGE_BYTES", 10):
+                with self.assertRaises(ValueError):
+                    asyncio.run(agent.resolve_image_url(str(img_path)))
+
+            # Private IP remote image URL blocked by SSRF guard
+            with self.assertRaises(ValueError):
+                asyncio.run(agent.resolve_image_url("http://127.0.0.1/secret.png"))
+
+    def test_chat_completion_and_multi_turn_chat_multimodal(self) -> None:
+        tiny_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "shot.png"
+            img_path.write_bytes(tiny_png)
+
+            fake_resp = {
+                "model": "Qwen 3.8 Flash Next (4Bit)",
+                "usage": {"prompt_tokens": 120, "completion_tokens": 12},
+                "choices": [{"message": {"role": "assistant", "content": "Looks like a PNG."}}],
+            }
+            fake_client = _FakeAsyncClient([fake_resp, fake_resp])
+
+            with (
+                patch.object(local_server, "_get_api_key", return_value="sk-test"),
+                patch.object(local_server.httpx, "AsyncClient", return_value=fake_client),
+            ):
+                out1 = asyncio.run(
+                    local_server.chat_completion(
+                        prompt="What is this?",
+                        images=[str(img_path)],
+                    )
+                )
+                self.assertIn("Looks like a PNG.", out1)
+
+                out2 = asyncio.run(
+                    local_server.multi_turn_chat(
+                        messages=[
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": "Inspect"},
+                                    {"type": "image_url", "image_url": {"url": str(img_path), "detail": "high"}},
+                                ],
+                            }
+                        ]
+                    )
+                )
+                self.assertIn("Looks like a PNG.", out2)
+
+            req1_msg = fake_client.requests[0]["json"]["messages"][-1]
+            self.assertEqual(req1_msg["content"][0], {"type": "text", "text": "What is this?"})
+            self.assertTrue(req1_msg["content"][1]["image_url"]["url"].startswith("data:image/png;base64,"))
+
+            req2_part = fake_client.requests[1]["json"]["messages"][0]["content"][1]
+            self.assertEqual(req2_part["image_url"]["detail"], "high")
+            self.assertTrue(req2_part["image_url"]["url"].startswith("data:image/png;base64,"))
+
+    def test_agent_loop_with_initial_images_and_view_image_tool(self) -> None:
+        tiny_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as ws_dir:
+            ext_img = Path(outer) / "external.png"
+            ext_img.write_bytes(tiny_png)
+
+            ws = Path(ws_dir)
+            ws_img = ws / "assets" / "ui.png"
+            ws_img.parent.mkdir(parents=True, exist_ok=True)
+            ws_img.write_bytes(tiny_png)
+
+            # Workspace jail blocks view_image outside workspace
+            changed: set[str] = set()
+            blocked = asyncio.run(
+                agent.execute_tool("view_image", {"path": "../external.png"}, ws, changed)
+            )
+            self.assertIn("escapes workspace root", blocked)
+
+            fake_responses = [
+                # Step 1: agent requests workspace image via view_image
+                {
+                    "model": "Qwen 3.8 Flash Next (4Bit)",
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_img_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "view_image",
+                                            "arguments": json.dumps({"path": "assets/ui.png"}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ],
+                },
+                # Step 2: final answer after seeing attached image
+                {
+                    "model": "Qwen 3.8 Flash Next (4Bit)",
+                    "usage": {"prompt_tokens": 200, "completion_tokens": 25},
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "Compared external.png and assets/ui.png.",
+                            }
+                        }
+                    ],
+                },
+            ]
+
+            fake_client = _FakeAsyncClient(fake_responses)
+            with patch.object(agent.httpx, "AsyncClient", return_value=fake_client):
+                result = asyncio.run(
+                    agent.run_agent_loop(
+                        task="Compare the attached screenshot with assets/ui.png.",
+                        workspace=ws,
+                        gateway_base_url="http://mock-gateway/v1",
+                        api_key="sk-test",
+                        model="Qwen 3.8 Flash Next (4Bit)",
+                        images=[str(ext_img)],
+                        max_steps=4,
+                    )
+                )
+
+            self.assertEqual(result["status"], "done")
+            self.assertEqual(result["steps"], 2)
+            self.assertEqual(result["tool_trace"], [{"step": 1, "tool": "view_image", "ok": True}])
+
+            # Verify initial request attached external.png
+            step1_user = fake_client.requests[0]["json"]["messages"][1]
+            self.assertEqual(step1_user["role"], "user")
+            self.assertTrue(step1_user["content"][1]["image_url"]["url"].startswith("data:image/png;base64,"))
+
+            # Verify step 2 contains tool confirmation followed by user message with workspace image
+            step2_msgs = fake_client.requests[1]["json"]["messages"]
+            self.assertEqual(step2_msgs[-2]["role"], "tool")
+            self.assertIn("Loaded image 'assets/ui.png'", step2_msgs[-2]["content"])
+            self.assertEqual(step2_msgs[-1]["role"], "user")
+            self.assertEqual(step2_msgs[-1]["content"][1]["type"], "image_url")
+            self.assertTrue(
+                step2_msgs[-1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+            )
+
+    def test_mcp_tool_schemas_support_multimodal_inputs(self) -> None:
+        tools = local_server.mcp._tool_manager._tools
+        self.assertIn("images", tools["chat_completion"].parameters["properties"])
+        self.assertIn("images", tools["run_agent_task"].parameters["properties"])
+        # multi_turn_chat messages must allow non-string values (e.g. content arrays)
+        msg_item_schema = tools["multi_turn_chat"].parameters["properties"]["messages"]["items"]
+        self.assertNotEqual(msg_item_schema.get("additionalProperties"), {"type": "string"})
 
 
 if __name__ == "__main__":

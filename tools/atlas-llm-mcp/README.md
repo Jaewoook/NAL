@@ -15,13 +15,13 @@ Because `atlas-llm-mcp` runs locally on your machine, Atlas models can inspect, 
 | Name | Type | Description |
 | --- | --- | --- |
 | `list_models` | Tool | Lists models authorized for your LiteLLM virtual key on AI Gateway. |
-| `chat_completion` | Tool | Sends a single-turn prompt to AI Gateway. |
-| `multi_turn_chat` | Tool | Sends an OpenAI-format `messages` array for multi-turn delegation. |
-| `run_agent_task` | Tool | Runs a multi-step tool-calling loop inside a local workspace directory (`list_files`, `read_file`, `edit_file`, `write_file`, `grep_files`, `fetch_url`, and opt-in `run_command`). |
+| `chat_completion` | Tool | Sends a single-turn prompt (with optional `images`: local paths, `file://` URIs, `data:` URIs, or HTTP(S) URLs) to AI Gateway. |
+| `multi_turn_chat` | Tool | Sends an OpenAI-format `messages` array (text or multimodal `content` parts with `image_url`, auto-encoding local image paths) for multi-turn delegation. |
+| `run_agent_task` | Tool | Runs a multi-step tool-calling loop inside a local workspace directory (supports initial `images` plus `list_files`, `read_file`, `edit_file`, `write_file`, `grep_files`, `view_image`, `fetch_url`, and opt-in `run_command`). |
 | `atlas-llm` | Prompt / Skill | Slash command (`/atlas-llm <task>`) that offloads a task to Atlas LLM and verifies/summarizes the result. |
 
 ### Built-in Agent Loop Tools (`agent.py`)
-- **Workspace File Tools** (strictly jailed to workspace root, ignoring external symlinks): `list_files`, `read_file`, `edit_file`, `write_file`, `grep_files`
+- **Workspace File Tools** (strictly jailed to workspace root, ignoring external symlinks): `list_files`, `read_file`, `edit_file`, `write_file`, `grep_files`, `view_image` (PNG/JPEG/WebP/GIF up to 10 MB)
 - **Web Fetch** (SSRF guard validating every redirect hop before request, 512 KB stream cap): `fetch_url`
 - **Shell Execution** (opt-in via `allow_shell=True`, disabled by default): `run_command`
 

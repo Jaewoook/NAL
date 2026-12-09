@@ -22,12 +22,13 @@ Delegate the user's requested task to a local model on Atlas via the connected `
      - `task`: clear, self-contained instructions including relevant file paths and acceptance criteria.
      - `workspace`: the absolute path to the current workspace root.
      - `model`: selected Atlas model.
+     - `images`: optional list of local image paths, `data:` URIs, or HTTP(S) image URLs for visual context (the agent can also call `view_image` for workspace images).
      - `allow_shell`: `false` by default; set to `true` only if the user explicitly asked Atlas LLM to run commands/tests.
    - **Remote stateless edits (when only `agent_task` is available)**:
      - Read only the specific files relevant to the task and pass them in `files={relative_path: content}` to `agent_task`.
      - Inspect the returned `diffs` / `updated_files` and apply approved changes to the workspace.
    - **Pure Q&A, review, summarization, or brainstorming (no file edits needed)**:
-     - Call `chat_completion` (or `multi_turn_chat` for follow-ups), passing only the minimal relevant context.
+     - Call `chat_completion` (passing optional `images=[...]` for screenshots/diagrams) or `multi_turn_chat` (supports OpenAI multimodal `content` arrays with `image_url`, including local file paths).
 
 3. **Verify and summarize**:
    - After Atlas LLM finishes, review any modified files (or diffs) for correctness.
