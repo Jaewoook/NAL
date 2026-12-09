@@ -1,0 +1,40 @@
+# NAL OpenCode Desktop client terminator.
+# Tracked template — no secrets. service.sh renders it into
+# ~/.config/caddy/opencode.Caddyfile with per-machine credentials.
+#
+# App -> http://127.0.0.1:__PORT__ -> (Access headers + Basic Auth injected)
+#       -> https://__HOSTNAME__ -> Cloudflare Tunnel/Access -> Axis
+{
+	admin off
+	auto_https off
+	grace_period 2s
+}
+
+http://127.0.0.1:__PORT__ {
+	bind 127.0.0.1
+
+	log {
+		output file "__ACCESS_LOG__"
+	}
+
+	@disallowed_origin {
+		header Origin *
+		not {
+			header Origin oc://renderer
+			header Origin http://127.0.0.1:__PORT__
+		}
+	}
+	respond @disallowed_origin 403
+
+	reverse_proxy https://__HOSTNAME__:443 {
+		header_up Host __HOSTNAME__
+		header_up CF-Access-Client-Id "__CF_ACCESS_CLIENT_ID__"
+		header_up CF-Access-Client-Secret "__CF_ACCESS_CLIENT_SECRET__"
+		header_up Authorization "Basic __OPENCODE_BASIC_AUTH__"
+		flush_interval -1
+		transport http {
+			tls
+			tls_server_name __HOSTNAME__
+		}
+	}
+}

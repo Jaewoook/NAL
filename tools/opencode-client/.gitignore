@@ -1,0 +1,3 @@
+# NAL opencode-client secrets — never commit
+.env
+.env.local
