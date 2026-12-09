@@ -18,8 +18,6 @@ export interface QuotaSnapshot {
   tier1_limit: number;
   tier2_remaining: number;
   tier2_limit: number;
-  web_search_remaining: number;
-  web_search_limit: number;
   image_upload_remaining: number;
   image_upload_limit: number;
   image_gen_remaining: number;
@@ -52,6 +50,5 @@ export interface ChatMetaEvent {
   effective_model: string;
   thinking_enabled: boolean;
   web_search_used: boolean;
-  web_search_limit_reached: boolean;
   quota: QuotaSnapshot;
 }

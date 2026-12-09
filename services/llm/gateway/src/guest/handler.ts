@@ -7,6 +7,17 @@ import type { ModelConfig, RuntimeConfig, TierConfig } from '../config/config.js
 import { sanitizeImage } from '../media/sanitizer.js';
 import type { ChatQuotaDecision, QuotaTracker } from '../quota/tracker.js';
 import { formatSearchContext, type Searcher, type SearchSource } from '../search/searxng.js';
+import {
+  type AccumulatedToolCall,
+  buildAutoSearchSystemPrompt,
+  buildFollowUpSystemPrompt,
+  extractWebSearchQuery,
+  parseInlineToolCallBlock,
+  ToolCallAccumulator,
+  ToolCallStreamFilter,
+  type UpstreamStreamChunk,
+  WEB_SEARCH_TOOL,
+} from './toolStream.js';
 
 export interface GuestApiDeps {
   config: RuntimeConfig;
@@ -33,7 +44,7 @@ const ChatBodySchema = z.object({
     )
     .min(1)
     .max(200),
-  web_search: z.boolean().optional().default(false),
+  web_search: z.boolean().optional(),
   image: z
     .object({
       data_base64: z.string().optional(),
@@ -53,15 +64,6 @@ type OutgoingMessage =
         { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
       >;
     };
-
-interface UpstreamStreamChunk {
-  choices?: Array<{
-    delta?: {
-      content?: string;
-      reasoning_content?: string;
-    };
-  }>;
-}
 
 const THINK_OPEN = '<think>';
 const THINK_CLOSE = '</think>';
@@ -187,18 +189,107 @@ function clampMessages(
   return windowed;
 }
 
+function safeWrite(reply: FastifyReply, chunk: string): boolean {
+  if (reply.raw.writableEnded || reply.raw.destroyed) {
+    return false;
+  }
+  reply.raw.write(chunk);
+  return true;
+}
+
+interface UpstreamSseResult {
+  webSearchCalls: AccumulatedToolCall[];
+  hasOtherToolCall: boolean;
+  assistantContent: string;
+  emittedThinking: boolean;
+  emittedContent: boolean;
+  errored: boolean;
+}
+
+interface ConsumeSseOptions {
+  allowToolCalls: boolean;
+  signal: AbortSignal;
+  separateFromPriorThinking?: boolean;
+  separateFromPriorContent?: boolean;
+}
+
 /**
  * Read an upstream OpenAI-style SSE stream, split `<think>` reasoning from
- * visible content, and write normalized `thinking`/`content`/`done`/`error`
- * SSE events to the hijacked reply. Always ends the raw response.
+ * visible content, filter `<tool_call>...</tool_call>` blocks so raw tool-call
+ * syntax can never leak to clients, optionally accumulate `tool_calls` deltas
+ * (and inline `<tool_call>` blocks on Pass 1), and write normalized SSE events
+ * to the hijacked reply. Does NOT emit `done` or end the raw response.
  */
-async function pipeUpstreamSse(
+async function consumeUpstreamSse(
   upstreamBody: ReadableStream<Uint8Array>,
   reply: FastifyReply,
-  streamState: ThinkStreamState
-): Promise<void> {
+  streamState: ThinkStreamState,
+  options: ConsumeSseOptions
+): Promise<UpstreamSseResult> {
   const reader = upstreamBody.getReader();
+  const toolCalls = new ToolCallAccumulator();
+  const toolCallFilter = new ToolCallStreamFilter();
   let sseBuffer = '';
+  let assistantContent = '';
+  let leadingWsBuffer = '';
+  let hasNonWsContent = false;
+  let emittedThinking = false;
+  let emittedContent = false;
+  let needsThinkingSeparator = options.separateFromPriorThinking === true;
+  let needsContentSeparator = options.separateFromPriorContent === true;
+  let errored = false;
+  let cancelledEarly = false;
+
+  const emitThinking = (delta: string): void => {
+    if (delta.length === 0) {
+      return;
+    }
+    const text = needsThinkingSeparator ? `\n\n${delta}` : delta;
+    needsThinkingSeparator = false;
+    emittedThinking = true;
+    safeWrite(reply, sseEvent('thinking', { delta: text }));
+  };
+
+  const emitVisibleContent = (delta: string): void => {
+    if (delta.length === 0) {
+      return;
+    }
+    // On Pass 1 (allowToolCalls), hold leading whitespace until real visible
+    // content starts so models that emit `\n` right before `tool_calls` do not
+    // send stray blank content deltas before "Searching the web...".
+    if (options.allowToolCalls && !hasNonWsContent) {
+      if (delta.trim().length === 0) {
+        leadingWsBuffer += delta;
+        return;
+      }
+      hasNonWsContent = true;
+      delta = leadingWsBuffer + delta;
+      leadingWsBuffer = '';
+    }
+    const text = needsContentSeparator ? `\n\n${delta}` : delta;
+    needsContentSeparator = false;
+    emittedContent = true;
+    assistantContent += delta;
+    safeWrite(reply, sseEvent('content', { delta: text }));
+  };
+
+  const processFilteredContent = (rawContent: string): void => {
+    if (rawContent.length === 0) {
+      return;
+    }
+    const { visible, capturedBlocks } = toolCallFilter.push(rawContent);
+    if (options.allowToolCalls) {
+      for (const block of capturedBlocks) {
+        const parsed = parseInlineToolCallBlock(block);
+        if (parsed) {
+          toolCalls.addParsedInlineCall(parsed.name, parsed.arguments);
+        }
+      }
+    }
+    if (visible.length > 0) {
+      emitVisibleContent(visible);
+    }
+  };
 
   const handleDataLine = (payload: string): void => {
     if (payload === '' || payload === '[DONE]') {
@@ -216,17 +307,21 @@ async function pipeUpstreamSse(
       return;
     }
 
+    if (options.allowToolCalls && Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+      toolCalls.addDeltas(delta.tool_calls);
+    }
+
     if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
-      reply.raw.write(sseEvent('thinking', { delta: delta.reasoning_content }));
+      emitThinking(delta.reasoning_content);
     }
 
     if (typeof delta.content === 'string' && delta.content.length > 0) {
       const parsed = parseThinkStream(delta.content, streamState);
       if (parsed.thinking.length > 0) {
-        reply.raw.write(sseEvent('thinking', { delta: parsed.thinking }));
+        emitThinking(parsed.thinking);
       }
       if (parsed.content.length > 0) {
-        reply.raw.write(sseEvent('content', { delta: parsed.content }));
+        processFilteredContent(parsed.content);
       }
     }
   };
@@ -234,6 +329,10 @@ async function pipeUpstreamSse(
   try {
     const decoder = new TextDecoder();
     while (true) {
+      if (options.signal.aborted || reply.raw.writableEnded || reply.raw.destroyed) {
+        cancelledEarly = true;
+        break;
+      }
       const { done, value } = await reader.read();
       if (done) {
         break;
@@ -241,6 +340,10 @@ async function pipeUpstreamSse(
       sseBuffer += decoder.decode(value, { stream: true });
       let newlineIdx = sseBuffer.indexOf('\n');
       while (newlineIdx !== -1) {
+        if (options.signal.aborted || reply.raw.writableEnded || reply.raw.destroyed) {
+          cancelledEarly = true;
+          break;
+        }
         const line = sseBuffer.slice(0, newlineIdx).replace(/\r$/, '');
         sseBuffer = sseBuffer.slice(newlineIdx + 1);
         if (line.startsWith('data:')) {
@@ -248,25 +351,44 @@ async function pipeUpstreamSse(
         }
         newlineIdx = sseBuffer.indexOf('\n');
       }
+      if (cancelledEarly) {
+        break;
+      }
     }
 
-    const trailing = sseBuffer.trim();
-    if (trailing.startsWith('data:')) {
-      handleDataLine(trailing.slice(5).trim());
-    }
+    if (!cancelledEarly) {
+      const trailing = sseBuffer.trim();
+      if (trailing.startsWith('data:')) {
+        handleDataLine(trailing.slice(5).trim());
+      }
 
-    const flushed = flushThinkStream(streamState);
-    if (flushed.thinking.length > 0) {
-      reply.raw.write(sseEvent('thinking', { delta: flushed.thinking }));
-    }
-    if (flushed.content.length > 0) {
-      reply.raw.write(sseEvent('content', { delta: flushed.content }));
-    }
+      const flushed = flushThinkStream(streamState);
+      if (flushed.thinking.length > 0) {
+        emitThinking(flushed.thinking);
+      }
+      if (flushed.content.length > 0) {
+        processFilteredContent(flushed.content);
+      }
 
-    reply.raw.write(sseEvent('done', {}));
+      const flushedTool = toolCallFilter.flush();
+      if (options.allowToolCalls) {
+        for (const block of flushedTool.capturedBlocks) {
+          const parsed = parseInlineToolCallBlock(block);
+          if (parsed) {
+            toolCalls.addParsedInlineCall(parsed.name, parsed.arguments);
+          }
+        }
+      }
+      if (flushedTool.visible.length > 0) {
+        emitVisibleContent(flushedTool.visible);
+      }
+    }
   } catch (err) {
-    if (!(err instanceof Error && err.name === 'AbortError') && !reply.raw.writableEnded) {
-      reply.raw.write(
+    errored = true;
+    cancelledEarly = true;
+    if (!(err instanceof Error && err.name === 'AbortError')) {
+      safeWrite(
+        reply,
         sseEvent('error', {
           code: 'stream_error',
           message: 'Response stream interrupted.',
@@ -274,11 +396,22 @@ async function pipeUpstreamSse(
       );
     }
   } finally {
-    reader.releaseLock();
-    if (!reply.raw.writableEnded) {
-      reply.raw.end();
+    if (cancelledEarly) {
+      await reader.cancel().catch(() => undefined);
     }
+    reader.releaseLock();
   }
+
+  const webSearchCalls = options.allowToolCalls ? toolCalls.getWebSearchCalls() : [];
+  return {
+    webSearchCalls,
+    hasOtherToolCall:
+      options.allowToolCalls && webSearchCalls.length === 0 && toolCalls.hasAnyCall(),
+    assistantContent,
+    emittedThinking,
+    emittedContent,
+    errored,
+  };
 }
 
 function findModel(models: ModelConfig[], id: unknown): ModelConfig | undefined {
@@ -559,39 +692,39 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
           abortController.abort();
         });
 
-        // Web search (standard tier only; ignored in fallback tier)
-        let sources: SearchSource[] = [];
-        let webSearchUsed = false;
-        let webSearchLimitReached = false;
+        // Automatic LLM-decided web search via native OpenAI tool calling (Tier 1 only).
+        // Capped at 1 search per turn: pass 2 always omits `tools`.
+        let offerWebSearchTool =
+          decision.tier === 'standard' &&
+          body.web_search !== false &&
+          policy.web_search.enabled;
 
-        if (decision.tier === 'standard' && body.web_search === true && policy.web_search.enabled) {
-          const wsDecision = deps.tracker.consumeWebSearch(session.guestId, clientIp, nowMs);
-          if (wsDecision.allowed) {
-            const latestUser = [...clamped].reverse().find((m) => m.role === 'user');
-            if (latestUser) {
-              sources = await deps.searcher.search(latestUser.content, abortController.signal);
-              if (sources.length > 0) {
-                outgoingMessages = [
-                  { role: 'system', content: formatSearchContext(sources) },
-                  ...outgoingMessages,
-                ];
-                webSearchUsed = true;
-              }
-            }
-          } else {
-            webSearchLimitReached = true;
-          }
+        const baseUserMessages = outgoingMessages;
+        if (offerWebSearchTool) {
+          outgoingMessages = [
+            { role: 'system', content: buildAutoSearchSystemPrompt(nowMs) },
+            ...baseUserMessages,
+          ];
         }
 
-        const doUpstream = async (modelId: string, withThinking: boolean): Promise<Response> => {
+        const doUpstream = async (
+          modelId: string,
+          withThinking: boolean,
+          messagesToSend: OutgoingMessage[],
+          withWebSearchTool: boolean
+        ): Promise<Response> => {
           const payload: Record<string, unknown> = {
             model: modelId,
-            messages: outgoingMessages,
+            messages: messagesToSend,
             stream: true,
             max_tokens: tierCfg.max_tokens,
           };
           if (!withThinking) {
             payload.chat_template_kwargs = { enable_thinking: false };
+          }
+          if (withWebSearchTool) {
+            payload.tools = [WEB_SEARCH_TOOL];
+            payload.tool_choice = 'auto';
           }
           return fetchFn(`${deps.config.aiGatewayUrl}/v1/chat/completions`, {
             method: 'POST',
@@ -606,7 +739,21 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
 
         let upstream: Response;
         try {
-          upstream = await doUpstream(effectiveModel, thinkingEnabled);
+          upstream = await doUpstream(
+            effectiveModel,
+            thinkingEnabled,
+            outgoingMessages,
+            offerWebSearchTool
+          );
+
+          // Graceful compatibility: if the upstream model rejects `tools` (400/422),
+          // retry once without the web_search tool so normal chat still succeeds.
+          if (offerWebSearchTool && (upstream.status === 400 || upstream.status === 422)) {
+            await upstream.body?.cancel();
+            offerWebSearchTool = false;
+            outgoingMessages = baseUserMessages;
+            upstream = await doUpstream(effectiveModel, thinkingEnabled, outgoingMessages, false);
+          }
 
           // Fallback resilience: retry against main_models[0] with thinking
           // disabled if the fallback model fails.
@@ -616,7 +763,7 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
               await upstream.body?.cancel();
               effectiveModel = primaryModel.id;
               thinkingEnabled = false;
-              upstream = await doUpstream(effectiveModel, false);
+              upstream = await doUpstream(effectiveModel, false, outgoingMessages, false);
             }
           }
         } catch {
@@ -647,25 +794,22 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
           'X-Accel-Buffering': 'no',
         });
 
-        const liveQuota = deps.tracker.getSnapshot(session.guestId, clientIp, nowMs);
-        reply.raw.write(
+        const liveQuota = deps.tracker.getSnapshot(session.guestId, clientIp, now());
+        safeWrite(
+          reply,
           sseEvent('meta', {
             tier: decision.tier,
             effective_model: effectiveModel,
             thinking_enabled: thinkingEnabled,
-            web_search_used: webSearchUsed,
-            web_search_limit_reached: webSearchLimitReached,
+            web_search_used: false,
             quota: liveQuota,
           })
         );
 
-        if (sources.length > 0) {
-          reply.raw.write(sseEvent('sources', sources));
-        }
-
         if (!upstream.ok || !upstream.body) {
           await upstream.body?.cancel();
-          reply.raw.write(
+          safeWrite(
+            reply,
             sseEvent('error', {
               code: 'upstream_error',
               message: 'Model inference failed. Please try again shortly.',
@@ -675,12 +819,213 @@ export function registerGuestApiRoutes(app: FastifyInstance, deps: GuestApiDeps)
           return;
         }
 
-        const streamState: ThinkStreamState = {
-          inThinking: false,
-          tagBuffer: '',
-          hasEmittedContent: false,
+        const runFollowUpPass = async (
+          messagesForPass2: OutgoingMessage[],
+          pass1: UpstreamSseResult,
+          failureMessage: string,
+          webSearchUsed: boolean
+        ): Promise<void> => {
+          const failAndRefund = (): void => {
+            if (pass1.assistantContent.trim().length === 0) {
+              deps.tracker.refundChat(session.guestId, clientIp, nowMs);
+              safeWrite(
+                reply,
+                sseEvent('meta', {
+                  tier: decision.tier,
+                  effective_model: effectiveModel,
+                  thinking_enabled: thinkingEnabled,
+                  web_search_used: webSearchUsed,
+                  quota: deps.tracker.getSnapshot(session.guestId, clientIp, now()),
+                })
+              );
+            }
+            if (!abortController.signal.aborted) {
+              safeWrite(
+                reply,
+                sseEvent('error', {
+                  code: 'upstream_error',
+                  message: failureMessage,
+                })
+              );
+            }
+          };
+
+          let pass2Upstream: Response;
+          try {
+            pass2Upstream = await doUpstream(
+              effectiveModel,
+              thinkingEnabled,
+              messagesForPass2,
+              false
+            );
+          } catch {
+            failAndRefund();
+            return;
+          }
+
+          if (!pass2Upstream.ok || !pass2Upstream.body) {
+            await pass2Upstream.body?.cancel();
+            failAndRefund();
+            return;
+          }
+
+          const pass2State: ThinkStreamState = {
+            inThinking: false,
+            tagBuffer: '',
+            hasEmittedContent: false,
+          };
+          const pass2 = await consumeUpstreamSse(pass2Upstream.body, reply, pass2State, {
+            allowToolCalls: false,
+            signal: abortController.signal,
+            separateFromPriorThinking: pass1.emittedThinking,
+            separateFromPriorContent: pass1.assistantContent.trim().length > 0,
+          });
+          if (pass2.errored || abortController.signal.aborted) {
+            return;
+          }
+          if (pass2.assistantContent.trim().length === 0 && pass1.assistantContent.trim().length === 0) {
+            failAndRefund();
+            return;
+          }
+          safeWrite(reply, sseEvent('done', {}));
         };
-        await pipeUpstreamSse(upstream.body, reply, streamState);
+
+        try {
+          const pass1State: ThinkStreamState = {
+            inThinking: false,
+            tagBuffer: '',
+            hasEmittedContent: false,
+          };
+          const pass1 = await consumeUpstreamSse(upstream.body, reply, pass1State, {
+            allowToolCalls: offerWebSearchTool,
+            signal: abortController.signal,
+          });
+
+          if (pass1.errored || abortController.signal.aborted) {
+            return;
+          }
+
+          if (pass1.webSearchCalls.length === 0) {
+            // Recover gracefully if the model hallucinated an unknown tool name without answering.
+            if (pass1.hasOtherToolCall && pass1.assistantContent.trim().length === 0) {
+              const recoveryMessages: OutgoingMessage[] = [
+                { role: 'system', content: buildFollowUpSystemPrompt(now()) },
+                ...baseUserMessages,
+              ];
+              await runFollowUpPass(
+                recoveryMessages,
+                pass1,
+                'Model inference failed. Please try again shortly.',
+                false
+              );
+              return;
+            }
+            safeWrite(reply, sseEvent('done', {}));
+            return;
+          }
+
+          // Model decided to invoke `web_search` — run up to 3 unique queries in
+          // parallel against SearXNG, then synthesize a grounded answer in Pass 2
+          // using plain system context (no `tool_calls`/`role: 'tool'` history so
+          // upstream chat templates cannot prime the model to emit raw `<tool_call>`).
+          const latestUser = [...clamped].reverse().find((m) => m.role === 'user');
+          const seenQueries = new Set<string>();
+          const queries: string[] = [];
+          for (const call of pass1.webSearchCalls) {
+            const q = extractWebSearchQuery(call.arguments, latestUser?.content ?? '');
+            const key = q.toLowerCase();
+            if (q.length > 0 && !seenQueries.has(key)) {
+              seenQueries.add(key);
+              queries.push(q);
+            }
+          }
+
+          const sources: SearchSource[] = [];
+          let webSearchUsed = false;
+          let searchContext: string;
+
+          if (queries.length === 0) {
+            searchContext = 'Empty search query. Answer directly without live web search.';
+          } else {
+            safeWrite(reply, sseEvent('status', { phase: 'searching', query: queries[0] }));
+            const perQueryResults = await Promise.all(
+              queries.map((q) => deps.searcher.search(q, abortController.signal).catch(() => []))
+            );
+            const seenUrls = new Set<string>();
+            const maxCombinedSources =
+              queries.length === 1
+                ? policy.web_search.max_results
+                : Math.min(8, Math.max(policy.web_search.max_results, queries.length * 4));
+            const perQueryCap =
+              queries.length === 1
+                ? policy.web_search.max_results
+                : Math.ceil(maxCombinedSources / queries.length);
+            for (const list of perQueryResults) {
+              let addedForQuery = 0;
+              for (const item of list) {
+                if (seenUrls.has(item.url)) {
+                  continue;
+                }
+                seenUrls.add(item.url);
+                sources.push(item);
+                addedForQuery += 1;
+                if (addedForQuery >= perQueryCap || sources.length >= maxCombinedSources) {
+                  break;
+                }
+              }
+              if (sources.length >= maxCombinedSources) {
+                break;
+              }
+            }
+            webSearchUsed = sources.length > 0;
+            searchContext =
+              sources.length > 0
+                ? formatSearchContext(sources)
+                : 'No web search results were found. Answer using your own knowledge and note that live search returned no results.';
+          }
+
+          if (abortController.signal.aborted) {
+            return;
+          }
+
+          const postSearchNowMs = now();
+          const updatedQuota = deps.tracker.getSnapshot(session.guestId, clientIp, postSearchNowMs);
+          safeWrite(
+            reply,
+            sseEvent('meta', {
+              tier: decision.tier,
+              effective_model: effectiveModel,
+              thinking_enabled: thinkingEnabled,
+              web_search_used: webSearchUsed,
+              quota: updatedQuota,
+            })
+          );
+          if (sources.length > 0) {
+            safeWrite(reply, sseEvent('sources', sources));
+          }
+
+          safeWrite(reply, sseEvent('status', { phase: 'answering' }));
+
+          const followUpSystemPrompt = buildFollowUpSystemPrompt(postSearchNowMs);
+          const pass2Messages: OutgoingMessage[] = [
+            {
+              role: 'system',
+              content: `${followUpSystemPrompt}\n\n${searchContext}`,
+            },
+            ...baseUserMessages,
+          ];
+
+          await runFollowUpPass(
+            pass2Messages,
+            pass1,
+            'Model inference failed after web search. Please try again.',
+            webSearchUsed
+          );
+        } finally {
+          if (!reply.raw.writableEnded) {
+            reply.raw.end();
+          }
+        }
       } finally {
         releaseSlot();
       }

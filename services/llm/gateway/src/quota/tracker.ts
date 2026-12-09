@@ -16,21 +16,18 @@ interface Bucket {
   chats: number[];
   burst: number[];
   sessionAttempts: number[];
-  webSearches: number[];
   imageUploads: number[];
   imageGens: number[];
 }
 
 const BURST_WINDOW_MS = 60_000;
 const SESSION_RATE_LIMIT_PER_MIN = 20;
-const GLOBAL_SEARCH_WINDOW_MS = 600_000;
 
 function createBucket(): Bucket {
   return {
     chats: [],
     burst: [],
     sessionAttempts: [],
-    webSearches: [],
     imageUploads: [],
     imageGens: [],
   };
@@ -74,7 +71,6 @@ export class QuotaTracker {
   private readonly windowMs: number;
   private readonly guestBuckets: LRUCache<string, Bucket>;
   private readonly ipBuckets: LRUCache<string, Bucket>;
-  private readonly globalWebSearches: number[] = [];
   private readonly chatGate: ConcurrencyGate;
   private readonly imageGenGate: ConcurrencyGate;
 
@@ -100,7 +96,6 @@ export class QuotaTracker {
   private pruneBucket(bucket: Bucket, nowMs: number): void {
     const windowCutoff = nowMs - this.windowMs;
     pruneTimestamps(bucket.chats, windowCutoff);
-    pruneTimestamps(bucket.webSearches, windowCutoff);
     pruneTimestamps(bucket.imageUploads, windowCutoff);
     pruneTimestamps(bucket.imageGens, windowCutoff);
     pruneTimestamps(bucket.burst, nowMs - BURST_WINDOW_MS);
@@ -164,15 +159,6 @@ export class QuotaTracker {
     const totalRemaining = Math.max(0, Math.min(totalLimit - guestChats, ipTotalLimit - ipChats));
     const tier2Remaining = Math.max(0, Math.min(tier2Limit, totalRemaining - tier1Remaining));
 
-    const wsLimit = this.policy.web_search.max_per_window;
-    const wsRemaining = Math.max(
-      0,
-      Math.min(
-        wsLimit - (guest?.webSearches.length ?? 0),
-        wsLimit * mult - (ip?.webSearches.length ?? 0)
-      )
-    );
-
     const imgUploadLimit = this.policy.image_upload.max_per_window;
     const imgUploadRemaining = Math.max(
       0,
@@ -200,8 +186,6 @@ export class QuotaTracker {
       tier1_limit: tier1Limit,
       tier2_remaining: tier2Remaining,
       tier2_limit: tier2Limit,
-      web_search_remaining: wsRemaining,
-      web_search_limit: wsLimit,
       image_upload_remaining: imgUploadRemaining,
       image_upload_limit: imgUploadLimit,
       image_gen_remaining: imgGenRemaining,
@@ -389,43 +373,6 @@ export class QuotaTracker {
     if (ip) {
       this.removeTimestamp(ip.imageGens, timestampMs);
     }
-  }
-
-  consumeWebSearch(
-    guestId: string,
-    clientIp: string,
-    nowMs: number
-  ): { allowed: boolean; globalLimited: boolean; resetAt: string | null } {
-    pruneTimestamps(this.globalWebSearches, nowMs - GLOBAL_SEARCH_WINDOW_MS);
-    if (this.globalWebSearches.length >= this.policy.web_search.global_max_per_10m) {
-      const oldest = this.globalWebSearches[0] ?? nowMs;
-      return {
-        allowed: false,
-        globalLimited: true,
-        resetAt: new Date(oldest + GLOBAL_SEARCH_WINDOW_MS).toISOString(),
-      };
-    }
-
-    const guest = this.getOrCreate(this.guestBuckets, guestId);
-    const ip = this.getOrCreate(this.ipBuckets, clientIp);
-    this.pruneBucket(guest, nowMs);
-    this.pruneBucket(ip, nowMs);
-
-    const limit = this.policy.web_search.max_per_window;
-    const ipLimit = limit * this.policy.ip_quota_multiplier;
-    if (guest.webSearches.length >= limit || ip.webSearches.length >= ipLimit) {
-      const resetMs = this.earliestResetMs(guest.webSearches, ip.webSearches, this.windowMs);
-      return {
-        allowed: false,
-        globalLimited: false,
-        resetAt: resetMs !== null ? new Date(resetMs).toISOString() : null,
-      };
-    }
-
-    guest.webSearches.push(nowMs);
-    ip.webSearches.push(nowMs);
-    this.globalWebSearches.push(nowMs);
-    return { allowed: true, globalLimited: false, resetAt: null };
   }
 
   consumeImageUpload(

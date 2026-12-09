@@ -54,8 +54,6 @@ function createTestConfig(
       },
       web_search: {
         enabled: true,
-        max_per_window: 5,
-        global_max_per_10m: 15,
         max_results: 5,
         searxng_url: 'http://searxng:8080/search',
       },
@@ -215,7 +213,7 @@ describe('Guest API routes', () => {
     expect(sess2.json().quota.tier1_remaining).toBe(7);
   });
 
-  it('streams Tier 1 chat with web search citations, thinking tokens, and sanitized vision upload', async () => {
+  it('streams Tier 1 chat with automatic LLM-decided web search tool call, thinking tokens, and sanitized vision upload', async () => {
     const config = createTestConfig();
     const app = Fastify({ logger: false });
     await app.register(fastifyCookie);
@@ -228,13 +226,24 @@ describe('Guest API routes', () => {
       ]),
     };
 
-    let capturedBody: Record<string, unknown> = {};
+    const capturedBodies: Array<Record<string, unknown>> = [];
     let capturedAuth = '';
+    let callCount = 0;
     const mockFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      callCount += 1;
       capturedAuth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
-      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      capturedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      if (callCount === 1) {
+        // Pass 1: model decides to call `web_search` with chunked JSON arguments
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"reasoning_content":"pondering"}}]}',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_ws_1","type":"function","function":{"name":"web_search","arguments":"{\\"qu"}}]}}]}',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ery\\":\\"NAL Atlas specs\\"}"}}]}}]}',
+          'data: [DONE]',
+        ]);
+      }
+      // Pass 2: model answers using the tool result (tools omitted)
       return makeSseResponse([
-        'data: {"choices":[{"delta":{"reasoning_content":"pondering"}}]}',
         'data: {"choices":[{"delta":{"content":"<think>more</think>Answer [1]"}}]}',
         'data: [DONE]',
       ]);
@@ -268,7 +277,6 @@ describe('Guest API routes', () => {
       headers: { cookie },
       payload: {
         model: 'Qwen 3.8 Flash Next (4Bit)',
-        web_search: true,
         image: { data_base64: jpegBuf.toString('base64') },
         messages: [
           { role: 'system', content: 'CLIENT_INJECTED_SYSTEM_SHOULD_BE_STRIPPED' },
@@ -279,16 +287,41 @@ describe('Guest API routes', () => {
 
     expect(res.statusCode).toBe(200);
     expect(capturedAuth).toBe('Bearer sk-openwebui-guest');
-    expect(capturedBody.max_tokens).toBe(2048);
+    expect(capturedBodies).toHaveLength(2);
+    expect(capturedBodies[0]?.max_tokens).toBe(2048);
+    expect(capturedBodies[0]?.tool_choice).toBe('auto');
+    expect(Array.isArray(capturedBodies[0]?.tools)).toBe(true);
+    // Hard cap: pass 2 never offers tools so it cannot loop
+    expect(capturedBodies[1]?.tools).toBeUndefined();
+    expect(capturedBodies[1]?.tool_choice).toBeUndefined();
 
-    const sentMsgs = capturedBody.messages as Array<{ role: string; content: unknown }>;
-    expect(sentMsgs[0]?.role).toBe('system');
-    expect(String(sentMsgs[0]?.content)).toContain('NAL Docs');
-    expect(String(sentMsgs[0]?.content)).not.toContain('CLIENT_INJECTED_SYSTEM_SHOULD_BE_STRIPPED');
-    expect(Array.isArray(sentMsgs[1]?.content)).toBe(true);
+    expect(searcher.search).toHaveBeenCalledTimes(1);
+    expect(searcher.search).toHaveBeenCalledWith('NAL Atlas specs', expect.anything());
+
+    const pass1Msgs = capturedBodies[0]?.messages as Array<{ role: string; content: unknown }>;
+    expect(pass1Msgs[0]?.role).toBe('system');
+    expect(String(pass1Msgs[0]?.content)).not.toContain('CLIENT_INJECTED_SYSTEM_SHOULD_BE_STRIPPED');
+    expect(Array.isArray(pass1Msgs[1]?.content)).toBe(true);
+
+    const pass2Msgs = capturedBodies[1]?.messages as Array<{
+      role: string;
+      content: unknown;
+    }>;
+    // Pass 2 must use plain system context (no role=tool / tool_calls history)
+    expect(pass2Msgs[0]?.role).toBe('system');
+    expect(String(pass2Msgs[0]?.content)).toContain('Do not output tool calls');
+    expect(String(pass2Msgs[0]?.content)).toContain('NAL Docs');
+    expect(pass2Msgs.some((m) => m.role === 'tool')).toBe(false);
 
     const events = parseSseEvents(res.body);
-    expect(events.find((e) => e.event === 'meta')?.data).toMatchObject({
+    expect(
+      events.some((e) => e.event === 'status' && (e.data as { phase: string }).phase === 'searching')
+    ).toBe(true);
+    expect(
+      events.some((e) => e.event === 'status' && (e.data as { phase: string }).phase === 'answering')
+    ).toBe(true);
+    const metaEvents = events.filter((e) => e.event === 'meta');
+    expect(metaEvents[metaEvents.length - 1]?.data).toMatchObject({
       tier: 'standard',
       effective_model: 'Qwen 3.8 Flash Next (4Bit)',
       thinking_enabled: true,
@@ -303,9 +336,263 @@ describe('Guest API routes', () => {
       .filter((e) => e.event === 'content')
       .map((e) => (e.data as { delta: string }).delta)
       .join('');
-    expect(thinkingText).toBe('ponderingmore');
+    expect(thinkingText).toBe('pondering\n\nmore');
     expect(contentText).toBe('Answer [1]');
     expect(events.some((e) => e.event === 'done')).toBe(true);
+  });
+
+  it('skips SearXNG when the model answers directly, and retries without tools on 400/422', async () => {
+    const config = createTestConfig();
+    const app = Fastify({ logger: false });
+    await app.register(fastifyCookie);
+    const signer = new SessionSigner(config.guestSessionSecret, 10800, 3600);
+    const turnstile: TurnstileVerifier = { verify: vi.fn(async () => undefined) };
+    const tracker = new QuotaTracker(config.policy);
+    const searcher: Searcher = { search: vi.fn(async () => []) };
+
+    const seenPayloads: Array<Record<string, unknown>> = [];
+    let rejectToolsStatus: number | null = null;
+    const mockFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenPayloads.push(body);
+      if (rejectToolsStatus !== null && Array.isArray(body.tools)) {
+        const status = rejectToolsStatus;
+        rejectToolsStatus = null;
+        return new Response('tools unsupported', { status });
+      }
+      return makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"direct answer"}}]}',
+        'data: [DONE]',
+      ]);
+    });
+
+    registerGuestApiRoutes(app, {
+      config,
+      signer,
+      turnstile,
+      tracker,
+      searcher,
+      fetchFn: mockFetch,
+    });
+
+    const sess = await app.inject({
+      method: 'POST',
+      url: '/guest-api/session',
+      payload: { turnstile_token: 'ok' },
+    });
+    const cookie = String(sess.headers['set-cookie']).split(';')[0] ?? '';
+
+    const directRes = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: [{ role: 'user', content: 'What is 2 + 2?' }],
+      },
+    });
+    expect(directRes.statusCode).toBe(200);
+    expect(searcher.search).not.toHaveBeenCalled();
+    const directMeta = parseSseEvents(directRes.body).find((e) => e.event === 'meta')?.data as {
+      web_search_used: boolean;
+    };
+    expect(directMeta.web_search_used).toBe(false);
+
+    // If upstream rejects `tools` with 422, retry without tools AND strip auto-search system prompt
+    rejectToolsStatus = 422;
+    const compatRes = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: [{ role: 'user', content: 'Hello again' }],
+      },
+    });
+    expect(compatRes.statusCode).toBe(200);
+    const retriedBody = seenPayloads[seenPayloads.length - 1];
+    expect(retriedBody?.tools).toBeUndefined();
+    expect(retriedBody?.tool_choice).toBeUndefined();
+    expect((retriedBody?.messages as Array<{ role: string }>)?.[0]?.role).toBe('user');
+    expect(parseSseEvents(compatRes.body).some((e) => e.event === 'content')).toBe(true);
+  });
+
+  it('executes parallel Pass 1 web_search calls, strips leaked raw <tool_call> XML, refunds on Pass 2 500, and recovers from hallucinated tools', async () => {
+    const config = createTestConfig();
+    const app = Fastify({ logger: false });
+    await app.register(fastifyCookie);
+    const signer = new SessionSigner(config.guestSessionSecret, 10800, 3600);
+    const turnstile: TurnstileVerifier = { verify: vi.fn(async () => undefined) };
+    const tracker = new QuotaTracker(config.policy);
+    const searcher: Searcher = {
+      search: vi.fn(async (q: string) => [
+        {
+          title: `Result for ${q}`,
+          url: `https://example.com/${encodeURIComponent(q)}`,
+          snippet: `Fresh info about ${q}`,
+        },
+      ]),
+    };
+
+    let scenario: 'parallel_and_strip' | 'inline_xml_pass1' | 'pass2_500' | 'hallucinated_tool' =
+      'parallel_and_strip';
+    let pass = 0;
+    const mockFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      pass += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        messages: Array<{ role: string; content: unknown }>;
+      };
+
+      if (scenario === 'parallel_and_strip') {
+        if (pass === 1) {
+          // Stray leading newline + 2 parallel web_search calls (exact Qwen 3.8 behavior)
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"\\n"}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"web_search","arguments":"{\\"query\\":\\"OpenAI news\\"}"}}]}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"web_search","arguments":"{\\"query\\":\\"Anthropic news\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        // Pass 2 must contain BOTH search results and zero role=tool messages
+        expect(body.messages.some((m) => m.role === 'tool')).toBe(false);
+        expect(String(body.messages[0]?.content)).toContain('OpenAI news');
+        expect(String(body.messages[0]?.content)).toContain('Anthropic news');
+        // Even if Pass 2 tries to leak raw <tool_call> XML, it must be stripped
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Clean answer<tool_call>\\n<function=web_search>\\n<parameter=query>extra</parameter>\\n</function>\\n</tool_call> [1][2]"}}]}',
+          'data: [DONE]',
+        ]);
+      }
+
+      if (scenario === 'inline_xml_pass1') {
+        if (pass === 1) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"<tool_call>\\n<function=web_search>\\n<parameter=query>Seoul weather</parameter>\\n</function>\\n</tool_call>"}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        expect(String(body.messages[0]?.content)).toContain('Seoul weather');
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Sunny in Seoul [1]"}}]}',
+          'data: [DONE]',
+        ]);
+      }
+
+      if (scenario === 'pass2_500') {
+        if (pass === 1) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"reasoning_content":"need search"}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c2","function":{"name":"web_search","arguments":"{\\"query\\":\\"fail\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        return new Response('upstream down', { status: 500 });
+      }
+
+      // scenario === 'hallucinated_tool'
+      if (pass === 1) {
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c3","function":{"name":"unknown_tool","arguments":"{}"}}]}}]}',
+          'data: [DONE]',
+        ]);
+      }
+      return makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"recovered directly"}}]}',
+        'data: [DONE]',
+      ]);
+    });
+
+    registerGuestApiRoutes(app, {
+      config,
+      signer,
+      turnstile,
+      tracker,
+      searcher,
+      fetchFn: mockFetch,
+    });
+
+    const sess = await app.inject({
+      method: 'POST',
+      url: '/guest-api/session',
+      payload: { turnstile_token: 'ok' },
+    });
+    const cookie = String(sess.headers['set-cookie']).split(';')[0] ?? '';
+
+    // 1. Parallel web_search calls + stripped raw <tool_call> in Pass 2 + no stray leading "\n"
+    const res1 = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: [{ role: 'user', content: 'News about OpenAI and Anthropic?' }],
+      },
+    });
+    expect(res1.statusCode).toBe(200);
+    const content1 = parseSseEvents(res1.body)
+      .filter((e) => e.event === 'content')
+      .map((e) => (e.data as { delta: string }).delta)
+      .join('');
+    expect(content1).toBe('Clean answer [1][2]');
+    expect(content1).not.toContain('<tool_call>');
+
+    // 2. Inline Qwen3 XML <tool_call> in Pass 1 content is intercepted and never leaked
+    scenario = 'inline_xml_pass1';
+    pass = 0;
+    const resInline = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: [{ role: 'user', content: 'Seoul weather?' }],
+      },
+    });
+    const contentInline = parseSseEvents(resInline.body)
+      .filter((e) => e.event === 'content')
+      .map((e) => (e.data as { delta: string }).delta)
+      .join('');
+    expect(contentInline).toBe('Sunny in Seoul [1]');
+    expect(contentInline).not.toContain('<tool_call>');
+
+    // 3. Pass 2 returns 500 after Pass 1 thinking -> refunds chat quota and emits error
+    scenario = 'pass2_500';
+    pass = 0;
+    const res2 = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: [{ role: 'user', content: 'Trigger 500' }],
+      },
+    });
+    const events2 = parseSseEvents(res2.body);
+    expect(events2.some((e) => e.event === 'error')).toBe(true);
+    const lastMeta2 = events2.filter((e) => e.event === 'meta').pop()?.data as {
+      quota: { tier1_remaining: number };
+    };
+    // 2 chats (res1 + resInline) consumed; res2 refunded so 10 remain
+    expect(lastMeta2.quota.tier1_remaining).toBe(10);
+
+    // 4. Hallucinated tool name recovers cleanly without leaving an empty response
+    scenario = 'hallucinated_tool';
+    pass = 0;
+    const res3 = await app.inject({
+      method: 'POST',
+      url: '/guest-api/chat',
+      headers: { cookie },
+      payload: {
+        model: 'Qwen 3.8 Flash Next (4Bit)',
+        messages: [{ role: 'user', content: 'Weather?' }],
+      },
+    });
+    expect(
+      parseSseEvents(res3.body)
+        .filter((e) => e.event === 'content')
+        .map((e) => (e.data as { delta: string }).delta)
+        .join('')
+    ).toBe('recovered directly');
   });
 
   it('auto-downgrades Tier 2, retries primary without thinking if fallback 404s, and returns 429 on Tier 3', async () => {

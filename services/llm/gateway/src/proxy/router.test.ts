@@ -121,8 +121,6 @@ describe('Gateway Edge Router & Open WebUI Proxy', () => {
         },
         web_search: {
           enabled: true,
-          max_per_window: 5,
-          global_max_per_10m: 15,
           max_results: 5,
           searxng_url: 'http://searxng:8080/search',
         },

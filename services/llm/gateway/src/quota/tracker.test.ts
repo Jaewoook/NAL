@@ -19,8 +19,6 @@ const basePolicy: GuestPolicy = {
   tier2: { max_messages: 18, max_tokens: 1024, max_context_messages: 6, max_context_chars: 8000 },
   web_search: {
     enabled: true,
-    max_per_window: 5,
-    global_max_per_10m: 15,
     max_results: 5,
     searxng_url: 'http://searxng:8080/search',
   },
@@ -108,22 +106,9 @@ describe('QuotaTracker', () => {
     expect(resumed.burstLimited).toBe(false);
   });
 
-  it('enforces web search (5/3h + 15/10m global), image upload (5/3h), and image gen (3/3h)', () => {
+  it('enforces image upload (5/3h) and image gen (3/3h) quotas', () => {
     const tracker = new QuotaTracker(basePolicy);
     const t0 = 1_700_000_000_000;
-
-    for (let i = 0; i < 5; i++) {
-      expect(tracker.consumeWebSearch('g1', '10.0.0.1', t0).allowed).toBe(true);
-      expect(tracker.consumeWebSearch('g2', '10.0.0.2', t0).allowed).toBe(true);
-      expect(tracker.consumeWebSearch('g3', '10.0.0.3', t0).allowed).toBe(true);
-    }
-    expect(tracker.consumeWebSearch('g1', '10.0.0.1', t0).allowed).toBe(false);
-    const globalHit = tracker.consumeWebSearch('g4', '10.0.0.4', t0);
-    expect(globalHit.allowed).toBe(false);
-    expect(globalHit.globalLimited).toBe(true);
-
-    // Resets global 10m ceiling after 10 minutes
-    expect(tracker.consumeWebSearch('g4', '10.0.0.4', t0 + 600_001).allowed).toBe(true);
 
     for (let i = 0; i < 5; i++) {
       expect(tracker.consumeImageUpload('g1', '10.0.0.1', t0).allowed).toBe(true);

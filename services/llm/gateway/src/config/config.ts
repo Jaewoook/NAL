@@ -30,8 +30,6 @@ const Tier2ConfigSchema = z.object({
 
 const WebSearchConfigSchema = z.object({
   enabled: z.boolean(),
-  max_per_window: z.number().int().min(0),
-  global_max_per_10m: z.number().int().positive(),
   max_results: z.number().int().positive(),
   searxng_url: z.url({ protocol: /^https?$/ }),
 });
