@@ -92,10 +92,10 @@ bash <(curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" \
 ### Option C: Direct Wheel Install (from a GitHub Release URL)
 ```bash
 # uv tool (recommended)
-uv tool install --force "https://github.com/Jaewoook/NAL/releases/download/atlas-llm-mcp-v0.1.0/atlas_llm_mcp-0.1.0-py3-none-any.whl"
+uv tool install --force "https://github.com/Jaewoook/NAL/releases/download/atlas-llm-mcp-v0.2.0/atlas_llm_mcp-0.2.0-py3-none-any.whl"
 
 # or pipx
-pipx install --force "https://github.com/Jaewoook/NAL/releases/download/atlas-llm-mcp-v0.1.0/atlas_llm_mcp-0.1.0-py3-none-any.whl"
+pipx install --force "https://github.com/Jaewoook/NAL/releases/download/atlas-llm-mcp-v0.2.0/atlas_llm_mcp-0.2.0-py3-none-any.whl"
 
 # Install the /atlas-llm slash command globally (default) or locally into a workspace
 atlas-llm-mcp --install-skill --scope global
@@ -191,8 +191,8 @@ Installed locations:
 1. Bump `version` in `pyproject.toml`.
 2. Push a matching tag:
    ```bash
-   git tag atlas-llm-mcp-v0.1.0
-   git push origin atlas-llm-mcp-v0.1.0
+   git tag atlas-llm-mcp-v0.2.0
+   git push origin atlas-llm-mcp-v0.2.0
    ```
 3. `.github/workflows/atlas-llm-mcp-release.yml` runs the test suite, builds the wheel, generates `SHA256SUMS.txt`, and publishes the GitHub Release with `atlas_llm_mcp-*.whl`, `install.sh`, `SKILL.md`, and `SHA256SUMS.txt`.
 
