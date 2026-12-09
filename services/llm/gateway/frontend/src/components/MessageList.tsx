@@ -195,6 +195,16 @@ function AssistantMessage({
           </div>
         </details>
       )}
+      {streamingIndicator && msg.searchingQuery != null && (
+        <div
+          role="status"
+          data-testid="searching-indicator"
+          className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs text-violet-700 dark:border-violet-900/60 dark:bg-violet-950/40 dark:text-violet-300"
+        >
+          <Globe aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-pulse" />
+          <span>Searching the web...</span>
+        </div>
+      )}
       {msg.content.length > 0 && <SafeMarkdown content={msg.content} />}
       {msg.generatedImageUrl && (
         <div className="mt-2">
@@ -215,7 +225,7 @@ function AssistantMessage({
           ))}
         </div>
       )}
-      {streamingIndicator && (
+      {streamingIndicator && msg.searchingQuery == null && (
         <div className="flex items-center gap-1.5 pt-1 text-sm text-zinc-400 dark:text-zinc-500">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-500" />
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-500 [animation-delay:0.15s]" />

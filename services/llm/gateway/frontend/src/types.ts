@@ -16,6 +16,7 @@ export interface ChatMessage {
   content: string;
   thinking?: string;
   sources?: SearchSource[];
+  searchingQuery?: string | null;
   imagePreviewUrl?: string;
   generatedImageUrl?: string;
   modelUsed?: string;

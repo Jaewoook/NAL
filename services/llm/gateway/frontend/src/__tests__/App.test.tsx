@@ -75,8 +75,6 @@ function makeConfig(overrides?: Partial<GuestConfigResponse>): GuestConfigRespon
       tier1_limit: 12,
       tier2_remaining: 18,
       tier2_limit: 18,
-      web_search_remaining: 5,
-      web_search_limit: 5,
       image_upload_remaining: 5,
       image_upload_limit: 5,
       image_gen_remaining: 3,
@@ -133,7 +131,7 @@ describe('Guest UI App', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('quota-popover')).not.toBeInTheDocument();
 
-    expect(screen.getByRole('button', { name: 'Toggle web search' })).toBeInTheDocument();
+    expect(screen.queryByTestId('web-search-toggle')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Attach image' })).toBeInTheDocument();
     expect(screen.queryByTestId('image-gen-toggle')).not.toBeInTheDocument();
     expect(screen.queryByTestId('low-quota-notice')).not.toBeInTheDocument();
@@ -158,7 +156,7 @@ describe('Guest UI App', () => {
     expect(screen.getByTestId('image-gen-toggle')).toBeInTheDocument();
   });
 
-  it('shows Tier 2 fast-mode banner with percentage and disables Web Search & Image Upload toggles in fallback tier', async () => {
+  it('shows Tier 2 fast-mode banner with percentage and disables Image Upload in fallback tier', async () => {
     const cfg = makeConfig({
       quota: {
         ...makeConfig().quota,
@@ -175,7 +173,7 @@ describe('Guest UI App', () => {
     expect(banner).toHaveTextContent('Qwen 4 35B A3B (4Bit)');
     expect(banner).toHaveTextContent('78% fast quota left');
     expect(screen.getByTestId('quota-pill')).toHaveTextContent('78% fast');
-    expect(screen.getByTestId('web-search-toggle')).toBeDisabled();
+    expect(screen.queryByTestId('web-search-toggle')).not.toBeInTheDocument();
     expect(screen.getByTestId('image-upload-button')).toBeDisabled();
   });
 
@@ -312,5 +310,80 @@ describe('Guest UI App', () => {
       expect(textbox).toHaveValue('retry this prompt');
     });
     expect(screen.queryByText('retry this prompt', { selector: 'p' })).not.toBeInTheDocument();
+  });
+
+  it('shows Searching the web indicator on status event, renders sources, and omits Web search quota row', async () => {
+    const cfg = makeConfig();
+    vi.spyOn(apiClient, 'get').mockResolvedValueOnce({ data: cfg, status: 200 });
+
+    const encoder = new TextEncoder();
+    let emitNext!: (chunk: string) => void;
+    let finishStream!: () => void;
+    const sseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        emitNext = (chunk: string) => controller.enqueue(encoder.encode(chunk));
+        finishStream = () => controller.close();
+      },
+    });
+    vi.spyOn(apiClient, 'post').mockResolvedValueOnce({ data: sseStream, status: 200 });
+
+    renderApp();
+
+    const quotaPill = await screen.findByTestId('quota-pill');
+    fireEvent.click(quotaPill);
+    expect(screen.getByTestId('quota-popover')).not.toHaveTextContent('Web search');
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    const textbox = screen.getByRole('textbox');
+    fireEvent.change(textbox, { target: { value: 'Latest NAL news' } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+
+    emitNext('event: status\ndata: {"phase":"searching","query":"NAL news"}\n\n');
+    const indicator = await screen.findByTestId('searching-indicator');
+    expect(indicator).toHaveAttribute('role', 'status');
+    expect(indicator).toHaveTextContent('Searching the web...');
+
+    emitNext(
+      'event: sources\ndata: [{"title":"NAL Docs","url":"https://nal.jaewook.dev/","snippet":"Info"}]\n\n'
+    );
+    emitNext('event: status\ndata: {"phase":"answering"}\n\n');
+    emitNext('event: content\ndata: {"delta":"Grounded answer"}\n\n');
+    emitNext('event: done\ndata: {}\n\n');
+    finishStream();
+
+    expect(await screen.findByText('Grounded answer')).toBeInTheDocument();
+    expect(screen.queryByTestId('searching-indicator')).not.toBeInTheDocument();
+    expect(screen.getByText('NAL Docs')).toBeInTheDocument();
+  });
+
+  it('rolls back optimistic prompt when Pass 2 fails after Pass 1 thinking tokens', async () => {
+    const cfg = makeConfig();
+    vi.spyOn(apiClient, 'get').mockResolvedValueOnce({ data: cfg, status: 200 });
+
+    const encoder = new TextEncoder();
+    const sseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: thinking\ndata: {"delta":"let me check"}\n\n'));
+        controller.enqueue(
+          encoder.encode(
+            'event: error\ndata: {"code":"upstream_error","message":"Pass 2 failed."}\n\n'
+          )
+        );
+        controller.close();
+      },
+    });
+    vi.spyOn(apiClient, 'post').mockResolvedValueOnce({ data: sseStream, status: 200 });
+
+    renderApp();
+
+    const textbox = await screen.findByRole('textbox');
+    fireEvent.change(textbox, { target: { value: 'prompt before pass2 error' } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+
+    expect(await screen.findByText('Pass 2 failed.')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(textbox).toHaveValue('prompt before pass2 error');
+    });
+    expect(screen.queryByText('let me check')).not.toBeInTheDocument();
   });
 });

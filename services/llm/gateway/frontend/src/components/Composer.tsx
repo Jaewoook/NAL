@@ -1,4 +1,4 @@
-import { AlertTriangle, Clock, Globe, ImagePlus, Send, Square, Wand2, X } from 'lucide-react';
+import { AlertTriangle, Clock, ImagePlus, Send, Square, Wand2, X } from 'lucide-react';
 import { type ChangeEvent, type KeyboardEvent, useRef } from 'react';
 import type { FallbackModel, GuestModel, QuotaSnapshot } from '../types';
 import { QuotaPill } from './QuotaPill';
@@ -14,9 +14,6 @@ export interface ComposerProps {
   quota: QuotaSnapshot;
   selectedModel: GuestModel | undefined;
   fallbackModel: FallbackModel;
-  webSearchEnabled: boolean;
-  webSearchActive: boolean;
-  onToggleWebSearch: () => void;
   imageUploadEnabled: boolean;
   attachedImagePreview: string | null;
   onAttachImage: (file: File) => void;
@@ -128,9 +125,6 @@ export function Composer({
   quota,
   selectedModel,
   fallbackModel,
-  webSearchEnabled,
-  webSearchActive,
-  onToggleWebSearch,
   imageUploadEnabled,
   attachedImagePreview,
   onAttachImage,
@@ -156,12 +150,6 @@ export function Composer({
       ? ''
       : ` (resets at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
   })();
-
-  const webSearchDisabledReason = !canUseStandardFeatures
-    ? `Web search is paused in fast mode${resetHint}.`
-    : quota.web_search_remaining <= 0
-      ? `Web search guest limit reached for this 3-hour window${resetHint}.`
-      : null;
 
   const uploadDisabledReason = !canUseStandardFeatures
     ? `Image upload is paused in fast mode${resetHint}.`
@@ -240,23 +228,6 @@ export function Composer({
 
           <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
             <div className="flex flex-wrap items-center gap-1">
-              {webSearchEnabled && (
-                <button
-                  type="button"
-                  data-testid="web-search-toggle"
-                  data-active={webSearchActive}
-                  onClick={onToggleWebSearch}
-                  disabled={webSearchDisabledReason !== null}
-                  title={webSearchDisabledReason ?? 'Toggle web search'}
-                  aria-label="Toggle web search"
-                  aria-pressed={webSearchActive}
-                  className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 data-[active=true]:bg-violet-100 data-[active=true]:text-violet-700 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:data-[active=true]:bg-violet-900/40 dark:data-[active=true]:text-violet-300"
-                >
-                  <Globe aria-hidden="true" className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                  <span className="hidden sm:inline">Web</span>
-                </button>
-              )}
-
               {imageUploadEnabled && supportsVision && (
                 <button
                   type="button"

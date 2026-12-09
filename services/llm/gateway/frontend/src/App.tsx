@@ -36,7 +36,6 @@ export function App() {
 
   const [selectedModelId, setSelectedModelId] = useState('');
   const [input, setInput] = useState('');
-  const [webSearchActive, setWebSearchActive] = useState(false);
   const [imageGenMode, setImageGenMode] = useState(false);
   const [attachedImage, setAttachedImage] = useState<PreparedImage | null>(null);
   const [isPreparingImage, setIsPreparingImage] = useState(false);
@@ -62,9 +61,6 @@ export function App() {
     setSelectedModelId((prev) =>
       prev && config.models.some((m) => m.id === prev) ? prev : (config.models[0]?.id ?? '')
     );
-    if (config.quota.tier !== 'standard' || config.quota.web_search_remaining <= 0) {
-      setWebSearchActive(false);
-    }
     if (
       !config.image_gen_enabled ||
       config.quota.tier !== 'standard' ||
@@ -282,27 +278,32 @@ export function App() {
     controllerRef.current = controller;
 
     let receivedStreamToken = false;
+    let receivedVisibleContent = false;
     let receivedStreamError = false;
 
     const appendDelta = (field: 'content' | 'thinking', delta: string) => {
       receivedStreamToken = true;
+      if (field === 'content' && delta.trim().length > 0) {
+        receivedVisibleContent = true;
+      }
       setMessages((current) =>
-        current.map((m) => (m.id === assistantId ? { ...m, [field]: (m[field] ?? '') + delta } : m))
+        current.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                [field]: (m[field] ?? '') + delta,
+                ...(field === 'content' ? { searchingQuery: null } : {}),
+              }
+            : m
+        )
       );
     };
 
     try {
-      const allowWebSearch =
-        webSearchActive &&
-        config.web_search_enabled &&
-        config.quota.tier === 'standard' &&
-        config.quota.web_search_remaining > 0;
-
       await streamGuestChat(
         {
           model: selectedModelId,
           messages: historyForApi,
-          webSearch: allowWebSearch,
           imageBase64: attachment?.base64,
           signal: controller.signal,
         },
@@ -320,9 +321,18 @@ export function App() {
                   : m
               )
             );
-            if (meta.web_search_limit_reached) {
-              setStatusNotice('Web search guest limit reached for this 3-hour window.');
-            }
+          },
+          onStatus: (status) => {
+            setMessages((current) =>
+              current.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      searchingQuery: status.phase === 'searching' ? (status.query ?? '') : null,
+                    }
+                  : m
+              )
+            );
           },
           onSources: (sources) => {
             setMessages((current) =>
@@ -344,9 +354,10 @@ export function App() {
         }
       );
 
-      if (!receivedStreamToken && receivedStreamError) {
-        // Pre-token SSE error: roll back the optimistic user message and empty
-        // assistant placeholder, then restore the prompt & attachment.
+      if (!receivedVisibleContent && receivedStreamError) {
+        // Pre-content SSE error (including Pass 2 failure after Pass 1 thinking):
+        // roll back the optimistic user message and incomplete assistant turn,
+        // then restore the prompt & attachment.
         setMessages((current) =>
           current.filter((m) => m.id !== userMessage.id && m.id !== assistantId)
         );
@@ -365,7 +376,7 @@ export function App() {
       }
     } catch (err) {
       const cancelled = axios.isCancel(err) || (err instanceof Error && err.name === 'AbortError');
-      if (!receivedStreamToken && !cancelled) {
+      if (!receivedVisibleContent && !cancelled) {
         // Pre-stream failure: roll back the optimistic user message and the
         // empty assistant placeholder, then restore the prompt & attachment so
         // the user can retry without retyping.
@@ -408,6 +419,9 @@ export function App() {
         setStatusNotice('Something went wrong while streaming. Please try again.');
       }
     } finally {
+      setMessages((current) =>
+        current.map((m) => (m.id === assistantId ? { ...m, searchingQuery: null } : m))
+      );
       controllerRef.current = null;
       setIsStreaming(false);
     }
@@ -421,7 +435,6 @@ export function App() {
     messages,
     selectedModelId,
     updateConfig,
-    webSearchActive,
   ]);
 
   if (isConfigPending) {
@@ -485,9 +498,6 @@ export function App() {
         quota={config.quota}
         selectedModel={selectedModel}
         fallbackModel={config.fallback_model}
-        webSearchEnabled={config.web_search_enabled}
-        webSearchActive={webSearchActive}
-        onToggleWebSearch={() => setWebSearchActive((v) => !v)}
         imageUploadEnabled={config.image_upload_enabled}
         attachedImagePreview={attachedImage?.previewUrl ?? null}
         onAttachImage={handleAttachImage}

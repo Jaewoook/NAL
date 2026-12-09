@@ -44,9 +44,14 @@ describe('Guest Axios API client', () => {
       start(controller) {
         controller.enqueue(
           encoder.encode(
-            'event: meta\r\ndata: {"tier":"standard","effective_model":"Qwen 3.8 Flash Next (4Bit)","thinking_enabled":true,"web_search_used":false,"web_search_limit_reached":false,"quota":{}}\r\n\r\n'
+            'event: meta\r\ndata: {"tier":"standard","effective_model":"Qwen 3.8 Flash Next (4Bit)","thinking_enabled":true,"web_search_used":false,"quota":{}}\r\n\r\n'
           )
         );
+        controller.enqueue(
+          encoder.encode('event: status\ndata: {"phase":"searching","query":"NAL news"}\n\n')
+        );
+        controller.enqueue(encoder.encode('event: status\ndata: null\n\n'));
+        controller.enqueue(encoder.encode('event: thinking\ndata: null\n\n'));
         controller.enqueue(encoder.encode('event: thinking\ndata: {"delta":"plan"}\n\n'));
         controller.enqueue(encoder.encode('event: content\ndata: {"delta":"hello"}\n\n'));
         controller.enqueue(encoder.encode('event: done\ndata: {}\n\n'));
@@ -59,6 +64,7 @@ describe('Guest Axios API client', () => {
       status: 200,
     });
 
+    const statuses: Array<{ phase: string; query?: string }> = [];
     const thinking: string[] = [];
     const content: string[] = [];
     let doneCalled = false;
@@ -67,9 +73,9 @@ describe('Guest Axios API client', () => {
       {
         model: 'Qwen 3.8 Flash Next (4Bit)',
         messages: [{ role: 'user', content: 'hi' }],
-        webSearch: false,
       },
       {
+        onStatus: (s) => statuses.push(s),
         onThinking: (d) => thinking.push(d),
         onContent: (d) => content.push(d),
         onDone: () => {
@@ -83,10 +89,10 @@ describe('Guest Axios API client', () => {
       {
         model: 'Qwen 3.8 Flash Next (4Bit)',
         messages: [{ role: 'user', content: 'hi' }],
-        web_search: false,
       },
       { responseType: 'stream', signal: undefined }
     );
+    expect(statuses).toEqual([{ phase: 'searching', query: 'NAL news' }]);
     expect(thinking.join('')).toBe('plan');
     expect(content.join('')).toBe('hello');
     expect(doneCalled).toBe(true);

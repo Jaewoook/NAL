@@ -107,6 +107,7 @@ export async function verifyTurnstileSession(
 
 export interface StreamChatCallbacks {
   onMeta?: (meta: ChatMetaEvent) => void;
+  onStatus?: (status: { phase: string; query?: string }) => void;
   onSources?: (sources: SearchSource[]) => void;
   onThinking?: (delta: string) => void;
   onContent?: (delta: string) => void;
@@ -118,7 +119,7 @@ export async function streamGuestChat(
   params: {
     model: string;
     messages: Array<{ role: 'user' | 'assistant'; content: string }>;
-    webSearch: boolean;
+    webSearch?: boolean;
     imageBase64?: string;
     signal?: AbortSignal;
   },
@@ -131,7 +132,7 @@ export async function streamGuestChat(
       {
         model: params.model,
         messages: params.messages,
-        web_search: params.webSearch,
+        ...(params.webSearch !== undefined ? { web_search: params.webSearch } : {}),
         ...(params.imageBase64 ? { image: { data_base64: params.imageBase64 } } : {}),
       },
       {
@@ -189,33 +190,53 @@ export async function streamGuestChat(
 
     switch (eventType) {
       case 'meta':
-        callbacks.onMeta?.(parsed as ChatMetaEvent);
+        if (typeof parsed === 'object' && parsed !== null) {
+          callbacks.onMeta?.(parsed as ChatMetaEvent);
+        }
         break;
+      case 'status': {
+        if (typeof parsed === 'object' && parsed !== null) {
+          const obj = parsed as { phase?: unknown; query?: unknown };
+          if (typeof obj.phase === 'string') {
+            callbacks.onStatus?.({
+              phase: obj.phase,
+              query: typeof obj.query === 'string' ? obj.query : undefined,
+            });
+          }
+        }
+        break;
+      }
       case 'sources':
         if (Array.isArray(parsed)) {
           callbacks.onSources?.(parsed as SearchSource[]);
         }
         break;
       case 'thinking': {
-        const delta = (parsed as { delta?: unknown }).delta;
-        if (typeof delta === 'string') {
-          callbacks.onThinking?.(delta);
+        if (typeof parsed === 'object' && parsed !== null) {
+          const delta = (parsed as { delta?: unknown }).delta;
+          if (typeof delta === 'string') {
+            callbacks.onThinking?.(delta);
+          }
         }
         break;
       }
       case 'content': {
-        const delta = (parsed as { delta?: unknown }).delta;
-        if (typeof delta === 'string') {
-          callbacks.onContent?.(delta);
+        if (typeof parsed === 'object' && parsed !== null) {
+          const delta = (parsed as { delta?: unknown }).delta;
+          if (typeof delta === 'string') {
+            callbacks.onContent?.(delta);
+          }
         }
         break;
       }
       case 'error': {
-        const obj = parsed as { code?: unknown; message?: unknown };
-        callbacks.onError?.({
-          code: String(obj.code ?? 'UNKNOWN'),
-          message: String(obj.message ?? 'Stream error'),
-        });
+        if (typeof parsed === 'object' && parsed !== null) {
+          const obj = parsed as { code?: unknown; message?: unknown };
+          callbacks.onError?.({
+            code: String(obj.code ?? 'UNKNOWN'),
+            message: String(obj.message ?? 'Stream error'),
+          });
+        }
         break;
       }
       default:

@@ -28,7 +28,6 @@ export function QuotaPill({ quota, imageGenEnabled }: QuotaPillProps) {
 
   const tier1Pct = toQuotaPercent(quota.tier1_remaining, quota.tier1_limit);
   const tier2Pct = toQuotaPercent(quota.tier2_remaining, quota.tier2_limit);
-  const webSearchPct = toQuotaPercent(quota.web_search_remaining, quota.web_search_limit);
   const imageUploadPct = toQuotaPercent(quota.image_upload_remaining, quota.image_upload_limit);
   const imageGenPct = toQuotaPercent(quota.image_gen_remaining, quota.image_gen_limit);
 
@@ -96,16 +95,6 @@ export function QuotaPill({ quota, imageGenEnabled }: QuotaPillProps) {
                 <span className="flex items-center gap-2 font-medium tabular-nums text-zinc-900 dark:text-zinc-100">
                   <QuotaRing percent={tier2Pct} size={15} strokeWidth={2.25} tone="fallback" />
                   <span className="w-9 text-right">{tier2Pct}%</span>
-                </span>
-              </div>
-              <div
-                className="flex items-center justify-between"
-                title={`${quota.web_search_remaining} / ${quota.web_search_limit} remaining`}
-              >
-                <span className="text-zinc-600 dark:text-zinc-300">Web search</span>
-                <span className="flex items-center gap-2 font-medium tabular-nums text-zinc-900 dark:text-zinc-100">
-                  <QuotaRing percent={webSearchPct} size={15} strokeWidth={2.25} tone="primary" />
-                  <span className="w-9 text-right">{webSearchPct}%</span>
                 </span>
               </div>
               <div
