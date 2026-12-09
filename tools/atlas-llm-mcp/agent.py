@@ -8,6 +8,7 @@ tasks to local LLMs on Atlas via NAL AI Gateway (LiteLLM).
 from __future__ import annotations
 
 import asyncio
+import base64
 import difflib
 import fnmatch
 import ipaddress
@@ -18,14 +19,16 @@ import socket
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 
 MAX_TOOL_OUTPUT_CHARS = 16_000
 MAX_FILE_READ_LINES = 400
 MAX_FETCH_BYTES = 512_000
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_FETCH_REDIRECTS = 5
+SUPPORTED_IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 DEFAULT_SKIP_DIRS = {
     ".git",
     ".hg",
@@ -67,12 +70,13 @@ Delegate the user's requested task to a local model on Atlas via the connected `
      - `task`: clear, self-contained instructions including relevant file paths and acceptance criteria.
      - `workspace`: the absolute path to the current workspace root.
      - `model`: selected Atlas model.
+     - `images`: optional list of local image paths, `data:` URIs, or HTTP(S) image URLs for visual context (the agent can also call `view_image` for workspace images).
      - `allow_shell`: `false` by default; set to `true` only if the user explicitly asked Atlas LLM to run commands/tests.
    - **Remote stateless edits (when only `agent_task` is available)**:
      - Read only the specific files relevant to the task and pass them in `files={relative_path: content}` to `agent_task`.
      - Inspect the returned `diffs` / `updated_files` and apply approved changes to the workspace.
    - **Pure Q&A, review, summarization, or brainstorming (no file edits needed)**:
-     - Call `chat_completion` (or `multi_turn_chat` for follow-ups), passing only the minimal relevant context.
+     - Call `chat_completion` (passing optional `images=[...]` for screenshots/diagrams) or `multi_turn_chat` (supports OpenAI multimodal `content` arrays with `image_url`, including local file paths).
 
 3. **Verify and summarize**:
    - After Atlas LLM finishes, review any modified files (or diffs) for correctness.
@@ -159,6 +163,213 @@ def _truncate(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
         return text
     omitted = len(text) - limit
     return f"{text[:limit]}\n... [truncated {omitted} chars]"
+
+
+def _detect_image_mime(raw: bytes) -> str | None:
+    """Detect supported image MIME type from magic bytes."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _encode_image_bytes(raw: bytes, source_label: str) -> tuple[str, str]:
+    """Validate image bytes and return (mime_type, data_url)."""
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise ValueError(
+            f"Image '{source_label}' exceeds maximum size of {MAX_IMAGE_BYTES} bytes."
+        )
+    mime = _detect_image_mime(raw)
+    if not mime:
+        raise ValueError(
+            f"Unsupported or unrecognized image format for '{source_label}' "
+            "(supported: PNG, JPEG, WebP, GIF)."
+        )
+    b64 = base64.b64encode(raw).decode("ascii")
+    return mime, f"data:{mime};base64,{b64}"
+
+
+def _encode_local_image(
+    image_ref: str,
+    *,
+    workspace: Path | None = None,
+    allow_outside_workspace: bool = True,
+) -> tuple[str, str, int, Path]:
+    """Read and base64-encode a local image file, returning (mime, data_url, size, resolved_path)."""
+    raw_path = image_ref
+    if raw_path.startswith("file://"):
+        parsed = urlparse(raw_path)
+        if parsed.netloc not in ("", "localhost"):
+            raise ValueError(f"Unsupported file URI host '{parsed.netloc}' in '{image_ref}'.")
+        raw_path = unquote(parsed.path)
+
+    if workspace is not None and not allow_outside_workspace:
+        resolved = safe_workspace_path(workspace, raw_path)
+    elif workspace is not None:
+        expanded = Path(raw_path).expanduser()
+        resolved = expanded.resolve() if expanded.is_absolute() else (workspace.resolve() / expanded).resolve()
+    else:
+        resolved = Path(raw_path).expanduser().resolve()
+
+    if not resolved.exists():
+        raise ValueError(f"Image file does not exist: '{image_ref}'.")
+    if not resolved.is_file():
+        raise ValueError(f"Image path is not a file: '{image_ref}'.")
+
+    size = resolved.stat().st_size
+    if size > MAX_IMAGE_BYTES:
+        raise ValueError(
+            f"Image '{image_ref}' is {size} bytes, exceeding maximum of {MAX_IMAGE_BYTES} bytes."
+        )
+    raw = resolved.read_bytes()
+    mime, data_url = _encode_image_bytes(raw, image_ref)
+    return mime, data_url, len(raw), resolved
+
+
+async def _fetch_remote_image(url: str, *, allow_private_urls: bool = False) -> tuple[str, str]:
+    """Fetch an HTTP/HTTPS image with SSRF protection and size cap, returning (mime, data_url)."""
+    current_url = url.strip()
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+        for _hop in range(MAX_FETCH_REDIRECTS + 1):
+            await _validate_fetch_url_async(current_url, allow_private_urls=allow_private_urls)
+            async with client.stream(
+                "GET",
+                current_url,
+                headers={"User-Agent": "atlas-llm-mcp/1.0"},
+            ) as resp:
+                if resp.is_redirect and resp.headers.get("location"):
+                    if _hop >= MAX_FETCH_REDIRECTS:
+                        raise ValueError(f"Too many redirects (>{MAX_FETCH_REDIRECTS}).")
+                    current_url = urljoin(current_url, resp.headers["location"])
+                    continue
+
+                resp.raise_for_status()
+                chunks: list[bytes] = []
+                total_bytes = 0
+                async for chunk in resp.aiter_bytes():
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_IMAGE_BYTES:
+                        raise ValueError(
+                            f"Remote image '{url}' exceeds maximum size of {MAX_IMAGE_BYTES} bytes."
+                        )
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
+                break
+        else:
+            raise ValueError(f"Too many redirects (>{MAX_FETCH_REDIRECTS}).")
+
+    return _encode_image_bytes(raw, url)
+
+
+async def resolve_image_url(
+    image_ref: str,
+    *,
+    workspace: Path | None = None,
+    allow_outside_workspace: bool = True,
+    allow_private_urls: bool = False,
+) -> str:
+    """Resolve a local path, file:// URI, data: URI, or HTTP(S) URL into a data: URI."""
+    ref = image_ref.strip()
+    if not ref:
+        raise ValueError("Image reference must be non-empty.")
+
+    if ref.lower().startswith("data:"):
+        header, sep, b64_payload = ref.partition(",")
+        if not sep or ";base64" not in header.lower():
+            raise ValueError("Data URI must be base64-encoded (e.g. 'data:image/png;base64,...').")
+        mime = header[5:].split(";", 1)[0].strip().lower()
+        if mime == "image/jpg":
+            mime = "image/jpeg"
+            ref = f"data:image/jpeg;base64,{b64_payload}"
+        if mime not in SUPPORTED_IMAGE_MIMES:
+            raise ValueError(
+                f"Unsupported data URI MIME type '{mime}' (supported: {', '.join(sorted(SUPPORTED_IMAGE_MIMES))})."
+            )
+        estimated_bytes = (len(b64_payload.strip()) * 3) // 4
+        if estimated_bytes > MAX_IMAGE_BYTES:
+            raise ValueError(f"Data URI image exceeds maximum size of {MAX_IMAGE_BYTES} bytes.")
+        return ref
+
+    parsed = urlparse(ref)
+    if parsed.scheme in ("http", "https"):
+        _, data_url = await _fetch_remote_image(ref, allow_private_urls=allow_private_urls)
+        return data_url
+
+    _, data_url, _, _ = _encode_local_image(
+        ref,
+        workspace=workspace,
+        allow_outside_workspace=allow_outside_workspace,
+    )
+    return data_url
+
+
+async def build_user_content(
+    text: str,
+    images: list[str] | None = None,
+    *,
+    workspace: Path | None = None,
+    allow_outside_workspace: bool = True,
+    allow_private_urls: bool = False,
+) -> str | list[dict[str, Any]]:
+    """Build OpenAI user message content (plain str if no images, multimodal parts list otherwise)."""
+    if not images:
+        return text
+    parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    for image_ref in images:
+        data_url = await resolve_image_url(
+            image_ref,
+            workspace=workspace,
+            allow_outside_workspace=allow_outside_workspace,
+            allow_private_urls=allow_private_urls,
+        )
+        parts.append({"type": "image_url", "image_url": {"url": data_url}})
+    return parts
+
+
+async def normalize_messages_for_multimodal(
+    messages: list[dict[str, Any]],
+    *,
+    allow_private_urls: bool = False,
+) -> list[dict[str, Any]]:
+    """Normalize OpenAI-format messages, auto-encoding local/remote image_url references to data: URIs."""
+    normalized: list[dict[str, Any]] = []
+    for raw_msg in messages:
+        msg = dict(raw_msg)
+        content = msg.get("content")
+        if isinstance(content, list):
+            new_parts: list[Any] = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    img_field = part.get("image_url")
+                    if isinstance(img_field, str):
+                        resolved_url = await resolve_image_url(
+                            img_field,
+                            allow_outside_workspace=True,
+                            allow_private_urls=allow_private_urls,
+                        )
+                        new_parts.append({"type": "image_url", "image_url": {"url": resolved_url}})
+                    elif isinstance(img_field, dict) and isinstance(img_field.get("url"), str):
+                        img_copy = dict(img_field)
+                        img_copy["url"] = await resolve_image_url(
+                            img_field["url"],
+                            allow_outside_workspace=True,
+                            allow_private_urls=allow_private_urls,
+                        )
+                        part_copy = dict(part)
+                        part_copy["image_url"] = img_copy
+                        new_parts.append(part_copy)
+                    else:
+                        new_parts.append(part)
+                else:
+                    new_parts.append(part)
+            msg["content"] = new_parts
+        normalized.append(msg)
+    return normalized
 
 
 def _is_blocked_ip(ip_str: str) -> bool:
@@ -316,6 +527,23 @@ def build_tool_schemas(allow_shell: bool = False, allow_web_fetch: bool = True) 
                         },
                     },
                     "required": ["pattern"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "view_image",
+                "description": "Load a workspace image file (PNG, JPEG, WebP, GIF) so you can visually inspect it.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Relative path to the image file inside the workspace.",
+                        },
+                    },
+                    "required": ["path"],
                 },
             },
         },
@@ -536,6 +764,26 @@ def _tool_grep_files(workspace: Path, args: dict[str, Any]) -> str:
     return _truncate("\n".join(matches))
 
 
+def _tool_view_image(
+    workspace: Path,
+    args: dict[str, Any],
+    pending_images: list[dict[str, str]] | None,
+) -> str:
+    rel = str(args["path"])
+    mime, data_url, size, resolved = _encode_local_image(
+        rel,
+        workspace=workspace,
+        allow_outside_workspace=False,
+    )
+    rel_norm = resolved.relative_to(workspace.resolve()).as_posix()
+    if pending_images is not None:
+        pending_images.append({"path": rel_norm, "mime": mime, "data_url": data_url})
+    return (
+        f"Loaded image '{rel_norm}' ({mime}, {size} bytes). "
+        "It is attached in the following user message for visual inspection."
+    )
+
+
 async def _validate_fetch_url_async(url: str, allow_private_urls: bool = False) -> None:
     """Validate URL off the event loop so DNS resolution never blocks async handlers."""
     await asyncio.to_thread(_validate_fetch_url, url, allow_private_urls)
@@ -646,6 +894,7 @@ async def execute_tool(
     allow_shell: bool = False,
     allow_web_fetch: bool = True,
     allow_private_urls: bool = False,
+    pending_images: list[dict[str, str]] | None = None,
 ) -> str:
     """Execute a single agent tool safely and return a string result."""
     try:
@@ -659,6 +908,8 @@ async def execute_tool(
             return _tool_write_file(workspace, args, changed)
         if name == "grep_files":
             return _tool_grep_files(workspace, args)
+        if name == "view_image":
+            return _tool_view_image(workspace, args, pending_images)
         if name == "fetch_url":
             if not allow_web_fetch:
                 return "Error: fetch_url is disabled for this task."
@@ -699,6 +950,7 @@ async def run_agent_loop(
     gateway_base_url: str,
     api_key: str,
     model: str,
+    images: list[str] | None = None,
     system_prompt: str = "",
     max_steps: int = 12,
     temperature: float | None = None,
@@ -720,13 +972,22 @@ async def run_agent_loop(
     default_system = (
         "You are an autonomous coding and research subagent operating inside a workspace. "
         "Inspect relevant files before making edits. Prefer small, surgical edits using edit_file. "
+        "Use view_image when you need to visually inspect an image inside the workspace. "
         "When the task is complete, stop calling tools and provide a concise final summary."
     )
     full_system = f"{default_system}\n\n{system_prompt}".strip() if system_prompt else default_system
 
+    user_content = await build_user_content(
+        task,
+        images=images,
+        workspace=workspace,
+        allow_outside_workspace=True,
+        allow_private_urls=allow_private_urls,
+    )
+
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": full_system},
-        {"role": "user", "content": task},
+        {"role": "user", "content": user_content},
     ]
 
     headers = {
@@ -797,6 +1058,7 @@ async def run_agent_loop(
                     },
                 }
 
+            pending_images: list[dict[str, str]] = []
             for idx, tc in enumerate(tool_calls):
                 tc_id = str(tc.get("id") or f"call_{step}_{idx}")
                 fn = tc.get("function") or {}
@@ -827,6 +1089,7 @@ async def run_agent_loop(
                         allow_shell=allow_shell,
                         allow_web_fetch=allow_web_fetch,
                         allow_private_urls=allow_private_urls,
+                        pending_images=pending_images,
                     )
 
                 tool_trace.append(
@@ -843,6 +1106,20 @@ async def run_agent_loop(
                         "content": result,
                     }
                 )
+
+            if pending_images:
+                names = ", ".join(item["path"] for item in pending_images)
+                image_parts: list[dict[str, Any]] = [
+                    {
+                        "type": "text",
+                        "text": f"Attached workspace image(s) requested via view_image: {names}",
+                    }
+                ]
+                for item in pending_images:
+                    image_parts.append(
+                        {"type": "image_url", "image_url": {"url": item["data_url"]}}
+                    )
+                messages.append({"role": "user", "content": image_parts})
 
     return {
         "status": "max_steps_reached",

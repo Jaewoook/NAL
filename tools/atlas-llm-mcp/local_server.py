@@ -15,7 +15,13 @@ from typing import Any
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-from agent import ATLAS_SKILL_MD, format_completion, run_agent_loop
+from agent import (
+    ATLAS_SKILL_MD,
+    build_user_content,
+    format_completion,
+    normalize_messages_for_multimodal,
+    run_agent_loop,
+)
 
 GATEWAY_BASE_URL = (
     os.environ.get("ATLAS_GATEWAY_URL")
@@ -82,15 +88,27 @@ async def chat_completion(
     prompt: str,
     model: str = DEFAULT_MODEL,
     system_prompt: str = "",
+    images: list[str] | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
     reasoning_effort: str | None = None,
 ) -> str:
-    """Send a single-turn prompt to a local LLM hosted on Atlas via NAL AI Gateway."""
-    messages: list[dict[str, str]] = []
+    """Send a single-turn prompt (optionally with images) to a local LLM hosted on Atlas via NAL AI Gateway.
+
+    Args:
+        prompt: User prompt text.
+        model: Model name configured on AI Gateway (call list_models to see options).
+        system_prompt: Optional system instructions.
+        images: Optional list of image references (local file paths, file:// URIs, data:image/...;base64,... URIs, or HTTP(S) image URLs; PNG/JPEG/WebP/GIF up to 10 MB).
+        temperature: Optional sampling temperature.
+        max_tokens: Optional maximum completion tokens.
+        reasoning_effort: Optional reasoning effort level (e.g., 'low', 'medium', 'high').
+    """
+    messages: list[dict[str, Any]] = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": prompt})
+    user_content = await build_user_content(prompt, images=images)
+    messages.append({"role": "user", "content": user_content})
 
     return await multi_turn_chat(
         messages=messages,
@@ -103,16 +121,23 @@ async def chat_completion(
 
 @mcp.tool()
 async def multi_turn_chat(
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     model: str = DEFAULT_MODEL,
     temperature: float | None = None,
     max_tokens: int | None = None,
     reasoning_effort: str | None = None,
 ) -> str:
-    """Send a multi-turn OpenAI-format messages array to a local LLM via NAL AI Gateway."""
+    """Send a multi-turn OpenAI-format messages array (text or multimodal content parts) to a local LLM via NAL AI Gateway.
+
+    Supports OpenAI multimodal content arrays such as:
+    `[{"type": "text", "text": "..."}, {"type": "image_url", "image_url": {"url": "/path/to/image.png"}}]`
+    Local image file paths, file:// URIs, and HTTP(S) image URLs inside `image_url.url` are
+    validated and base64-encoded into `data:` URIs automatically.
+    """
+    normalized_messages = await normalize_messages_for_multimodal(messages)
     body: dict[str, Any] = {
         "model": model,
-        "messages": messages,
+        "messages": normalized_messages,
     }
     if temperature is not None:
         body["temperature"] = temperature
@@ -138,6 +163,7 @@ async def run_agent_task(
     task: str,
     workspace: str = "",
     model: str = DEFAULT_MODEL,
+    images: list[str] | None = None,
     system_prompt: str = "",
     max_steps: int = AGENT_MAX_STEPS,
     allow_shell: bool = DEFAULT_ALLOW_SHELL,
@@ -149,12 +175,13 @@ async def run_agent_task(
     """Offload an autonomous multi-step task in a local workspace to an Atlas LLM.
 
     Gives the Atlas model local tools (list_files, read_file, edit_file, write_file,
-    grep_files, optional fetch_url, and opt-in run_command) scoped strictly to `workspace`.
+    grep_files, view_image, optional fetch_url, and opt-in run_command) scoped strictly to `workspace`.
 
     Args:
         task: Clear task description for the Atlas LLM agent.
         workspace: Absolute path to the local workspace directory (defaults to ATLAS_DEFAULT_WORKSPACE or CWD).
         model: Model name configured on AI Gateway (call list_models to see options).
+        images: Optional list of image references (local paths—relative to workspace or absolute—file:// URIs, data: URIs, or HTTP(S) image URLs) to attach to the initial task.
         system_prompt: Optional extra system instructions.
         max_steps: Maximum tool-calling iterations (1-30, default 15).
         allow_shell: Allow run_command inside workspace (default false unless ATLAS_ALLOW_SHELL=true).
@@ -171,22 +198,30 @@ async def run_agent_task(
         )
 
     effective_shell = allow_shell and not DISABLE_SHELL
-    result = await run_agent_loop(
-        task=task,
-        workspace=resolved_dir,
-        gateway_base_url=GATEWAY_BASE_URL,
-        api_key=_get_api_key(),
-        model=model,
-        system_prompt=system_prompt,
-        max_steps=max_steps,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        reasoning_effort=reasoning_effort,
-        allow_shell=effective_shell,
-        allow_web_fetch=allow_web_fetch,
-        allow_private_urls=False,
-        request_timeout_seconds=REQUEST_TIMEOUT_SECONDS,
-    )
+    try:
+        result = await run_agent_loop(
+            task=task,
+            workspace=resolved_dir,
+            gateway_base_url=GATEWAY_BASE_URL,
+            api_key=_get_api_key(),
+            model=model,
+            images=images,
+            system_prompt=system_prompt,
+            max_steps=max_steps,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
+            allow_shell=effective_shell,
+            allow_web_fetch=allow_web_fetch,
+            allow_private_urls=False,
+            request_timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+        )
+    except ValueError as exc:
+        return json.dumps(
+            {"status": "error", "error": str(exc), "workspace": str(resolved_dir)},
+            ensure_ascii=False,
+            indent=2,
+        )
     result["workspace"] = str(resolved_dir)
     if allow_shell and DISABLE_SHELL:
         result["note"] = "Shell execution disabled by ATLAS_DISABLE_SHELL=true."

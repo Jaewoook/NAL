@@ -36,3 +36,7 @@ daemons/security-hub/internal/web/static/
 # Generated llm-gateway build artifacts
 services/llm/gateway/dist/
 services/llm/gateway/frontend/dist/
+
+# Python bytecode / cache
+__pycache__/
+*.py[cod]
