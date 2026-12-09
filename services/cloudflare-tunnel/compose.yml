@@ -11,7 +11,7 @@ services:
       - ./data/hosts.yml:/home/nonroot/.cloudflared/config.yml
     environment:
       - TUNNEL_TOKEN_FILE=/home/nonroot/token
-    # For host ssh
+    # For host access
     extra_hosts:
       - 'host.docker.internal:host-gateway'
 
