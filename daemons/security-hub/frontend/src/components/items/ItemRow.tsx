@@ -88,6 +88,10 @@ export const ItemRow: React.FC<ItemRowProps> = ({
   const { tags, selectedVer } = resolveTargetVersion(item, chosenVersion);
   const versionReleaseUrl = getVersionReleaseUrl(item, selectedVer);
   const serviceStatus = item.service_status && serviceStatusBadges.get(item.service_status);
+  const daemonUpdateAvailable =
+    item.target_type === 'daemon' &&
+    item.latest_version &&
+    item.latest_version !== item.current_version;
 
   const subType =
     item.target_type === 'brew' || item.target_type === 'apt'
@@ -143,18 +147,22 @@ export const ItemRow: React.FC<ItemRowProps> = ({
 
       <td className="px-4 py-3.5 align-middle">
         <div className="flex items-center gap-1.5">
-          <select
-            className="ver-select"
-            aria-label={`Target version for ${item.name}`}
-            value={selectedVer}
-            onChange={(e) => onSelectVersion(itemKey, e.target.value)}
-          >
-            {tags.map((tag) => (
-              <option key={tag} value={tag}>
-                {formatTargetVersionOptionLabel(tag, item)}
-              </option>
-            ))}
-          </select>
+          {daemonUpdateAvailable ? (
+            <Badge tone="warn">{item.latest_version} available</Badge>
+          ) : (
+            <select
+              className="ver-select"
+              aria-label={`Target version for ${item.name}`}
+              value={selectedVer}
+              onChange={(e) => onSelectVersion(itemKey, e.target.value)}
+            >
+              {tags.map((tag) => (
+                <option key={tag} value={tag}>
+                  {formatTargetVersionOptionLabel(tag, item)}
+                </option>
+              ))}
+            </select>
+          )}
           {versionReleaseUrl && (
             <a
               className="btn btn-ghost no-underline px-2 py-1 text-xs shrink-0"

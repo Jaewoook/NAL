@@ -112,6 +112,18 @@ describe('Node version chips and daemon status', () => {
             high_count: 0,
             service_status: 'unknown',
           },
+          {
+            node: 'Atlas',
+            target_type: 'daemon',
+            name: 'omlx',
+            current_version: '0.8.5',
+            latest_version: '0.8.6rc1',
+            outdated: false,
+            skipped: false,
+            broken_linkage: false,
+            crit_count: 0,
+            high_count: 0,
+          },
         ]}
         hubNode="Axis"
         selectedVersions={{}}
@@ -127,6 +139,9 @@ describe('Node version chips and daemon status', () => {
     expect(screen.getByText('Running')).toHaveClass('rounded-full');
     expect(screen.getByText('Stopped')).toHaveClass('rounded-full');
     expect(screen.getByText('Unknown', { exact: true })).toHaveClass('rounded-full');
+    expect(screen.getByText('0.8.5', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('0.8.6rc1 available')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Target version for omlx')).not.toBeInTheDocument();
     expect(screen.queryByText(/EoL in/i)).not.toBeInTheDocument();
   });
 });

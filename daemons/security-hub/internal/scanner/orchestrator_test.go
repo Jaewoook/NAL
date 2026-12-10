@@ -17,6 +17,34 @@ import (
 	"github.com/jaewoook/security-hub/internal/models"
 )
 
+func TestScanSummaryShowsOMLXDaemonVersionFromSameNodeFormula(t *testing.T) {
+	items := []models.ManagedItem{
+		{Node: "Atlas", TargetType: models.TargetDaemon, Name: "omlx", CurrentVersion: "unknown", ServiceStatus: "running"},
+		{Node: "Axis", TargetType: models.TargetDaemon, Name: "omlx", CurrentVersion: "unknown"},
+		{Node: "Other", TargetType: models.TargetDaemon, Name: "omlx", CurrentVersion: "unknown"},
+		{Node: "Atlas", TargetType: models.TargetBrew, Name: "omlx", CurrentVersion: "0.8.5", LatestVersion: "0.8.6rc1", Outdated: true, ReleaseNotesURL: "https://formulae.brew.sh/formula/omlx"},
+		{Node: "Axis", TargetType: models.TargetBrew, Name: "omlx", CurrentVersion: "0.9.0", LatestVersion: "0.9.0", ReleaseNotesURL: "https://formulae.brew.sh/formula/omlx"},
+		{Node: "Other", TargetType: models.TargetBrew, Name: "omlx", CurrentVersion: "1.0.0", ReleaseNotesURL: "https://formulae.brew.sh/cask/omlx"},
+	}
+	result := ApplySkippedAndSummarize(items, nil)
+	if atlas := result.Items[0]; atlas.CurrentVersion != "0.8.5" || atlas.LatestVersion != "0.8.6rc1" || atlas.ServiceStatus != "running" {
+		t.Fatalf("unexpected Atlas oMLX daemon: %+v", atlas)
+	}
+	if axis := result.Items[1]; axis.CurrentVersion != "0.9.0" || axis.LatestVersion != "" {
+		t.Fatalf("unexpected Axis oMLX daemon: %+v", axis)
+	}
+	if other := result.Items[2]; other.CurrentVersion != "unknown" || other.LatestVersion != "" {
+		t.Fatalf("a cask should not supply the daemon version: %+v", other)
+	}
+	if result.TotalOutdated != 1 {
+		t.Fatalf("expected one outdated package, got %d", result.TotalOutdated)
+	}
+	result = ApplySkippedAndSummarize(result.Items, map[string]string{"Atlas:brew:omlx": "0.8.6rc1"})
+	if got := result.Items[0].LatestVersion; got != "" {
+		t.Fatalf("skipped update still appears on the daemon row: %s", got)
+	}
+}
+
 func TestOrchestrator_ScanMutex(t *testing.T) {
 	orch := &Orchestrator{}
 

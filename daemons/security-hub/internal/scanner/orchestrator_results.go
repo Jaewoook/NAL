@@ -67,8 +67,34 @@ func ApplySkippedAndSummarize(items []models.ManagedItem, skipped map[string]str
 			res.TotalBrokenBrew++
 		}
 	}
+	applyOMLXDaemonVersions(items)
 	res.Items = items
 	return res
+}
+
+// The daemon row shows the same installed version as the node's Homebrew
+// formula. The formula remains the item counted and managed as a package.
+func applyOMLXDaemonVersions(items []models.ManagedItem) {
+	formulas := make(map[string]models.ManagedItem)
+	for _, item := range items {
+		if item.TargetType == models.TargetBrew && item.Name == "omlx" &&
+			item.ReleaseNotesURL == brewFormulaNotesURL(item.Name) && item.CurrentVersion != "" {
+			formulas[item.Node] = item
+		}
+	}
+	for i := range items {
+		daemon := &items[i]
+		if daemon.TargetType != models.TargetDaemon || daemon.Name != "omlx" {
+			continue
+		}
+		if formula, ok := formulas[daemon.Node]; ok {
+			daemon.CurrentVersion = formula.CurrentVersion
+			daemon.LatestVersion = ""
+			if formula.Outdated && formula.LatestVersion != formula.CurrentVersion {
+				daemon.LatestVersion = formula.LatestVersion
+			}
+		}
+	}
 }
 
 // ApplyDockerSnapshots enriches Docker items with rollback metadata from saved snapshots.
