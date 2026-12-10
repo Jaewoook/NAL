@@ -16,12 +16,23 @@ import (
 type DaemonScanner struct {
 	daemonsDir string
 	runner     CommandRunner
+	goos       string
+	euid       int
+	homeDir    string
+	systemRoot string
+	fileOwner  func(os.FileInfo) (uint32, bool)
 }
 
 func NewDaemonScanner(daemonsDir string, runner CommandRunner) *DaemonScanner {
+	home, _ := os.UserHomeDir()
 	return &DaemonScanner{
 		daemonsDir: daemonsDir,
 		runner:     runner,
+		goos:       runtime.GOOS,
+		euid:       os.Geteuid(),
+		homeDir:    home,
+		systemRoot: string(filepath.Separator),
+		fileOwner:  unixFileOwner,
 	}
 }
 
@@ -42,12 +53,7 @@ func (ds *DaemonScanner) findServerMonitorBinary() string {
 	return ""
 }
 
-var (
-	launchdInactiveStateRe = regexp.MustCompile(`(?m)^\s*state:\s+inactive\b`)
-	userLaunchAgentGlobFn  = filepath.Glob
-	currentEUIDFn          = os.Geteuid
-	currentGOOS            = runtime.GOOS
-)
+var launchdInactiveStateRe = regexp.MustCompile(`(?m)^\s*state:\s+inactive\b`)
 
 func parseServerMonitorStatus(output string) (installed bool, running bool) {
 	lower := strings.ToLower(strings.TrimSpace(output))
@@ -74,15 +80,15 @@ func parseServerMonitorStatus(output string) (installed bool, running bool) {
 }
 
 func (ds *DaemonScanner) detectUserLaunchAgentServerMonitor(ctx context.Context) (installed bool, running bool) {
-	if currentGOOS != "darwin" || currentEUIDFn() != 0 {
+	if ds.goos != "darwin" || ds.euid != 0 {
 		return false, false
 	}
 	patterns := []string{
-		"/Users/*/Library/LaunchAgents/com.servermonitor.plist",
-		"/Users/*/Library/LaunchAgents/*server-monitor*.plist",
+		filepath.Join(ds.systemRoot, "Users", "*", "Library", "LaunchAgents", "com.servermonitor.plist"),
+		filepath.Join(ds.systemRoot, "Users", "*", "Library", "LaunchAgents", "*server-monitor*.plist"),
 	}
 	for _, pat := range patterns {
-		if matches, err := userLaunchAgentGlobFn(pat); err == nil && len(matches) > 0 {
+		if matches, err := filepath.Glob(pat); err == nil && len(matches) > 0 {
 			installed = true
 			break
 		}
@@ -145,6 +151,7 @@ func (ds *DaemonScanner) ScanDaemonsAndOS(ctx context.Context) ([]models.Managed
 				})
 			}
 		}
+		items = append(items, ds.scanHostServices(ctx)...)
 	}
 
 	// 2. macOS softwareupdate check (only emit on macOS hosts where sw_vers returns an OS version)

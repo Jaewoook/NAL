@@ -1,11 +1,12 @@
 import type React from 'react';
+import { cn } from '../../lib/cn';
 import {
   formatTargetVersionOptionLabel,
   getItemKey,
   getVersionReleaseUrl,
   resolveTargetVersion,
 } from '../../lib/domain';
-import type { ManagedItem } from '../../types';
+import type { ManagedItem, ServiceStatus } from '../../types';
 import { Badge, type DotStatus, StatusDot } from '../ui';
 import { EolStatusCell } from './EolStatusCell';
 import { ItemActionsCell } from './ItemActionsCell';
@@ -23,7 +24,37 @@ interface ItemRowProps {
   onRollbackService: (nodeName: string, serviceName: string) => void;
 }
 
-function getItemStatusDot(item: ManagedItem): DotStatus {
+const serviceStatusBadges = new Map<
+  ServiceStatus,
+  { label: string; color: string; attention: boolean }
+>([
+  [
+    'running',
+    {
+      label: 'Running',
+      color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+      attention: false,
+    },
+  ],
+  [
+    'stopped',
+    {
+      label: 'Stopped',
+      color: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+      attention: true,
+    },
+  ],
+  [
+    'unknown',
+    {
+      label: 'Unknown',
+      color: 'bg-slate-400/15 text-slate-300 border-slate-500/35',
+      attention: true,
+    },
+  ],
+]);
+
+function getItemStatusDot(item: ManagedItem, serviceNeedsAttention: boolean): DotStatus {
   if (item.crit_count > 0 || item.broken_linkage || item.eol?.status === 'expired') {
     return 'red';
   }
@@ -31,7 +62,7 @@ function getItemStatusDot(item: ManagedItem): DotStatus {
     item.high_count > 0 ||
     item.eol?.status === 'expiring_soon' ||
     item.outdated ||
-    item.service_status === 'stopped'
+    serviceNeedsAttention
   ) {
     return 'amber';
   }
@@ -56,6 +87,7 @@ export const ItemRow: React.FC<ItemRowProps> = ({
   const itemKey = getItemKey(item, hubNode);
   const { tags, selectedVer } = resolveTargetVersion(item, chosenVersion);
   const versionReleaseUrl = getVersionReleaseUrl(item, selectedVer);
+  const serviceStatus = item.service_status && serviceStatusBadges.get(item.service_status);
 
   const subType =
     item.target_type === 'brew' || item.target_type === 'apt'
@@ -77,16 +109,16 @@ export const ItemRow: React.FC<ItemRowProps> = ({
             )}
           </div>
           <div className="flex items-center gap-1.75 flex-wrap font-bold text-[14.5px] text-slate-50 my-0.25">
-            <StatusDot status={getItemStatusDot(item)} />
+            <StatusDot status={getItemStatusDot(item, serviceStatus?.attention ?? false)} />
             <span>{item.name}</span>
-            {item.service_status === 'running' && (
-              <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold leading-none bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
-                Running
-              </span>
-            )}
-            {item.service_status === 'stopped' && (
-              <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold leading-none bg-amber-500/15 text-amber-300 border border-amber-500/35">
-                Stopped
+            {serviceStatus && (
+              <span
+                className={cn(
+                  'inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold leading-none border',
+                  serviceStatus.color
+                )}
+              >
+                {serviceStatus.label}
               </span>
             )}
           </div>

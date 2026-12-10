@@ -213,18 +213,13 @@ func TestDaemonScanner_ServerMonitorRootLaunchDaemonFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origGOOS := currentGOOS
-	origEUID := currentEUIDFn
-	origGlob := userLaunchAgentGlobFn
-	t.Cleanup(func() {
-		currentGOOS = origGOOS
-		currentEUIDFn = origEUID
-		userLaunchAgentGlobFn = origGlob
-	})
-	currentGOOS = "darwin"
-	currentEUIDFn = func() int { return 0 }
-	userLaunchAgentGlobFn = func(pattern string) ([]string, error) {
-		return []string{"/Users/alice/Library/LaunchAgents/com.servermonitor.plist"}, nil
+	systemRoot := t.TempDir()
+	launchAgents := filepath.Join(systemRoot, "Users", "alice", "Library", "LaunchAgents")
+	if err := os.MkdirAll(launchAgents, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(launchAgents, "com.servermonitor.plist"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	runner := &fakeRunner{
@@ -243,6 +238,7 @@ func TestDaemonScanner_ServerMonitorRootLaunchDaemonFallback(t *testing.T) {
 	}
 
 	ds := NewDaemonScanner(daemonsDir, runner)
+	ds.goos, ds.euid, ds.homeDir, ds.systemRoot = "darwin", 0, "", systemRoot
 	items, err := ds.ScanDaemonsAndOS(context.Background())
 	if err != nil {
 		t.Fatalf("ScanDaemonsAndOS failed: %v", err)

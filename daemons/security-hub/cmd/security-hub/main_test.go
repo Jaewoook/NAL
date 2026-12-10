@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -270,6 +271,7 @@ func TestCLI_ScanCommand(t *testing.T) {
 	emptyDaemons := t.TempDir()
 
 	t.Setenv("PATH", emptyBin)
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SECURITY_HUB_DATA_DIR", tmpDir)
 
 	isoCfgDir := t.TempDir()
@@ -332,7 +334,7 @@ func TestCLI_ScanCommand(t *testing.T) {
 		t.Fatalf("expected exit code 1 for positional arg on hub scan, got %d (%s)", code, out.String())
 	}
 
-	// 2. Single node scan CLI for local Hub -> prints only AxisHub summary (0 items), not Aegis's 2 items
+	// 2. A local hub scan summarizes AxisHub without including Aegis's cached items.
 	out.Reset()
 	code = runCLI([]string{"hub", "scan", "-node", "AxisHub"}, &out)
 	if code != 0 {
@@ -341,8 +343,18 @@ func TestCLI_ScanCommand(t *testing.T) {
 	if !strings.Contains(out.String(), "=== NAL Security Hub Scan Summary (Node AxisHub) ===") {
 		t.Fatalf("expected Node AxisHub scan summary, got: %s", out.String())
 	}
-	if !strings.Contains(out.String(), "Items Scanned:     0") || !strings.Contains(out.String(), "Critical CVEs:     0") {
-		t.Fatalf("expected node-specific counts (0 items, 0 crit CVEs) rather than Aegis cached counts, got:\n%s", out.String())
+	saved, err := store.LoadLatestScanResult(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var localItems int
+	for _, item := range saved.Items {
+		if item.Node == "AxisHub" {
+			localItems++
+		}
+	}
+	if !strings.Contains(out.String(), fmt.Sprintf("Items Scanned:     %d\n", localItems)) || !strings.Contains(out.String(), "Critical CVEs:     0") {
+		t.Fatalf("expected %d local items and 0 critical CVEs, got:\n%s", localItems, out.String())
 	}
 
 	// 3. Single node scan CLI for remote Atlas agent -> prints Atlas summary (1 item) while preserving Aegis in store

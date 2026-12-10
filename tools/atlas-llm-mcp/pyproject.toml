@@ -9,7 +9,7 @@ description = "Local agentic MCP server bridging Antigravity, Claude Code, and C
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp>=1.9.0,<2.0.0",
+    "mcp>=1.30.0,<2.0.0",
     "httpx>=0.28.0,<1.0.0",
 ]
 
@@ -21,9 +21,10 @@ dev = [
 
 [project.scripts]
 atlas-llm-mcp = "local_server:main"
+marker-mcp-client = "marker_client:main"
 
 [tool.setuptools]
-py-modules = ["agent", "local_server"]
+py-modules = ["agent", "local_server", "marker_client"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

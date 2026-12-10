@@ -24,6 +24,7 @@ Because `atlas-llm-mcp` runs locally on your machine, Atlas models can inspect, 
 - **Workspace File Tools** (strictly jailed to workspace root, ignoring external symlinks): `list_files`, `read_file`, `edit_file`, `write_file`, `grep_files`, `view_image` (PNG/JPEG/WebP/GIF up to 10 MB)
 - **Web Fetch** (SSRF guard validating every redirect hop before request, 512 KB stream cap): `fetch_url`
 - **Shell Execution** (opt-in via `allow_shell=True`, disabled by default): `run_command`
+- **PDF Conversion** (with a Marker token configured): `convert_pdf` sends workspace PDFs to [Marker MCP on Axis](../../services/marker-mcp) and returns Markdown in chunks.
 
 ---
 

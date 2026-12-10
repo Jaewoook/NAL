@@ -2,6 +2,8 @@ export type TargetType = 'docker' | 'brew' | 'apt' | 'daemon' | 'macos' | string
 
 export type TabType = 'docker' | 'brew' | 'daemons' | 'logs';
 
+export type ServiceStatus = 'running' | 'stopped' | 'unknown';
+
 export interface SessionResponse {
   authenticated: boolean;
   subject?: string;
@@ -67,7 +69,7 @@ export interface ManagedItem {
   med_count?: number;
   low_count?: number;
   eol?: EoLInfo;
-  service_status?: 'running' | 'stopped' | string;
+  service_status?: ServiceStatus;
   has_rollback?: boolean;
   rollback_version?: string;
   last_checked_at?: string;

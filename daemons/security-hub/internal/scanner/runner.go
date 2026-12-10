@@ -15,6 +15,10 @@ type CommandRunner interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
+type inputCommandRunner interface {
+	RunInput(ctx context.Context, input io.Reader, name string, args ...string) ([]byte, error)
+}
+
 // StreamingCommandRunner is an optional extension of CommandRunner that emits stdout/stderr
 // lines in real time while still returning the combined output bytes on completion.
 type StreamingCommandRunner interface {
@@ -32,8 +36,13 @@ func commandEnv() []string {
 }
 
 func (r *OSCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return r.RunInput(ctx, nil, name, args...)
+}
+
+func (r *OSCommandRunner) RunInput(ctx context.Context, input io.Reader, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = commandEnv()
+	cmd.Stdin = input
 	return cmd.CombinedOutput()
 }
 

@@ -23,6 +23,8 @@ from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 
+from marker_client import MarkerClient
+
 MAX_TOOL_OUTPUT_CHARS = 16_000
 MAX_FILE_READ_LINES = 400
 MAX_FETCH_BYTES = 512_000
@@ -66,12 +68,13 @@ Delegate the user's requested task to a local model on Atlas via the connected `
    - If the user did not specify a model, use the returned `default_model` if it is in `models`, otherwise pick the first model listed in `models` (e.g., `Qwen 3.8 Flash Next (4Bit)`).
 
 2. **Choose the right `atlas-llm` MCP tool**:
-   - **Local agentic workspace edits (preferred when available)**: Call `run_agent_task` with:
+   - **Workspace edits or PDF tasks**: Call `run_agent_task` with:
      - `task`: clear, self-contained instructions including relevant file paths and acceptance criteria.
      - `workspace`: the absolute path to the current workspace root.
      - `model`: selected Atlas model.
      - `images`: optional list of local image paths, `data:` URIs, or HTTP(S) image URLs for visual context (the agent can also call `view_image` for workspace images).
      - `allow_shell`: `false` by default; set to `true` only if the user explicitly asked Atlas LLM to run commands/tests.
+     - For PDF tasks, include the PDF path relative to `workspace` and ask Atlas to use `convert_pdf`.
    - **Remote stateless edits (when only `agent_task` is available)**:
      - Read only the specific files relevant to the task and pass them in `files={relative_path: content}` to `agent_task`.
      - Inspect the returned `diffs` / `updated_files` and apply approved changes to the workspace.
@@ -424,7 +427,9 @@ def _validate_fetch_url(url: str, allow_private_urls: bool = False) -> None:
             raise ValueError(f"Host '{hostname}' resolved to blocked private/loopback IP '{sockaddr[0]}'.")
 
 
-def build_tool_schemas(allow_shell: bool = False, allow_web_fetch: bool = True) -> list[dict[str, Any]]:
+def build_tool_schemas(
+    allow_shell: bool = False, allow_web_fetch: bool = True, allow_marker: bool = False
+) -> list[dict[str, Any]]:
     """Build OpenAI-format tool definitions for the agent loop."""
     tools: list[dict[str, Any]] = [
         {
@@ -548,6 +553,28 @@ def build_tool_schemas(allow_shell: bool = False, allow_web_fetch: bool = True) 
             },
         },
     ]
+
+    if allow_marker:
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": "convert_pdf",
+                    "description": (
+                        "Convert a workspace PDF to Markdown using Marker on Axis. Give path on the first call. "
+                        "If queued or running, call again with document_id. To read more, use next_offset as offset."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "Path to a .pdf within the workspace."},
+                            "document_id": {"type": "string", "description": "ID from a previous conversion call."},
+                            "offset": {"type": "integer", "minimum": 0},
+                        },
+                    },
+                },
+            }
+        )
 
     if allow_web_fetch:
         tools.append(
@@ -895,6 +922,7 @@ async def execute_tool(
     allow_web_fetch: bool = True,
     allow_private_urls: bool = False,
     pending_images: list[dict[str, str]] | None = None,
+    marker: MarkerClient | None = None,
 ) -> str:
     """Execute a single agent tool safely and return a string result."""
     try:
@@ -910,6 +938,14 @@ async def execute_tool(
             return _tool_grep_files(workspace, args)
         if name == "view_image":
             return _tool_view_image(workspace, args, pending_images)
+        if name == "convert_pdf" and marker is not None:
+            path = safe_workspace_path(workspace, args["path"]) if args.get("path") else None
+            result = await marker.convert_pdf(
+                pdf_path=path, document_id=args.get("document_id", ""), offset=args.get("offset", 0)
+            )
+            if result["status"] == "failed":
+                return f"Error: {result['error']}"
+            return json.dumps(result, ensure_ascii=False)
         if name == "fetch_url":
             if not allow_web_fetch:
                 return "Error: fetch_url is disabled for this task."
@@ -963,7 +999,10 @@ async def run_agent_loop(
 ) -> dict[str, Any]:
     """Run an autonomous OpenAI tool-calling loop in `workspace` against AI Gateway."""
     max_steps = max(1, min(max_steps, 30))
-    tools = build_tool_schemas(allow_shell=allow_shell, allow_web_fetch=allow_web_fetch)
+    marker = MarkerClient.from_environment()
+    tools = build_tool_schemas(
+        allow_shell=allow_shell, allow_web_fetch=allow_web_fetch, allow_marker=marker is not None
+    )
     changed: set[str] = set()
     tool_trace: list[dict[str, Any]] = []
     total_prompt_tokens = 0
@@ -1090,6 +1129,7 @@ async def run_agent_loop(
                         allow_web_fetch=allow_web_fetch,
                         allow_private_urls=allow_private_urls,
                         pending_images=pending_images,
+                        marker=marker,
                     )
 
                 tool_trace.append(

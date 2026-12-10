@@ -65,7 +65,7 @@ describe('Node version chips and daemon status', () => {
     expect(screen.getByText('2026-11-27.16.10')).toHaveClass('rounded-full');
   });
 
-  it('renders Running and Stopped status chips for server-monitor in ItemsTable', () => {
+  it('renders host daemon status chips in ItemsTable', () => {
     render(
       <ItemsTable
         items={[
@@ -99,6 +99,19 @@ describe('Node version chips and daemon status', () => {
             eol: { status: 'supported', message: 'Internal NAL daemon' },
             service_status: 'stopped',
           },
+          {
+            node: 'Atlas',
+            target_type: 'daemon',
+            name: 'security-hub-agent',
+            current_version: 'unknown',
+            latest_version: '',
+            outdated: false,
+            skipped: false,
+            broken_linkage: false,
+            crit_count: 0,
+            high_count: 0,
+            service_status: 'unknown',
+          },
         ]}
         hubNode="Axis"
         selectedVersions={{}}
@@ -113,6 +126,7 @@ describe('Node version chips and daemon status', () => {
 
     expect(screen.getByText('Running')).toHaveClass('rounded-full');
     expect(screen.getByText('Stopped')).toHaveClass('rounded-full');
+    expect(screen.getByText('Unknown', { exact: true })).toHaveClass('rounded-full');
     expect(screen.queryByText(/EoL in/i)).not.toBeInTheDocument();
   });
 });

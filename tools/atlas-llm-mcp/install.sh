@@ -159,6 +159,9 @@ elif command -v python3 >/dev/null 2>&1; then
   "$VENV_DIR/bin/pip" install --upgrade "$WHEEL_PATH"
   "$VENV_DIR/bin/pip" install --force-reinstall --no-deps "$WHEEL_PATH"
   ln -sf "$VENV_DIR/bin/atlas-llm-mcp" "$BIN_DIR/atlas-llm-mcp"
+  if [ -x "$VENV_DIR/bin/marker-mcp-client" ]; then
+    ln -sf "$VENV_DIR/bin/marker-mcp-client" "$BIN_DIR/marker-mcp-client"
+  fi
   INSTALLED_BIN="$BIN_DIR/atlas-llm-mcp"
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;

@@ -34,6 +34,7 @@ A zero-dependency, single-binary host-level security hub, CVE vulnerability scan
   - Dynamically manage compute nodes via the Web UI (**⚙ Manage Nodes**) or CLI (`./security-hub hub node list|remove`).
   - **Cross-Platform Agent Service Management:** Install, inspect, and run agents as native background services using `./security-hub agent service <install|uninstall|start|stop|restart|status>` for macOS (launchd) and Linux (systemd).
   - **Graceful Component Auto-Detection:** Automatically skips uninstalled or stopped components on each machine (e.g., if Docker is not installed or stopped on a remote node, only Homebrew, host daemons, and macOS updates are scanned without error).
+  - **Host Daemon Inventory:** Shows known host services per registered node with Running, Stopped, or Unknown status. Unknown means the service was detected and its runtime state could not be confirmed. On macOS, a root-run scanner checks another user's launchd domain when it finds a matching, user-owned service definition. Hub and agent scans on a shared machine each report the services visible to that node.
 - **Asynchronous Live Scan Streaming & Concurrency Guard:**
   - One-click `↻ Scan Now` runs asynchronously in the background while streaming real-time scan progress steps (`[Hub] Scanned 12 local components...`, `[Atlas] Querying remote agent...`) over SSE.
   - Mutex lock concurrency guard prevents concurrent scans from overlapping; simultaneous requests receive HTTP 409 Conflict and automatically hook into the live progress stream.

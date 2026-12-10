@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -97,6 +97,30 @@ class AgentToolsTest(unittest.TestCase):
             )
             self.assertIn("Edited 'src/hello.py'", edited)
             self.assertIn("hello atlas", (ws / "src/hello.py").read_text(encoding="utf-8"))
+
+    def test_marker_tool_requires_configuration_and_workspace_pdf(self) -> None:
+        names = {tool["function"]["name"] for tool in agent.build_tool_schemas()}
+        self.assertNotIn("convert_pdf", names)
+        names = {tool["function"]["name"] for tool in agent.build_tool_schemas(allow_marker=True)}
+        self.assertIn("convert_pdf", names)
+
+        marker = agent.MarkerClient("http://127.0.0.1:8766/mcp", "test-token")
+        result = {"status": "ready", "markdown": "# Hello", "next_offset": None}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            agent.MarkerClient, "convert_pdf", new_callable=AsyncMock, return_value=result
+        ) as convert:
+            workspace = Path(tmp).resolve()
+            rejected = asyncio.run(
+                agent.execute_tool("convert_pdf", {"path": "../private.pdf"}, workspace, set(), marker=marker)
+            )
+            self.assertIn("escapes workspace root", rejected)
+            convert.assert_not_awaited()
+
+            converted = asyncio.run(
+                agent.execute_tool("convert_pdf", {"path": "report.pdf"}, workspace, set(), marker=marker)
+            )
+            self.assertEqual(json.loads(converted), result)
+            convert.assert_awaited_once_with(pdf_path=workspace / "report.pdf", document_id="", offset=0)
 
     def test_shell_tool_gating(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

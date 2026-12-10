@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -265,13 +266,15 @@ func TestScanner_HardeningChecks(t *testing.T) {
 	// 4. DaemonScanner skips server-monitor when dir missing and skips macOS on sw_vers error
 	linuxRunner := &fakeRunner{
 		handler: func(name string, args ...string) ([]byte, error) {
-			return nil, errors.New("command not found")
+			return nil, exec.ErrNotFound
 		},
 	}
 	if items, _ := NewDaemonScanner(t.TempDir(), nil).ScanDaemonsAndOS(ctx); len(items) != 0 {
 		t.Fatalf("expected 0 daemon items when runner is nil and server-monitor missing, got %+v", items)
 	}
-	if items, _ := NewDaemonScanner(t.TempDir(), linuxRunner).ScanDaemonsAndOS(ctx); len(items) != 0 {
+	daemonScanner := NewDaemonScanner(t.TempDir(), linuxRunner)
+	daemonScanner.goos, daemonScanner.homeDir, daemonScanner.systemRoot = "linux", "", t.TempDir()
+	if items, _ := daemonScanner.ScanDaemonsAndOS(ctx); len(items) != 0 {
 		t.Fatalf("expected 0 daemon/macOS items when sw_vers/server-monitor absent, got %+v", items)
 	}
 
