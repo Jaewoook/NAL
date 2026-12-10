@@ -379,28 +379,16 @@ func TestServer_AsyncScanAndConcurrencyMutex(t *testing.T) {
 }
 
 func TestOrchestrator_ScheduledAndManualScanCoordination(t *testing.T) {
-	root := t.TempDir()
-	cfg := config.DefaultConfig()
-	cfg.NodeName = "Axis"
-
-	store, err := db.NewSpoolStore(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	authMgr, err := auth.NewManager(cfg.Auth, filepath.Join(root, "auth.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	orch := scanner.NewOrchestrator(cfg, store, nil, nil)
-	srv := NewServer(cfg, store, orch, nil, authMgr, nil)
-
-	tok, err := authMgr.GenerateBreakGlassToken(5 * time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loginW := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(loginW, httptest.NewRequest(http.MethodGet, "/api/auth/token-login?token="+tok, nil))
-	sessionCookie := loginW.Result().Cookies()[0]
+	srv, sessionCookie, _, _ := setupTestHubServer(t)
+	t.Cleanup(func() {
+		srv.NotifyShutdown()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Wait(ctx); err != nil {
+			t.Errorf("wait for manual scan before removing the test spool: %v", err)
+		}
+	})
+	orch := srv.orch
 
 	// Simulate background daemon starting a scheduled scan
 	started, _ := orch.StartScan("scheduled_task_99")
@@ -410,7 +398,7 @@ func TestOrchestrator_ScheduledAndManualScanCoordination(t *testing.T) {
 
 	// Manual scan request from UI should receive HTTP 409 Conflict with the active task ID
 	req := httptest.NewRequest(http.MethodPost, "/api/scan", nil)
-	addAuthAndCSRF(req, sessionCookie, authMgr)
+	addAuthAndCSRF(req, sessionCookie, srv.authMgr)
 	w := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, req)
 
@@ -434,7 +422,7 @@ func TestOrchestrator_ScheduledAndManualScanCoordination(t *testing.T) {
 
 	// Now manual scan should succeed
 	req2 := httptest.NewRequest(http.MethodPost, "/api/scan", nil)
-	addAuthAndCSRF(req2, sessionCookie, authMgr)
+	addAuthAndCSRF(req2, sessionCookie, srv.authMgr)
 	w2 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w2, req2)
 	if w2.Code != http.StatusAccepted {
