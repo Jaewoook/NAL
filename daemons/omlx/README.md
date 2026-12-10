@@ -8,6 +8,63 @@ This directory contains the host configuration files for running **oMLX** bare-m
 - **Axis (`192.168.0.2`)**: Primary control plane node (Mac Mini) running the AI Gateway and orchestrators.
 - **Service Management**: Managed as a native macOS user **LaunchAgent** (`~/Library/LaunchAgents/ai.omlx.server.plist`) with automatic supervision (`KeepAlive: true`).
 - **Network Ingress Policy**: Port `8000` on Atlas is strictly restricted to Axis (`192.168.0.2`) via macOS Packet Filter (`pfctl`). All other inbound traffic to port 8000 is blocked at the kernel network filter level.
+- **Dashboard access (Cloudflare Tunnel → Nginx Proxy Manager → Authentik)**: the flow is *hostname → Authentik login (if needed) → oMLX dashboard, no key prompt* — implemented with **config only**: the proxy host's `location = /admin` (behind the authentik template's `auth_request`) internally `proxy_pass`es to oMLX's built-in `GET /admin/auto-login`, which sets the 24 h `omlx_admin_session` cookie and lands on the dashboard. oMLX itself cannot skip the dashboard key on a network bind (0.8.5: admin auth = session cookie or main key only; upstream declined Authentik/OIDC, jundot/omlx #618/#1953), which is why the proxy — never the user — submits the key, and why the key never appears in a browser-visible redirect (server-side URI rewrite, not a 30x). **Nothing on the server changes**: the API key (`omlx-local`) stays enabled for inference and admin, and `allow_unauthenticated_inference` stays off — the goal is only that the administrator never has to type the key to open the console.
+  **Key storage**: the LaunchAgent keeps passing `--api-key omlx-local` (it takes precedence over `~/.omlx/settings.json`). The value is visible in git history **by decision**: Atlas port 8000 is pfctl-restricted to Axis and the dashboard is only reachable behind Authentik, so the real exposure surface is nil.
+
+### Configuring the dashboard SSO auto-login in NPM (web console only)
+
+No server-side or container-file changes. Everything is the oMLX proxy host's
+**Advanced** tab (which already carries the authentik proxy template — keep all
+of it: `proxy_buffers`, `port_in_redirect off`, `location = /` → 302 `/admin`,
+`location /`, `location /outpost.goauthentik.io`, `@goauthentik_proxy_signin`).
+
+1. Remove any `map { … }` block from the Advanced tab — `map` is an http{}-only
+   directive and nginx rejects it in the injected server{} context (reload fails
+   and the host goes down).
+2. Append these two locations (path must not collide with NPM-generated ones):
+
+   ```nginx
+   # oMLX dashboard SSO: authenticated /admin requests are proxied, server-side,
+   # straight into oMLX's built-in auto-login. Variable proxy_pass => nginx sends
+   # the rewritten URI upstream, so the key never reaches the browser
+   # (no redirect chain, no access-log entry with the key). The access-phase
+   # auth_request gates the content-phase proxy_pass: unauthenticated requests
+   # go to @goauthentik_proxy_signin and can never hit the key.
+   location = /admin {
+       auth_request     /outpost.goauthentik.io/auth/nginx;
+       error_page       401 = @goauthentik_proxy_signin;
+       auth_request_set $auth_cookie $upstream_http_set_cookie;
+       add_header       Set-Cookie $auth_cookie;
+
+       proxy_pass       $forward_scheme://$server:$port/admin/auto-login?key=omlx-local&redirect=/admin/dashboard;
+       proxy_http_version 1.1;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Proto $x_forwarded_proto;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       auth_request_set $authentik_username $upstream_http_x_authentik_username;
+       proxy_set_header X-authentik-username $authentik_username;
+   }
+
+   # Keep the auto-login endpoint off the public surface (external requests get
+   # 404; nginx's internal proxying above still works, and the key stays out of
+   # oMLX's own logs).
+   location = /admin/auto-login {
+       internal;
+   }
+   ```
+
+   `location = /admin` covers exactly `/admin`; entry is via `/` (the template's
+   302) or the Authentik tile. If you want `/admin/…` deep links to auto-login
+   too, change it to the prefix form `location /admin`.
+3. Authentik: launcher tile Launch URL = `https://ml.jaewook.dev/admin`
+   (keyless — the outpost proxy provider drops query strings on the post-login
+   redirect, goauthentik/authentik #24966). Apply the same snippet to
+   `omlx.home.jaewook.me` if that hostname terminates in this NPM stack.
+4. Verify: signed-in → dashboard; incognito → Authentik login → dashboard;
+   logged-out `/admin` → Authentik login (never the dashboard); direct
+   `/admin/auto-login` → 404; LiteLLM chat still authenticates with the key.
+5. If the key is ever rotated, update `--api-key` in the plist **and** the
+   `key=` in this snippet together (the flag overrides `settings.json`).
 
 ---
 
@@ -148,7 +205,7 @@ To ensure the packet filter rules reload automatically upon host reboot:
 1. **Verify from Axis (`192.168.0.2`)**:
    From Axis, test connectivity to the Atlas oMLX inference endpoint:
    ```bash
-   curl -I -H "Authorization: Bearer omlx-local" http://<atlas-ip>:8000/v1/models
+   curl -I http://<atlas-ip>:8000/v1/models
    ```
    Should return `HTTP/1.1 200 OK`.
 
