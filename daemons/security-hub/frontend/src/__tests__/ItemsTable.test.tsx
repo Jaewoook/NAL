@@ -26,6 +26,35 @@ const baseDockerItem: ManagedItem = {
 };
 
 describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
+  it('filters the current inventory by name, node, or image', () => {
+    render(
+      <ItemsTable
+        items={[
+          baseDockerItem,
+          { ...baseDockerItem, node: 'Atlas', name: 'web', image_ref: 'nginx' },
+        ]}
+        hubNode="Axis"
+        selectedVersions={{}}
+        onSelectVersion={vi.fn()}
+        onOpenBrokenLinkage={vi.fn()}
+        onOpenUpdateModal={vi.fn()}
+        onSkipItem={vi.fn()}
+        onUnskipItem={vi.fn()}
+        onRollbackService={vi.fn()}
+      />
+    );
+
+    const filter = screen.getByRole('searchbox', { name: 'Filter components' });
+    fireEvent.change(filter, { target: { value: '  ATLAS  ' } });
+    expect(screen.getByText('web', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('authentik', { exact: true })).not.toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: 'GHCR.IO' } });
+    expect(screen.getByText('authentik', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('web', { exact: true })).not.toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: 'absent' } });
+    expect(screen.getByText('No components match this filter.')).toBeInTheDocument();
+  });
+
   it('renders empty state placeholder when no items match', () => {
     render(
       <ItemsTable

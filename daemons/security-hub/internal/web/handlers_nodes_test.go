@@ -572,6 +572,17 @@ func TestServer_NodeVersionReportingAndDashboardHubVersion(t *testing.T) {
 	if stored.Version != "2026-11-27.16.17" {
 		t.Fatalf("expected stored agent version '2026-11-27.16.17', got %q", stored.Version)
 	}
+	stored.Status = models.NodeStatusApproved
+	if err := store.UpsertNode(context.Background(), *stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveScanResult(context.Background(), &models.ScanResult{Items: []models.ManagedItem{
+		{TargetType: models.TargetDaemon, Name: "security-hub", CurrentVersion: "unknown"},
+		{Node: stored.Name, TargetType: models.TargetDaemon, Name: "security-hub-agent", CurrentVersion: "unknown"},
+		{Node: stored.Name, TargetType: models.TargetDaemon, Name: "security-hub", CurrentVersion: "unknown", ServiceStatus: "stopped"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 
 	// 2. Dashboard response includes hub_version and node versions
 	dashReq := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
@@ -584,6 +595,7 @@ func TestServer_NodeVersionReportingAndDashboardHubVersion(t *testing.T) {
 	var dash struct {
 		HubVersion string            `json:"hub_version"`
 		Nodes      []models.NodeInfo `json:"nodes"`
+		Scan       models.ScanResult `json:"scan"`
 	}
 	if err := json.Unmarshal(dashW.Body.Bytes(), &dash); err != nil {
 		t.Fatalf("failed to decode /api/dashboard: %v", err)
@@ -602,5 +614,13 @@ func TestServer_NodeVersionReportingAndDashboardHubVersion(t *testing.T) {
 	}
 	if !foundHub || !foundAgent {
 		t.Fatalf("expected hub and agent versions in dashboard nodes, got %+v", dash.Nodes)
+	}
+	if len(dash.Scan.Items) != 3 {
+		t.Fatalf("expected three daemon rows, got %d", len(dash.Scan.Items))
+	}
+	for i, want := range []string{dash.HubVersion, stored.Version, "unknown"} {
+		if got := dash.Scan.Items[i].CurrentVersion; got != want {
+			t.Errorf("daemon row %d current version = %q, want %q", i, got, want)
+		}
 	}
 }

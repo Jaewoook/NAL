@@ -88,6 +88,7 @@ export const ItemRow: React.FC<ItemRowProps> = ({
   const { tags, selectedVer } = resolveTargetVersion(item, chosenVersion);
   const versionReleaseUrl = getVersionReleaseUrl(item, selectedVer);
   const serviceStatus = item.service_status && serviceStatusBadges.get(item.service_status);
+  const dotStatus = getItemStatusDot(item, serviceStatus?.attention ?? false);
   const daemonUpdateAvailable =
     item.target_type === 'daemon' &&
     item.latest_version &&
@@ -113,7 +114,14 @@ export const ItemRow: React.FC<ItemRowProps> = ({
             )}
           </div>
           <div className="flex items-center gap-1.75 flex-wrap font-bold text-[14.5px] text-slate-50 my-0.25">
-            <StatusDot status={getItemStatusDot(item, serviceStatus?.attention ?? false)} />
+            <StatusDot
+              status={dotStatus}
+              title={
+                item.target_type === 'macos' && item.outdated && dotStatus === 'amber'
+                  ? 'macOS update available'
+                  : undefined
+              }
+            />
             <span>{item.name}</span>
             {serviceStatus && (
               <span
@@ -153,6 +161,7 @@ export const ItemRow: React.FC<ItemRowProps> = ({
             <select
               className="ver-select"
               aria-label={`Target version for ${item.name}`}
+              title={selectedVer}
               value={selectedVer}
               onChange={(e) => onSelectVersion(itemKey, e.target.value)}
             >

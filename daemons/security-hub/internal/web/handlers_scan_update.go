@@ -38,6 +38,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	scanner.ApplyDockerSnapshots(scan.Items, snapshots, hubName)
 
 	nodes := s.buildNodesOverview(ctx)
+	applySecurityHubDaemonBuilds(scan.Items, nodes)
 	summarized := scanner.ApplySkippedAndSummarize(scan.Items, skipped)
 	summarized.ScannedAt = scan.ScannedAt
 	summarized.Nodes = nodes
@@ -65,6 +66,27 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"active_scan_task_id": activeScanTaskID,
 		"scanning_nodes":      scanningNodes,
 	})
+}
+
+// Node announcements provide the current build independently of the last scan.
+func applySecurityHubDaemonBuilds(items []models.ManagedItem, nodes []models.NodeInfo) {
+	byName := make(map[string]models.NodeInfo, len(nodes))
+	for _, node := range nodes {
+		if node.Version != "" && (node.Status == "" || node.Status == models.NodeStatusApproved) {
+			byName[strings.ToLower(node.Name)] = node
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		if item.TargetType != models.TargetDaemon {
+			continue
+		}
+		node := byName[strings.ToLower(item.Node)]
+		if (item.Name == "security-hub" && node.Role == "hub") ||
+			(item.Name == "security-hub-agent" && node.Role == "agent") {
+			item.CurrentVersion = node.Version
+		}
+	}
 }
 
 func parseRequestedScanNode(r *http.Request) (string, int, string) {

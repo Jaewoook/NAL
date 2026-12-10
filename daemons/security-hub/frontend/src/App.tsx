@@ -22,11 +22,23 @@ import { useTaskLogStream } from './hooks/useTaskLogStream';
 import { buildPendingUpdateRequest } from './lib/domain';
 import type { PendingUpdateRequest, TabType } from './types';
 
+const DASHBOARD_TAB_KEY = 'security-hub.dashboard-tab';
+
+function restoreDashboardTab(): TabType {
+  try {
+    const tab = window.sessionStorage.getItem(DASHBOARD_TAB_KEY);
+    if (tab === 'brew' || tab === 'daemons' || tab === 'logs') return tab;
+  } catch {
+    // Some browser settings prevent access to session storage.
+  }
+  return 'docker';
+}
+
 /**
  * Root presentation shell composing auth, dashboard data, SSE streams, and action modals.
  */
 export const App: React.FC = () => {
-  const [currentTab, setCurrentTab] = useState<TabType>('docker');
+  const [currentTab, setCurrentTab] = useState<TabType>(restoreDashboardTab);
   const [pollFallback, setPollFallback] = useState(false);
   const [selectedVersions, setSelectedVersions] = useState<Record<string, string>>({});
   const [pendingUpdateReq, setPendingUpdateReq] = useState<PendingUpdateRequest | null>(null);
@@ -38,6 +50,14 @@ export const App: React.FC = () => {
 
   const confirm = useConfirmDialog();
   const auth = useAuth();
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(DASHBOARD_TAB_KEY, currentTab);
+    } catch {
+      // Tab selection still works for the current page.
+    }
+  }, [currentTab]);
 
   useEffect(() => {
     if (auth.authEpoch === 0) return;

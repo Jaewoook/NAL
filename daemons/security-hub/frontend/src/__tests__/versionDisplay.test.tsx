@@ -124,6 +124,18 @@ describe('Node version chips and daemon status', () => {
             crit_count: 0,
             high_count: 0,
           },
+          {
+            node: 'Atlas',
+            target_type: 'macos',
+            name: 'macOS Host',
+            current_version: '27.2',
+            latest_version: '27.2.1',
+            outdated: true,
+            skipped: false,
+            broken_linkage: false,
+            crit_count: 0,
+            high_count: 0,
+          },
         ]}
         hubNode="Axis"
         selectedVersions={{}}
@@ -141,6 +153,7 @@ describe('Node version chips and daemon status', () => {
     expect(screen.getByText('Unknown', { exact: true })).toHaveClass('rounded-full');
     expect(screen.getByText('0.8.5', { exact: true })).toBeInTheDocument();
     expect(screen.getByText('0.8.6rc1 available')).toBeInTheDocument();
+    expect(screen.getByTitle('macOS update available')).toHaveClass('amber');
     expect(screen.queryByLabelText('Target version for omlx')).not.toBeInTheDocument();
     expect(screen.queryByText(/EoL in/i)).not.toBeInTheDocument();
   });
