@@ -74,7 +74,7 @@ target=security-hub          # Use security-hub-agent on an Agent host
 
 Use `./manage-daemon.sh stop "$target"` or `./manage-daemon.sh uninstall "$target"` to stop or remove the service. Use your login account for a macOS LaunchAgent. On Linux, the Agent uses a system unit when it can write to the system unit directory and a user unit otherwise. Use the same account and privilege level for subsequent lifecycle commands.
 
-The agent build writes `daemons/security-hub/build/security-hub-agent`. Reinstall an existing agent service to point it at that binary. To restart directly from `daemons/security-hub`, use `./security-hub hub service restart` for the Hub or `./build/security-hub-agent agent service restart` for the Agent.
+Use `./manage-daemon.sh restart "$target"` to restart the installed service. The agent build writes `daemons/security-hub/build/security-hub-agent`. Reinstall an existing agent service to point it at that binary.
 
 ## Use the dashboard
 

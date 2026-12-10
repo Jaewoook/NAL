@@ -261,13 +261,14 @@ Use `manage-daemon.sh` on the host that runs the service. Security Hub commands 
 ./manage-daemon.sh build security-hub-agent          # Build the agent CLI in daemons/security-hub/build
 ./manage-daemon.sh install security-hub-agent        # Install using config.agent.yml
 ./manage-daemon.sh start security-hub-agent
+./manage-daemon.sh restart security-hub-agent
 ./manage-daemon.sh stop security-hub-agent
 ./manage-daemon.sh uninstall security-hub-agent
 ```
 
 Use `security-hub` for the hub, `security-hub-agent` for the agent, `server-monitor` for Server Monitor, `omlx` for oMLX, or `opencode-server` for OpenCode Server. Reinstall an existing agent service if you want it to switch to the dedicated agent binary. Install the external oMLX and OpenCode binaries using their daemon guides before managing their services. For Server Monitor on Linux, run `install` with permission to write the systemd unit and reload systemd.
 
-New daemon directories are picked up automatically. Add an executable `daemons/<name>/service.sh` that accepts `status`, `start`, `stop`, `install`, and `uninstall`. A `Makefile` with a `build` target adds support for `manage-daemon.sh build <name>`. For custom commands or service flags, provide an executable `manage.sh` that accepts `<target> <action> [flags]`. It runs from its daemon directory. An optional `daemon-targets` file declares one target per line, followed by any supported service platforms, such as `my-daemon Darwin Linux`. Without that file, the directory name is the target and service commands are available on all platforms.
+New daemon directories are picked up automatically. Add an executable `daemons/<name>/service.sh` for lifecycle commands, including `restart` if supported. A `Makefile` with a `build` target adds support for `manage-daemon.sh build <name>`. For custom commands or service flags, provide an executable `manage.sh` that accepts `<target> <action> [flags]`. It runs from its daemon directory. An optional `daemon-targets` file declares one target per line, followed by any supported service platforms, such as `my-daemon Darwin Linux`. Without that file, the directory name is the target and service commands are available on all platforms.
 
 ```sh
 # Manage oMLX host daemon lifecycle on Atlas

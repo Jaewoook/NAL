@@ -46,7 +46,7 @@ usage() {
     cat <<'USAGE'
 Usage:
   manage-daemon.sh status [daemon|all]
-  manage-daemon.sh <status|start|stop|install|uninstall> <daemon> [service flags]
+  manage-daemon.sh <status|start|stop|restart|install|uninstall> <daemon> [service flags]
   manage-daemon.sh build <daemon>
 
 Daemons are discovered under daemons/. Build requires a Makefile with a
@@ -101,7 +101,7 @@ discover_daemons
 
 case "${1:-}" in
     -h|--help|help) usage; exit 0 ;;
-    status|start|stop|install|uninstall|build) action="$1"; shift ;;
+    status|start|stop|restart|install|uninstall|build) action="$1"; shift ;;
     *) usage >&2; exit 2 ;;
 esac
 
