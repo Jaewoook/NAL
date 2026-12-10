@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -69,6 +70,40 @@ func TestCLI_StrictModeConfigsAndRejectedTopLevelCommands(t *testing.T) {
 	out.Reset()
 	if code := runCLI([]string{"agent", "service", "start"}, &out); code != 1 || !strings.Contains(out.String(), config.AgentConfigFile) {
 		t.Fatalf("expected agent service start to fail on hub-only host, got code=%d out=%s", code, out.String())
+	}
+}
+
+func TestCLI_HubServiceUninstall(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	plist := service.DefaultPlistPath()
+	if err := service.InstallPlist(plist, "/usr/local/bin/security-hub", home); err != nil {
+		t.Fatal(err)
+	}
+
+	var refuseUnload = true
+	restore := service.SetCmdRunner(func(name string, args ...string) ([]byte, error) {
+		if name == "launchctl" && args[0] == "unload" && refuseUnload {
+			return nil, errors.New("unload denied")
+		}
+		return nil, nil
+	})
+	t.Cleanup(restore)
+	var out bytes.Buffer
+	if code := runServiceCommand([]string{"uninstall"}, &out); code != 1 || !strings.Contains(out.String(), "unload denied") {
+		t.Fatalf("expected unload failure to propagate, got code=%d output=%s", code, out.String())
+	}
+	if _, err := os.Stat(plist); err != nil {
+		t.Fatalf("plist was removed after failed unload: %v", err)
+	}
+
+	refuseUnload = false
+	out.Reset()
+	if code := runServiceCommand([]string{"uninstall"}, &out); code != 0 {
+		t.Fatalf("uninstall failed with code %d: %s", code, out.String())
+	}
+	if _, err := os.Stat(plist); !os.IsNotExist(err) {
+		t.Fatalf("expected the hub plist to be removed, got %v", err)
 	}
 }
 

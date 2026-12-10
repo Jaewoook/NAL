@@ -1,4 +1,5 @@
 VERSION ?= $(shell date +%Y-%m-%d.%H.%M)
+AGENT_BINARY ?= security-hub
 LDFLAGS := -ldflags "-X github.com/jaewoook/security-hub/internal/version.BuildVersion=$(VERSION)"
 
 .PHONY: all build frontend daemon agent test
@@ -18,7 +19,7 @@ daemon:
 	go build $(LDFLAGS) -o security-hub ./cmd/security-hub
 
 agent:
-	go build -tags agent $(LDFLAGS) -o security-hub ./cmd/security-hub
+	go build -tags agent $(LDFLAGS) -o "$(AGENT_BINARY)" ./cmd/security-hub
 
 test: frontend
 	go test -race -count=1 ./...

@@ -132,14 +132,7 @@ func InstallAgent(opts AgentServiceOptions) error {
 func UninstallAgent() error {
 	switch runtime.GOOS {
 	case "darwin":
-		plist := DefaultAgentPlistPath()
-		if err := stopLaunchdService(plist, AgentLaunchdLabel); err != nil {
-			return err
-		}
-		if err := os.Remove(plist); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to remove launchd plist %s: %w", plist, err)
-		}
-		return nil
+		return uninstallLaunchdService(DefaultAgentPlistPath(), AgentLaunchdLabel)
 
 	case "linux":
 		unitPath := DefaultAgentSystemdPath()

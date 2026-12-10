@@ -216,6 +216,24 @@ func Stop() error {
 	return stopLaunchdService(DefaultPlistPath(), LaunchdLabel)
 }
 
+func uninstallLaunchdService(plist, label string) error {
+	if !filepath.IsAbs(plist) {
+		return fmt.Errorf("could not resolve an absolute launchd plist path for %s", label)
+	}
+	if err := stopLaunchdService(plist, label); err != nil {
+		return err
+	}
+	if err := os.Remove(plist); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove launchd plist %s: %w", plist, err)
+	}
+	return nil
+}
+
+// Uninstall stops the Hub LaunchAgent and removes its default plist.
+func Uninstall() error {
+	return uninstallLaunchdService(DefaultPlistPath(), LaunchdLabel)
+}
+
 func Restart() error {
 	if err := Stop(); err != nil {
 		return err

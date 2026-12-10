@@ -45,7 +45,7 @@ func runAuthCommand(rest []string, cfg *config.Config, out io.Writer) int {
 
 func runServiceCommand(rest []string, out io.Writer) int {
 	if len(rest) == 0 {
-		fmt.Fprintln(out, "Usage: security-hub hub service <status|start|stop|restart|install>")
+		fmt.Fprintln(out, "Usage: security-hub hub service <status|start|stop|restart|install|uninstall>")
 		return 1
 	}
 	sub := rest[0]
@@ -72,6 +72,17 @@ func runServiceCommand(rest []string, out io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(out, "Installed hub launchd service plist (%s) (hub mode)\n", service.LaunchdLabel)
+		return 0
+	case "uninstall":
+		if len(rest) > 1 {
+			fmt.Fprintln(out, "Usage: security-hub hub service uninstall")
+			return 1
+		}
+		if err := service.Uninstall(); err != nil {
+			fmt.Fprintf(out, "Failed to uninstall hub service: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(out, "Hub service uninstalled (hub mode).")
 		return 0
 	case "status":
 		st, err := service.Status()

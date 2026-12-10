@@ -114,7 +114,7 @@ func printUsage(out io.Writer) {
 
 Hub Commands:
   hub run                      Run the Hub scanner, spool syncer, and web dashboard
-  hub service <action>         Manage Hub macOS launchd service (install, start, stop, restart, status)
+  hub service <action>         Manage Hub macOS launchd service (install, uninstall, start, stop, restart, status)
   hub node <action>            Manage registered compute nodes (add, list, remove)
   hub scan [-node <name>]      Run an immediate Docker, Homebrew, CVE, and EoL scan (all nodes or single node)
   hub rollback <service>       Roll back a Docker service to its previous snapshot

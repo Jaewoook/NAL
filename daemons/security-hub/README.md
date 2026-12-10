@@ -1,253 +1,112 @@
-# NAL Security Hub (`security-hub`)
+# NAL Security Hub
 
-A zero-dependency, single-binary host-level security hub, CVE vulnerability scanner, and LTS/End-of-Life (EoL) monitor for NAL Docker services (`services/*`), Homebrew packages (`brew`), and macOS host daemons (`daemons/*`).
+Security Hub gives you one dashboard for software inventory, vulnerabilities, and updates across NAL hosts. Run a central Hub and add lightweight Agents when you want to monitor other machines.
 
----
+- **Inventory and updates** for Docker Compose services, Homebrew and APT packages, and macOS. Floating Docker tags are checked by image digest. Homebrew scans also flag broken library links.
+- **Security and support** checks through OSV, optional Trivy image scans, and end-of-life warnings. The **Host Daemons & macOS** tab shows known services by node as **Running**, **Stopped**, or **Unknown** when runtime status can't be verified.
+- **Operator-controlled updates** with version selection, optional volume backups, and automatic rollback for eligible critical Docker services that fail health checks.
+- **Live scan and task logs** with local storage while PostgreSQL is unavailable. Sign in with Authentik OIDC, a registered passkey, or a short-lived recovery link.
 
-## Features
+## Set up the Hub
 
-- **Unified Outdated & Linkage Detection:**
-  - Scans all Docker Compose stacks under `services/*` (supporting floating tags like `:latest`/`:main` via OCI Registry v2 digest comparison as well as `.env` and `compose.yml` pinned tags).
-  - Scans installed Homebrew formulas (`brew outdated`, `brew info`) and automatically detects broken dynamic library linkages (`brew linkage --test`, e.g., missing `libsimdjson` dylibs).
-  - Inspects host daemons (`server-monitor`) and macOS software updates.
-- **Vulnerability Scanning (OSV.dev + Trivy):**
-  - Checks running versions against OSV.dev / GitHub Security Advisories (GHSAs) and automatically integrates with `trivy image` when installed on the host.
-- **LTS / End-of-Life (EoL) Window Tracking:**
-  - Tracks lifecycle expiration dates via `endoflife.date` API (PostgreSQL, Authentik, Home Assistant, Gerrit, Node.js, OpenSSL, Python, Go, macOS) and vendor support rules (Cloudflare's 1-year `cloudflared` support window).
-  - Flags versions as **Supported**, **Expiring Soon** ($\le 30$ days), or **Expired (EoL)**.
-- **Controlled One-Click Web Updates & 60s Dead-Man's Rollback:**
-  - Never auto-updates unattended.
-  - Pick a specific target version from the web UI, skip unwanted versions, optionally trigger `./batch/backup-volumes.sh` before stateful updates, and pre-pull images before stopping containers.
-  - **60-Second Automatic Dead-Man's Rollback:** If a critical-path service (`cloudflare-tunnel`, `nginx-proxy`, `auth`, `db`, `dns`) fails health verification after an update, the daemon automatically restores `compose.yml`/`.env` and re-tags the previous working image digest (`sha256:...`).
-- **NAL Account SSO + Local WebAuthn Passkey Fallback:**
-  - Authenticates via Authentik OIDC (`https://auth.jaewook.dev`) with a self-contained HMAC-SHA256 session cookie that survives while `auth` or `db` restarts.
-  - Supports local WebAuthn Passkey (TouchID / Hardware Key) registration and offline login, plus a CLI break-glass login link (`./security-hub hub auth login-link`).
-- **Resilient Task Logs in `services/db` with Local Spooling:**
-  - Streams live task logs over SSE and persists all task logs to `services/db` (`security_hub_db` database).
-  - Always writes to a local write-ahead spool (`daemons/security-hub/data/`) first—if PostgreSQL is down or upgrading, logs are served from the local spool and flushed to PostgreSQL automatically once `postgresql` is healthy again.
-- **Multi-Server Hub $\rightarrow$ Agent Reverse-Poll Architecture:**
-  - Manage multiple machines from a single Hub dashboard while running lightweight agents (`./security-hub agent run`) on remote compute nodes.
-  - **Outbound-Only HTTP Long-Polling:** Agents initiate all connections outbound to the central Hub (`POST /api/nodes/announce`, `GET /api/nodes/poll`, `POST /api/nodes/result`) — no listening port (`10247`) or advertise IP is required on agent hosts, and the Hub never initiates outbound LAN connections (avoiding macOS 15+ Local Network Privacy blocks and working across NAT/firewalls and any OS).
-  - **Strict Hub / Agent Separation:** Hub commands (`./security-hub hub ...`) strictly require `config.hub.yml` and Agent commands (`./security-hub agent ...`) strictly require `config.agent.yml` — preventing accidentally starting Hub mode on an Agent machine or vice versa.
-  - **Agent Auto-Discovery & Web Approval:** Remote agents automatically announce themselves to the Hub in the background (`hub_url`); new nodes appear in a top-bar banner and can be approved or dismissed with one click.
-  - Node names auto-detect from the host's system hostname (`os.Hostname()`) by default, or can be explicitly set via `node_name` in `config.hub.yml` / `config.agent.yml`, `SECURITY_HUB_NODE_NAME`, or `-name <node-name>`.
-  - Dynamically manage compute nodes via the Web UI (**⚙ Manage Nodes**) or CLI (`./security-hub hub node list|remove`).
-  - **Cross-Platform Agent Service Management:** Install, inspect, and run agents as native background services using `./security-hub agent service <install|uninstall|start|stop|restart|status>` for macOS (launchd) and Linux (systemd).
-  - **Graceful Component Auto-Detection:** Automatically skips uninstalled or stopped components on each machine (e.g., if Docker is not installed or stopped on a remote node, only Homebrew, host daemons, and macOS updates are scanned without error).
-  - **Host Daemon Inventory:** Shows known host services per registered node with Running, Stopped, or Unknown status. Unknown means the service was detected and its runtime state could not be confirmed. On macOS, a root-run scanner checks another user's launchd domain when it finds a matching, user-owned service definition. Hub and agent scans on a shared machine each report the services visible to that node.
-- **Asynchronous Live Scan Streaming & Concurrency Guard:**
-  - One-click `↻ Scan Now` runs asynchronously in the background while streaming real-time scan progress steps (`[Hub] Scanned 12 local components...`, `[Atlas] Querying remote agent...`) over SSE.
-  - Mutex lock concurrency guard prevents concurrent scans from overlapping; simultaneous requests receive HTTP 409 Conflict and automatically hook into the live progress stream.
+1. From the repository root, create the Hub configuration and build the binary and dashboard. The build requires Go, Node.js, and Yarn.
 
----
-
-## Configuration & Preparation
-
-`security-hub` uses separate configuration files per mode (with environment variable overrides taking precedence):
-
-- **Hub mode (`./security-hub hub ...`)**: strictly requires `config.hub.yml` (template: `config.hub.example.yml`).
-- **Agent mode (`./security-hub agent ...`)**: strictly requires `config.agent.yml` (template: `config.agent.example.yml`).
-
-### 1. Preparation & Secret Generation
-
-Before starting the Hub or any remote Agent, prepare the following secrets and prerequisites:
-
-1. **Generate the `session_secret` (Hub Cookie Signing Key) & `agent_token` (Shared LAN Agent Secret):**
-   Use `openssl` (pre-installed on macOS) to generate cryptographically random 32-byte hex tokens:
-   ```bash
-   # Generate session_secret (for Hub config.hub.yml -> auth.session_secret):
-   openssl rand -hex 32
-
-   # Generate agent_token (shared between Hub and remote Agents via X-NAL-Node-Token):
-   openssl rand -hex 32
+   ```sh
+   cd daemons/security-hub
+   cp config.hub.example.yml config.hub.yml
+   make build
    ```
-2. **Prepare `services/db` (PostgreSQL on Hub):**
-   - Ensure `services/db/.env` has `SECURITY_HUB_DB_USER` and `SECURITY_HUB_DB_PASS` (matching `database.db_user` and `database.db_pass` in `config.hub.yml`).
-   - Ensure `services/db/compose.yml` exposes `127.0.0.1:5432:5432` so the host daemon can reach `postgresql`.
-3. **Configure Authentik OIDC Provider (Optional — for NAL Account SSO):**
-   - In Authentik (`https://auth.jaewook.dev`), create an **OAuth2/OpenID Provider** and Application named `security-hub`:
-     - **Client Type:** `Confidential`
-     - **Redirect URI:** `https://securityhub.jaewook.dev/api/auth/oidc/callback` (or `http://localhost:10311/api/auth/oidc/callback` for local access)
-   - Copy the **Client ID** and **Client Secret** into `auth.oidc_client_id` and `auth.oidc_client_secret` in `config.hub.yml`.
-   - *Note:* Even before Authentik is configured, you can sign in immediately using `./security-hub hub auth login-link` and register a local hardware/TouchID **Passkey**.
-4. **Configure SMTP App Password (Optional — for Email Alerts):**
-   - If using Gmail SMTP (`smtp.gmail.com:587`), generate a 16-character **Google App Password** under Google Account $\rightarrow$ Security $\rightarrow$ 2-Step Verification $\rightarrow$ App Passwords, and set `notifications.email.enabled: true`.
-5. **LAN Firewall / Static IP Check (For Multi-Node Agents):**
-   - Ensure the remote compute node has a static LAN IP (e.g., `192.168.1.x`) and allows incoming TCP connections on port `10247` from the Hub machine on the same subnet.
 
-### 2. Create `config.hub.yml` (Hub) or `config.agent.yml` (Agent)
+2. Edit `config.hub.yml`.
 
-Copy the matching example configuration and fill in the values generated above:
+   - Generate `auth.session_secret` with `openssl rand -hex 32`. If you plan to add Agents, generate a separate value for `agent_token` and share that value with each Agent.
+   - Set `web.public_url` to the URL you will open in your browser. For a local setup, use `http://localhost:10311` and set `auth.rp_id` to `localhost` for passkeys.
+   - To persist task history in PostgreSQL, start the [database stack](../../services/db), keep its loopback port mapping, and match `database.db_user` and `database.db_pass` to `SECURITY_HUB_DB_USER` and `SECURITY_HUB_DB_PASS` in `services/db/.env`. Run `./security-hub hub db init` with the database running. The Hub can also run with its local spool.
 
-```bash
+3. Start the Hub. From another terminal in the same directory, generate a sign-in link and open it within five minutes.
+
+   ```sh
+   ./security-hub hub run
+   # In a second terminal, from daemons/security-hub
+   ./security-hub hub auth login-link
+   ```
+
+4. Select **Scan Now** in the dashboard, or run `./security-hub hub scan` for a one-off CLI scan.
+
+## Add an Agent
+
+On a macOS or Linux Agent host, run these commands from the repository root:
+
+```sh
+cp daemons/security-hub/config.agent.example.yml daemons/security-hub/config.agent.yml
+./manage-daemon.sh build security-hub-agent
+```
+
+In `config.agent.yml`, set `hub_url` to the Hub URL reachable from this host and set `agent_token` to the same value used by the Hub. Set `node_name` if you prefer a name other than the hostname.
+
+Start the Agent in the foreground for initial setup, or [install it as a service](#manage-background-services).
+
+```sh
 cd daemons/security-hub
-
-# On the central Hub host:
-cp config.hub.example.yml config.hub.yml
-
-# On each remote Agent host:
-cp config.agent.example.yml config.agent.yml
+./build/security-hub-agent agent run
 ```
 
-### `config.hub.yml` & `config.agent.yml` Reference
+Agents announce themselves and poll the Hub for work over outbound HTTP. They need outbound access to the Hub URL. On the Hub dashboard, open **Manage Nodes** and approve the pending Agent. It will then appear in the node filter and be included in scans.
 
-See [`config.hub.example.yml`](./config.hub.example.yml) for Hub settings and [`config.agent.example.yml`](./config.agent.example.yml) for Agent settings.
+Use `./build/security-hub-agent agent scan` from `daemons/security-hub` to scan only the Agent host. On the Hub, `./security-hub hub node list` lists registered nodes and `./security-hub hub node remove <node-name>` removes one.
 
-### Environment Variable Overrides
+## Manage background services
 
-| Variable | Description |
-| :--- | :--- |
-| `SECURITY_HUB_NODE_NAME` / `NODE_NAME` | Explicit node name (defaults to system hostname via `os.Hostname()`) |
-| `SECURITY_HUB_AGENT_TOKEN` / `NODE_TOKEN` | Shared `X-NAL-Node-Token` secret for Hub $\leftrightarrow$ Agent LAN communication |
-| `SECURITY_HUB_URL` / `HUB_URL` | Central Security Hub URL for Agent background auto-announcement (e.g. `http://hub.lan:10311`) |
-| `SECURITY_HUB_ADVERTISE_URL` / `AGENT_ADVERTISE_URL` | Explicit agent URL reachable by Hub (e.g. `http://192.168.1.50:10247`) |
-| `SECURITY_HUB_HOST` | Bind address (default: `0.0.0.0`) |
-| `SECURITY_HUB_PORT` / `PORT` | HTTP listen port (default: `10311` for Hub, `10247` for Agent) |
-| `SECURITY_HUB_PUBLIC_URL` | External dashboard URL (e.g., `https://securityhub.jaewook.dev`) |
-| `AUTHENTIK_ISSUER` / `OIDC_ISSUER` | Authentik OIDC provider issuer URL |
-| `AUTHENTIK_CLIENT_ID` / `OIDC_CLIENT_ID` | Authentik OIDC Client ID |
-| `AUTHENTIK_CLIENT_SECRET` / `OIDC_CLIENT_SECRET` | Authentik OIDC Client Secret |
-| `SESSION_SECRET` / `NEXTAUTH_SECRET` | HMAC-SHA256 secret used to sign stateless session cookies |
-| `SECURITY_HUB_DB_NAME` / `PG_DB` | PostgreSQL database name in `services/db` (default: `security_hub_db`) |
-| `SECURITY_HUB_DB_USER` / `PG_USER` | PostgreSQL role in `services/db` (default: `security_hub`) |
-| `SECURITY_HUB_DB_PASS` / `PG_PASS` | Password for the `security_hub` PostgreSQL role |
-| `SECURITY_HUB_DATA_DIR` | Local write-ahead spool directory (default: `data`) |
-| `EMAIL_HOST` / `SMTP_HOST` | SMTP server hostname (default: `smtp.gmail.com`) |
-| `EMAIL_PORT` / `SMTP_PORT` | SMTP port (default: `587`) |
-| `EMAIL_USERNAME` / `SMTP_USERNAME` | SMTP username |
-| `EMAIL_PASSWORD` / `SMTP_PASSWORD` | SMTP password or app password |
-| `EMAIL_FROM` / `SMTP_FROM` | Sender email address |
-| `EMAIL_TO` / `SMTP_TO` | Recipient email address (setting this automatically enables email alerts) |
-| `SECURITY_HUB_GIT_COMMIT_ENABLED` / `GIT_BOT_ENABLED` | Enable/disable automated git commit after healthy Docker update (default: `true`) |
-| `SECURITY_HUB_GIT_BOT_NAME` / `GIT_BOT_NAME` | Automated git committer/author name (default: `NAL Bot`) |
-| `SECURITY_HUB_GIT_BOT_EMAIL` / `GIT_BOT_EMAIL` | Automated git committer/author email (default: `nal-git-system@jaewook.me`) |
-| `SECURITY_HUB_GIT_GPG_SIGN` / `GIT_BOT_GPG_SIGN` | Enable/disable GPG commit signing for automated commits (default: `true`) |
-| `SECURITY_HUB_GIT_GPG_KEY` / `GIT_BOT_GPG_KEY` | GPG signing key ID for automated commits (default: `024D4017DFF5360A`) |
+Run the following from the repository root on the host where the service will run. Stop any foreground instance before starting it as a service.
 
----
+| Target | Service manager | Configuration |
+| --- | --- | --- |
+| `security-hub` | macOS launchd | `daemons/security-hub/config.hub.yml` |
+| `security-hub-agent` | macOS launchd or Linux systemd | `daemons/security-hub/config.agent.yml` |
 
-## Quick Start (Hub)
-
-```bash
-cd daemons/security-hub
-
-# 1. Copy & edit Hub configuration
-cp config.hub.example.yml config.hub.yml
-
-# 2. Build frontend bundle & binary (stamps YYYY-MM-DD.HH.MM build version)
-make build       # Builds both frontend and Go binary (Hub)
-# make agent     # Agent-only Go binary without embedded frontend (no Node.js required)
-# make frontend  # Frontend bundle only
-# make daemon    # Go binary only (uses existing built frontend bundle)
-./security-hub version
-
-# 3. Provision database in services/db (if postgresql is running)
-./security-hub hub db init
-
-# 4. Run a one-off CLI scan
-./security-hub hub scan
-
-# 5. Generate a 5-minute break-glass login link for initial setup
-./security-hub hub auth login-link
-
-# 6. Start the web dashboard & background scanner (default port 10311)
-./security-hub hub run
-
-# Or install & manage as a persistent macOS user LaunchAgent:
-./security-hub hub service install   # Installs ~/Library/LaunchAgents/me.jaewook.nal.security-hub.plist
-./security-hub hub service start     # Starts Hub LaunchAgent (hub mode)
-./security-hub hub service restart   # Restarts Hub LaunchAgent (hub mode)
-./security-hub hub service stop      # Stops Hub LaunchAgent (hub mode)
-./security-hub hub service status    # Checks status
+```sh
+target=security-hub          # Use security-hub-agent on an Agent host
+./manage-daemon.sh build "$target"
+./manage-daemon.sh install "$target"
+./manage-daemon.sh start "$target"
+./manage-daemon.sh status "$target"
 ```
 
-## Multi-Node Setup (Adding Remote Agents)
+Use `./manage-daemon.sh stop "$target"` or `./manage-daemon.sh uninstall "$target"` to stop or remove the service. Use your login account for a macOS LaunchAgent. On Linux, the Agent uses a system unit when it can write to the system unit directory and a user unit otherwise. Use the same account and privilege level for subsequent lifecycle commands.
 
-`security-hub` supports central aggregation across multiple compute nodes via lightweight LAN agents (`./security-hub agent run`). Remote agents require `config.agent.yml` and can register automatically via auto-announcement or be manually configured with connection testing.
+The agent build writes `daemons/security-hub/build/security-hub-agent`. Reinstall an existing agent service to point it at that binary. To restart directly from `daemons/security-hub`, use `./security-hub hub service restart` for the Hub or `./build/security-hub-agent agent service restart` for the Agent.
 
-### 1. Agent Auto-Announcement & Web Approval (Zero-Touch Registration)
+## Use the dashboard
 
-Remote agents automatically announce themselves to the Hub and maintain a background heartbeat every 60 seconds:
+- Use the node filter to inspect one host. **Scan Now** runs asynchronously and streams progress. If a scan is already running, the UI shows the active scan.
+- Choose an update version or skip a release. Stateful Docker updates can run the [volume backup script](../../batch/backup-volumes.sh) first. With automatic rollback enabled, eligible critical Docker updates that fail health verification restore the previous Compose configuration and image. The default verification window is 60 seconds.
+- Open **Task Logs & Audit Console** for live output and task history. Logs are written to the local spool first and sync to PostgreSQL when it is available.
 
-```bash
-# On the remote node: build the agent-only binary (no Node.js/frontend build needed)
-make agent
+## Configuration reference
 
-# Create config.agent.yml from config.agent.example.yml and start the agent:
-cp config.agent.example.yml config.agent.yml
-./security-hub agent run \
-  -hub "http://<hub-lan-ip>:10311" \
-  -token "<shared-lan-secret>" \
-  -name "<optional-node-name>"
+Start with the [Hub template](./config.hub.example.yml) or [Agent template](./config.agent.example.yml). Each mode reads its own file. Environment variables override the corresponding YAML settings.
 
-# Local-only CLI scan on an Agent node:
-./security-hub agent scan
-```
+| Setting | Common environment overrides |
+| --- | --- |
+| Node name | `SECURITY_HUB_NODE_NAME` / `NODE_NAME` |
+| Shared Agent token | `SECURITY_HUB_AGENT_TOKEN` / `NODE_TOKEN` |
+| Hub URL used by Agents | `SECURITY_HUB_URL` / `HUB_URL` |
+| Agent URL metadata | `SECURITY_HUB_ADVERTISE_URL` / `AGENT_ADVERTISE_URL` |
+| Hub listen address and port | `SECURITY_HUB_HOST`, `SECURITY_HUB_PORT` / `PORT` |
+| Dashboard public URL | `SECURITY_HUB_PUBLIC_URL` |
+| Session signing key | `SESSION_SECRET` / `NEXTAUTH_SECRET` |
+| PostgreSQL database, user, and password | `SECURITY_HUB_DB_NAME`, `SECURITY_HUB_DB_USER`, `SECURITY_HUB_DB_PASS` (aliases `PG_DB`, `PG_USER`, `PG_PASS`) |
+| Local data and log spool | `SECURITY_HUB_DATA_DIR` (default `data`) |
 
-Environment variables `SECURITY_HUB_URL` (or `HUB_URL`) and `SECURITY_HUB_ADVERTISE_URL` (or `AGENT_ADVERTISE_URL`) may also be used.
+### Optional integrations
 
-**Pending Node Approval Workflow:**
-1. When an agent first announces itself, the Hub registers the device in a **Pending** status to prevent unauthorized nodes from joining.
-2. In the Hub web console, a top-bar banner immediately appears: `⚠️ 1 Pending Node(s)`.
-3. Clicking the banner (or **⚙ Manage Nodes**) reveals pending registrations displaying device name, detected OS version, and incoming URL.
-4. Click **[Approve]** to promote the node to active monitoring and include it in multi-node scans, or **[Dismiss]** to reject the registration.
+- **Authentik OIDC.** Create a confidential client with the redirect URI `<public-url>/api/auth/oidc/callback`. Set `auth.oidc_issuer`, `auth.oidc_client_id`, `auth.oidc_client_secret`, and `auth.redirect_url`. The issuer, client ID, and secret also support the corresponding `AUTHENTIK_*` or `OIDC_*` environment variables. Register a passkey after your first sign-in for direct login when the identity provider is unavailable.
+- **Email alerts.** Configure SMTP under `notifications.email` and set `enabled: true`. The `EMAIL_*` and `SMTP_*` environment variables can supply connection details and addresses. Run `./security-hub hub test-alert` to check delivery.
+- **Git commits after Docker updates.** Configure the author and signing key under `updater.git`. Set `updater.git.enabled: false` or `SECURITY_HUB_GIT_COMMIT_ENABLED=false` to disable automatic commits after successful updates.
 
----
+### Troubleshooting
 
-### 2. Manual Agent Addition & "Test Connection"
-
-You can also manually register compute nodes through the Web UI or CLI:
-
-- **Web UI with Connection Testing:**
-  1. Open the Web Console and click **⚙ Manage Nodes**.
-  2. Enter the remote agent LAN URL (`http://<agent-lan-ip>:10247`) and shared `agent_token`.
-  3. Click **⚡ Test Connection**: The Hub securely probes `/api/agent/info` on the agent, reporting round-trip latency (e.g. `12ms`), remote OS version (e.g. `darwin/arm64` or `linux/arm64`), and automatically populates the device name field if left blank.
-  4. Click **+ Add / Save Node** to persist the node.
-
-- **CLI Management:**
-  ```bash
-  # Add node manually:
-  ./security-hub hub node add <node-name> http://<agent-lan-ip>:10247 -token "<shared-lan-secret>"
-
-  # List registered nodes:
-  ./security-hub hub node list
-
-  # Remove node:
-  ./security-hub hub node remove <node-name>
-  ```
-
----
-
-### 3. Background Agent Daemon Service CLI (`agent service`)
-
-To run the remote agent as a persistent system service across reboots (requires `config.agent.yml`), use the built-in cross-platform `agent service` command:
-
-```bash
-# Install the background service (omit -advertise-url to auto-detect & refresh LAN IP on every heartbeat):
-./security-hub agent service install \
-  -name "<node-name>" \
-  -token "<shared-lan-secret>" \
-  -hub "http://<hub-lan-ip>:10311" \
-  -port 10247
-
-# Manage service lifecycle:
-./security-hub agent service status     # View running status and service identifier
-./security-hub agent service start      # Start the background daemon
-./security-hub agent service stop       # Stop the background daemon
-./security-hub agent service restart    # Restart the background daemon
-./security-hub agent service uninstall  # Remove service unit definition
-```
-
-- **macOS:** Automatically installs to `~/Library/LaunchAgents/me.jaewook.nal.security-hub-agent.plist` with `RunAtLoad`, `KeepAlive`, and stdout/stderr logging in the working directory.
-- **Linux:** Automatically installs to `/etc/systemd/system/security-hub-agent.service` with `Restart=always`, `RestartSec=5s`, and whitespace-safe quoting for `ExecStart` arguments.
-- A custom service unit path may be specified using the `-path <filepath>` flag.
-
----
-
-### 4. Real-Time Scan Progress & Concurrency Lock
-
-In the Web Console:
-- Clicking **↻ Scan Now** dispatches an asynchronous background scan across the Hub and all approved LAN agents.
-- **Live Progress Streaming:** The scan button dynamically updates to **⟳ Scanning...** (disabled), and a real-time progress pill (`#scan-progress-pill`) streams each phase of execution (e.g., `[Hub] Scanned 14 local components...`, `[Atlas] Querying remote agent...`, `Scan complete: 28 items...`) over SSE via `/api/tasks/<task_id>/stream`.
-- **Concurrency Mutex Guard:** The backend prevents simultaneous scans. If another user or background trigger starts a scan while one is already running, the server responds with HTTP 409 Conflict, and the frontend seamlessly connects to the ongoing scan's live stream.
-- Upon completion, the progress pill cleanly hides, the button returns to **↻ Scan Now**, and the dashboard metrics update automatically.
+- **Agent missing from Manage Nodes.** Check its service status and logs, confirm it can reach `hub_url`, and verify the token matches the Hub.
+- **Node connection test asks for an Agent URL.** That form probes a direct HTTP endpoint. For the bundled outbound-polling Agent, approve the announcement under **Manage Nodes**.
+- **No Docker or package results for a host.** Check that its Docker engine or package manager is available. The scanner skips unavailable components and continues inventorying the host.
+- **PostgreSQL is offline.** Task history remains available from the local spool and syncs after PostgreSQL returns.
