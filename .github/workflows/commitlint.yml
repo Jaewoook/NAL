@@ -1,0 +1,54 @@
+name: Commit Messages
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commitlint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  commitlint:
+    name: Commitlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .tool-versions
+
+      - name: Install commit tooling
+        run: corepack yarn install --frozen-lockfile --non-interactive
+
+      - name: Validate PR commits
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Commitlint skips blank input. Report any commit with an empty subject.
+          empty_subjects=$(git log --format='%H %s' "$BASE_SHA..$HEAD_SHA" | awk 'NF == 1 {print $1}')
+          if [ -n "$empty_subjects" ]; then
+            printf 'Commits with empty subjects:\n%s\n' "$empty_subjects" >&2
+            exit 1
+          fi
+          corepack yarn commitlint --strict --from "$BASE_SHA" --to "$HEAD_SHA" --verbose
+
+      # NAL uses the PR title as the default squash subject for multi-commit PRs.
+      - name: Validate squash subject
+        if: github.event.pull_request.commits > 1
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: printf '%s\n' "$PR_TITLE" | corepack yarn commitlint --strict --verbose

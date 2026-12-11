@@ -1,0 +1,7 @@
+# Commitlint skips blank input.
+if [ -z "$(git stripspace --strip-comments < "$1")" ]; then
+  printf '%s\n' 'Commit subject is required. Use type(scope): subject.' >&2
+  exit 1
+fi
+
+commitlint --strict --edit "$1"

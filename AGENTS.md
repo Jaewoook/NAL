@@ -1,0 +1,36 @@
+# NAL agent instructions
+
+## Task execution approval
+
+Before modifying any files or running any commands, including read-only commands:
+
+1. If requirements are ambiguous or have multiple interpretations, ask clarifying questions with clear options and resolve them with the user.
+2. List the files you plan to create or modify, summarize the expected scope of changes, and describe the intended inspection, verification, and operational work.
+3. Wait for the user's explicit approval of that scope before making any edits or executing commands.
+
+Approval covers the agreed scope. If the work needs to expand, explain the change and obtain explicit approval before proceeding beyond that scope. Include any planned live deployment and recovery actions in the scope you present for approval.
+
+## Common
+
+- Use a Git worktree for implementation.
+- Implement simple, well-defined tasks in the repository when the code is unlikely to need ongoing maintenance. Use external libraries when they improve maintainability, readability, or reliability.
+- Follow current syntax, supported APIs, and established patterns for the project's toolchain.
+- Do not read `.env` files or similar files that contain secrets or sensitive information. Use documented, non-secret examples and fixtures.
+
+## Web
+
+- Use Yarn as the package manager for web projects. Pin the Node.js version in `.tool-versions`.
+- Use TypeScript and React. Keep the existing framework for each project and choose Vite or Next.js as appropriate for new projects.
+- Configure a linter and formatter. Follow established web practices, including accessible interfaces, responsive layouts, and checking types, tests, and builds before completion.
+
+## Security
+
+- Route all inbound traffic from external networks through Cloudflare Tunnel.
+- Open only the ports each node needs.
+- Avoid editing Nginx endpoint configuration by hand. Use version-controlled configuration or the established automation.
+
+## Commit messages
+
+From the root of each worktree, use the Node.js version in `.tool-versions` and run `yarn install --frozen-lockfile` to install the local Husky `commit-msg` hook.
+
+Use scoped Conventional Commits in the form `type(scope): subject`. Use lowercase scopes such as `llm/gateway` and mark breaking changes with a `!` before the colon or a `BREAKING CHANGE` footer. Generated merge and revert messages must also follow the convention when included in a PR. The Commitlint check validates all PR commits and the PR title when GitHub uses it as the default squash subject.
