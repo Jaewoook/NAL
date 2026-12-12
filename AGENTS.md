@@ -33,6 +33,8 @@ Approval covers the agreed scope. If the work needs to expand, explain the chang
 
 ## Commit messages
 
+Before creating a commit, show the full proposed commit message to the user and wait for approval.
+
 From the root of each worktree, use the Node.js version in `.tool-versions` and run `yarn install --frozen-lockfile` to install the local Husky `commit-msg` hook.
 
 Use scoped Conventional Commits in the form `type(scope): subject`. Use lowercase scopes such as `llm/gateway` and mark breaking changes with a `!` before the colon or a `BREAKING CHANGE` footer. Generated merge and revert messages must also follow the convention when included in a PR. The Commitlint check validates all PR commits and the PR title when GitHub uses it as the default squash subject.
