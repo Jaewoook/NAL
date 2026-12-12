@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Shared agent-boundary policy for coding-agent tool hooks.
+
+Reads one JSON object on stdin and prints one decision as JSON on stdout:
+
+    {"decision": "allow" | "ask" | "deny", "reason": "..."}
+
+Exit status is always 0 for a produced decision; malformed input fails
+closed with a deny so a broken adapter cannot silently disable the policy.
+
+Input contract (normalised by the per-client adapter in scripts/agent-hooks):
+
+    {
+      "tool":  "read" | "write" | "command" | "other",
+      "text":  "<file path for read/write, shell command for command>"
+    }
+
+Rules:
+  * deny reads or writes of secret material (.env files except .env.test
+    fixtures, secrets/, credentials*, id_rsa*, *.pem, *.key, .netrc);
+  * ask on live-infrastructure commands (deploy scripts, manage-service,
+  * gh release, kubectl/helm/ansible, cloud CLIs, git push --force,
+    git reset --hard, sudo, rm -rf);
+  * allow everything else.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+EXIT_OK = 0
+
+# File-name patterns for secret material. A path component (not just the
+# basename) is checked, so services/llm/.env is covered as well as .env.
+SECRET_NAME_RE = re.compile(
+    r"(?:^|/)(?:\.env(?!\.test$)|\.env\..+|secrets(?:/|$)|credentials(?:\b|[./_-].*)?"
+    r"|id_rsa(?:\.pub)?|.*\.pem|.*\.key|\.netrc$)",
+    re.IGNORECASE,
+)
+FIXTURE_NAMES = {".env.test", "env.test"}
+
+# A path-looking token inside a command or apply_patch text: at least one
+# path separator or a leading dot, so bare words are not treated as paths.
+PATHISH_RE = re.compile(r"[\w.~@/-]+")
+
+
+def pathish_candidates(text: str) -> list[str]:
+    return [token for token in PATHISH_RE.findall(text) if "/" in token or token.startswith(".")]
+
+# Command patterns that touch live infrastructure or destroy state.
+LIVE_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?:^|[\s;&|(])manage-service\b"), "manage-service controls live services"),
+    (re.compile(r"(?:^|[\s;&|(])\.?/?scripts/deploy\b"), "scripts/deploy deploys to live nodes"),
+    (re.compile(r"(?:^|[\s;&|(])(?:nodes/[\w.-]+/)?deploy\.sh\b"), "deploy.sh deploys to a live node"),
+    (re.compile(r"(?:^|[\s;&|(])gh\s+release\b"), "gh release publishes releases"),
+    (re.compile(r"(?:^|[\s;&|(])kubectl\b"), "kubectl changes live cluster state"),
+    (re.compile(r"(?:^|[\s;&|(])helm\b"), "helm changes live cluster state"),
+    (re.compile(r"(?:^|[\s;&|(])ansible(?:-playbook)?\b"), "ansible changes live nodes"),
+    (re.compile(r"(?:^|[\s;&|(])(?:aws|gcloud|az|doctl|terraform|vault)\b"), "cloud CLI changes live infrastructure"),
+    (re.compile(r"git\s+push\b[^\n;&|]*(?:--force(?:-with-lease)?(?!=)|\s-f(?=\s|$))"), "git force-push rewrites remote history"),
+    (re.compile(r"git\s+reset\s+--hard"), "git reset --hard discards local work"),
+    (re.compile(r"(?:^|[\s;&|(])sudo\b"), "sudo escalates on this machine"),
+    (re.compile(r"\brm\s+(?:-[a-z]*\s+)*-[a-z]*r[a-z]*f|\brm\s+(?:-[a-z]*\s+)*-[a-z]*f[a-z]*r"), "rm -rf deletes recursively"),
+)
+
+
+def is_secret_path(path: str) -> bool:
+    normalised = path.replace("\\", "/")
+    name = normalised.rsplit("/", 1)[-1]
+    if name in FIXTURE_NAMES:
+        return False
+    return bool(SECRET_NAME_RE.search(normalised))
+
+
+def decide(payload: dict) -> dict:
+    tool = str(payload.get("tool", "other"))
+    text = str(payload.get("text", ""))
+
+    if tool in {"read", "write"} and text:
+        if is_secret_path(text):
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"{text} is secret material. Use the committed .env.test "
+                    "fixture instead, or ask the user to share the value."
+                ),
+            }
+    if tool == "command" and text:
+        # Commands (and Codex apply_patch patch text) that name secret
+        # files are denied like the read/write tools are. Any token that
+        # looks like a path is tested as one.
+        for candidate in pathish_candidates(text):
+            if is_secret_path(candidate):
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"command references {candidate}, which is secret material. "
+                        "Use the committed .env.test fixture instead."
+                    ),
+                }
+        for pattern, why in LIVE_COMMAND_PATTERNS:
+            if pattern.search(text):
+                return {"decision": "ask", "reason": why}
+    return {"decision": "allow", "reason": ""}
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            raise ValueError("input must be a JSON object")
+    except (ValueError, TypeError) as exc:
+        print(json.dumps({"decision": "deny", "reason": f"agent-guard: malformed hook input ({exc})"}))
+        return EXIT_OK
+    print(json.dumps(decide(payload)))
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

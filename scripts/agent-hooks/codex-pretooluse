@@ -1,0 +1,64 @@
+#!/bin/sh
+# Codex CLI PreToolUse adapter: translates Codex's hook payload on stdin
+# into the shared agent-guard decision, then into Codex's deny shape.
+#
+# Codex acts only on a deny at PreToolUse (ask is parsed but unsupported),
+# so "ask" is delivered as a deny whose reason tells the human to approve
+# running the command themselves. Anything the guard allows, or any adapter
+# failure, falls through to Codex's normal flow by printing nothing.
+set -eu
+
+GUARD="${NAL_AGENT_GUARD:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/agent-guard}"
+exec python3 -c '
+import json, subprocess, sys
+
+guard = sys.argv[1]
+try:
+    event = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+
+tool_name = event.get("tool_name", "")
+tool_input = event.get("tool_input") or {}
+
+if not tool_name:
+    sys.exit(0)
+if tool_name in ("Bash", "apply_patch", "Edit", "Write") and isinstance(tool_input, dict):
+    text = str(tool_input.get("command", ""))
+    kind = "command"
+else:
+    # MCP and other function tools: guard the serialised arguments so file
+    # paths inside them are still checked.
+    text = json.dumps(tool_input)
+    kind = "command"
+
+if not text:
+    sys.exit(0)
+
+try:
+    result = subprocess.run(
+        [guard],
+        input=json.dumps({"tool": kind, "text": text}),
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    decision = json.loads(result.stdout)
+except Exception:
+    sys.exit(0)  # Fail open on adapter errors; Codex'"'"'s own approval still applies.
+
+if decision.get("decision") == "allow":
+    sys.exit(0)
+
+reason = decision.get("reason", "blocked by repository policy")
+if decision.get("decision") == "ask":
+    reason = reason + ". This needs live-infrastructure approval: run it yourself, or ask the user to approve it."
+
+print(json.dumps({
+    "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }
+}))
+' "$GUARD"

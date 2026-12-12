@@ -1,0 +1,62 @@
+#!/bin/sh
+# Antigravity PreToolUse adapter: translates the Antigravity hook payload on
+# stdin into the shared agent-guard decision, then into Antigravity's
+# decision shape. Antigravity supports real approval gating, so "ask" maps
+# to "force_ask" (always prompts, ignoring cached permissions) and "deny"
+# maps to "deny". Allow and adapter failures print {} (proceed).
+set -eu
+
+GUARD="${NAL_AGENT_GUARD:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/agent-guard}"
+exec python3 -c '
+import json, subprocess, sys
+
+guard = sys.argv[1]
+try:
+    event = json.load(sys.stdin)
+except ValueError:
+    print("{}")
+    sys.exit(0)
+
+call = event.get("toolCall") or {}
+args = call.get("args") or {}
+name = call.get("name", "")
+
+# Antigravity tool names: read_file/write_file/edit_file carry Path;
+# run_command carries CommandLine; everything else is guarded by its
+# serialised arguments.
+if "CommandLine" in args:
+    payload = {"tool": "command", "text": str(args["CommandLine"])}
+elif "Path" in args:
+    kind = "read" if name == "read_file" else "write"
+    payload = {"tool": kind, "text": str(args["Path"])}
+elif args:
+    payload = {"tool": "command", "text": json.dumps(args)}
+else:
+    payload = None
+
+if payload is None:
+    print("{}")
+    sys.exit(0)
+
+try:
+    result = subprocess.run(
+        [guard],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    decision = json.loads(result.stdout)
+except Exception:
+    print("{}")  # Fail open on adapter errors; Antigravity'"'"'s own policy still applies.
+    sys.exit(0)
+
+outcome = decision.get("decision")
+reason = decision.get("reason", "blocked by repository policy")
+if outcome == "deny":
+    print(json.dumps({"decision": "deny", "reason": reason}))
+elif outcome == "ask":
+    print(json.dumps({"decision": "force_ask", "reason": reason}))
+else:
+    print("{}")
+' "$GUARD"
