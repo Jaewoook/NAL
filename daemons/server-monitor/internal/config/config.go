@@ -125,6 +125,36 @@ type SlackConfig struct {
 	WebhookURL string `yaml:"webhook_url"`
 }
 
+// SlackSocketCommandConfig configures the inbound slash command name handled
+// by the Socket Mode listener (e.g. "/server-monitor").
+type SlackSocketCommandConfig struct {
+	Name string `yaml:"name"`
+}
+
+// SlackSocketPeerConfig declares a trusted peer host that the Socket Mode
+// listener queries for status readings. Only the fixed, read-only metrics
+// command runs over the configured SSH host alias; the alias itself is
+// operator-controlled YAML, never derived from Slack input.
+type SlackSocketPeerConfig struct {
+	Name string `yaml:"name"`
+	Host string `yaml:"host"`
+}
+
+// SlackSocketConfig configures the opt-in Slack Socket Mode slash-command
+// listener. It is independent from notifications.slack: outgoing webhook
+// alerting keeps working whether or not commands are enabled.
+type SlackSocketConfig struct {
+	Enabled       bool                     `yaml:"enabled"`
+	AppToken      string                   `yaml:"app_token"`
+	BotToken      string                   `yaml:"bot_token"`
+	TeamID        string                   `yaml:"team_id"`
+	AllowedUsers  []string                 `yaml:"allowed_users"`
+	AllowedChans  []string                 `yaml:"allowed_channels"`
+	Command       SlackSocketCommandConfig `yaml:"command"`
+	Peers         []SlackSocketPeerConfig  `yaml:"peers"`
+	SSHTimeoutSec int                      `yaml:"ssh_timeout_seconds"`
+}
+
 // EmailConfig defines SMTP settings for email alerting.
 type EmailConfig struct {
 	Enabled   bool   `yaml:"enabled"`
@@ -145,11 +175,12 @@ type WebhookConfig struct {
 
 // NotificationsConfig bundles all supported notification channels.
 type NotificationsConfig struct {
-	Telegram TelegramConfig `yaml:"telegram"`
-	Discord  DiscordConfig  `yaml:"discord"`
-	Slack    SlackConfig    `yaml:"slack"`
-	Email    EmailConfig    `yaml:"email"`
-	Webhook  WebhookConfig  `yaml:"webhook"`
+	Telegram TelegramConfig    `yaml:"telegram"`
+	Discord  DiscordConfig     `yaml:"discord"`
+	Slack    SlackConfig       `yaml:"slack"`
+	Commands SlackSocketConfig `yaml:"slack_commands"`
+	Email    EmailConfig       `yaml:"email"`
+	Webhook  WebhookConfig     `yaml:"webhook"`
 }
 
 // LoggingConfig configures dedicated file logging and log rotation.
@@ -250,6 +281,17 @@ func DefaultConfig() *Config {
 			Slack: SlackConfig{
 				Enabled:    false,
 				WebhookURL: "",
+			},
+			Commands: SlackSocketConfig{
+				Enabled:       false,
+				AppToken:      "",
+				BotToken:      "",
+				TeamID:        "",
+				AllowedUsers:  nil,
+				AllowedChans:  nil,
+				Command:       SlackSocketCommandConfig{Name: "/server-monitor"},
+				Peers:         nil,
+				SSHTimeoutSec: 15,
 			},
 			Email: EmailConfig{
 				Enabled:   false,
@@ -353,6 +395,9 @@ func ValidateAndApplyDefaults(cfg *Config) {
 
 	defaultInt(&cfg.Heartbeat.IntervalSeconds, def.Heartbeat.IntervalSeconds)
 	defaultInt(&cfg.Digest.IntervalHours, def.Digest.IntervalHours)
+
+	defaultString(&cfg.Notifications.Commands.Command.Name, def.Notifications.Commands.Command.Name)
+	defaultInt(&cfg.Notifications.Commands.SSHTimeoutSec, def.Notifications.Commands.SSHTimeoutSec)
 
 	defaultString(&cfg.Logging.FilePath, def.Logging.FilePath)
 	defaultInt(&cfg.Logging.MaxSizeMB, def.Logging.MaxSizeMB)

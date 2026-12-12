@@ -43,6 +43,18 @@ type SystemMetrics struct {
 	Load15         float64       `json:"load_15" yaml:"load_15"`
 	UptimeSeconds  uint64        `json:"uptime_seconds" yaml:"uptime_seconds"`
 	TopProcesses   []ProcessInfo `json:"top_processes,omitempty" yaml:"top_processes,omitempty"`
+
+	// MemoryUsedBytes/MemoryTotalBytes carry RAM capacity alongside the usage
+	// percentage when the platform exposes it. Zero means unavailable.
+	MemoryUsedBytes  uint64 `json:"memory_used_bytes,omitempty" yaml:"memory_used_bytes,omitempty"`
+	MemoryTotalBytes uint64 `json:"memory_total_bytes,omitempty" yaml:"memory_total_bytes,omitempty"`
+
+	// GPU utilization (macOS accelerator telemetry). GPUFailed marks an
+	// attempted-but-failed read so on-demand status can report an explicit
+	// error instead of an "unavailable" reading.
+	GPUPercent float64 `json:"gpu_percent" yaml:"gpu_percent"`
+	HasGPUUtil bool    `json:"has_gpu_util" yaml:"has_gpu_util"`
+	GPUFailed  bool    `json:"gpu_failed,omitempty" yaml:"gpu_failed,omitempty"`
 }
 
 // RawConditionEvent represents an evaluation outcome from the anomaly detector.

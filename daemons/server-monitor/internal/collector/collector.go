@@ -114,6 +114,8 @@ func (c *Collector) CollectContext(ctx context.Context) (*models.SystemMetrics, 
 		errs = append(errs, fmt.Errorf("failed to collect virtual memory: %w", err))
 	} else {
 		metrics.MemoryPercent = vmem.UsedPercent
+		metrics.MemoryUsedBytes = vmem.Used
+		metrics.MemoryTotalBytes = vmem.Total
 	}
 
 	// 3. Disk Usage
@@ -147,6 +149,16 @@ func (c *Collector) CollectContext(ctx context.Context) (*models.SystemMetrics, 
 	c.collectTemperatures(ctx, metrics)
 
 	return metrics, errors.Join(errs...)
+}
+
+// CollectStatusContext adds GPU utilization to an on-demand status sample.
+func (c *Collector) CollectStatusContext(ctx context.Context) (*models.SystemMetrics, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	metrics, err := c.CollectContext(ctx)
+	c.collectGPUUtilization(ctx, metrics)
+	return metrics, err
 }
 
 func (c *Collector) collectTemperatures(ctx context.Context, metrics *models.SystemMetrics) {

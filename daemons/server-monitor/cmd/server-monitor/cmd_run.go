@@ -11,6 +11,7 @@ import (
 
 	"github.com/jaewoook/server-monitor/internal/daemon"
 	"github.com/jaewoook/server-monitor/internal/logger"
+	"github.com/jaewoook/server-monitor/internal/slackcommands"
 )
 
 func runDaemon(args []string, stdout, stderr io.Writer, appCfg *appConfig) int {
@@ -55,6 +56,16 @@ func runDaemon(args []string, stdout, stderr io.Writer, appCfg *appConfig) int {
 		var cancel context.CancelFunc
 		ctx, cancel = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
+	}
+
+	// Opt-in Slack Socket Mode slash-command listener (Axis). It runs
+	// alongside the monitoring loop; outgoing webhook alerting is unaffected.
+	if cfg.Notifications.Commands.Enabled {
+		go func() {
+			if err := slackcommands.Run(ctx, cfg, appLogger); err != nil && ctx.Err() == nil {
+				appLogger.Printf("[slack-commands] listener stopped: %v", err)
+			}
+		}()
 	}
 
 	if err := d.Run(ctx); err != nil {
