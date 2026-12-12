@@ -176,7 +176,7 @@ func responseURLResponder(responseURL string, logf func(string, ...any)) Respond
 		endpoint, err := url.Parse(responseURL)
 		if err != nil || endpoint.Scheme != "https" || endpoint.User != nil ||
 			(endpoint.Host != "hooks.slack.com" && endpoint.Host != "hooks.slack-gov.com") {
-			return errors.New("Slack response endpoint is invalid")
+			return errors.New("invalid Slack response endpoint")
 		}
 		payload := map[string]string{
 			"response_type": "ephemeral",

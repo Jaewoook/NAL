@@ -245,9 +245,9 @@ func (h *Handler) Handle(ctx context.Context, inv Invocation, respond Responder)
 		return
 	}
 
-	kind, hostFilter, usageErr := parseSubcommand(inv.Text)
-	if usageErr != nil {
-		h.reply(ctx, inv, respond, usageErr.Error())
+	kind, hostFilter, err := parseSubcommand(inv.Text)
+	if err != nil {
+		h.reply(ctx, inv, respond, usageText)
 		return
 	}
 
@@ -281,6 +281,8 @@ func containsFold(list []string, want string) bool {
 
 const usageText = "Usage: `/server-monitor ram|usage|temperature [axis|atlas]`"
 
+var errInvalidSubcommand = errors.New("invalid status subcommand")
+
 // hostTokenPattern is a conservative allow-list for the optional host token:
 // letters, digits, hyphens, underscores, and dots only. Anything else (shell
 // metacharacters, flags, URLs) is rejected as a usage error before any host
@@ -309,20 +311,20 @@ func isSafeHostToken(s string) bool {
 func parseSubcommand(text string) (kind string, hostFilter string, err error) {
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
-		return "", "", errors.New(usageText)
+		return "", "", errInvalidSubcommand
 	}
 	switch strings.ToLower(fields[0]) {
 	case "ram", "usage", "temperature":
 		kind = strings.ToLower(fields[0])
 	default:
-		return "", "", errors.New(usageText)
+		return "", "", errInvalidSubcommand
 	}
 	if len(fields) > 2 {
-		return "", "", errors.New(usageText)
+		return "", "", errInvalidSubcommand
 	}
 	if len(fields) == 2 {
 		if !isSafeHostToken(fields[1]) {
-			return "", "", errors.New(usageText)
+			return "", "", errInvalidSubcommand
 		}
 		hostFilter = strings.ToLower(fields[1])
 	}
@@ -537,7 +539,7 @@ func postJSON(ctx context.Context, client *http.Client, responseURL string, payl
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return errors.New("Slack response request failed")
+		return errors.New("request to Slack failed")
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
