@@ -1,0 +1,16 @@
+{
+  "nal-agent-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|write_file|edit_file|call_mcp_tool|mcp_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel)\"/scripts/agent-hooks/antigravity-pretooluse",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

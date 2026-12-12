@@ -16,6 +16,7 @@ Approval covers the agreed scope. If the work needs to expand, explain the chang
 - Implement simple, well-defined tasks in the repository when the code is unlikely to need ongoing maintenance. Use external libraries when they improve maintainability, readability, or reliability.
 - Follow current syntax, supported APIs, and established patterns for the project's toolchain.
 - Do not read `.env` files or similar files that contain secrets or sensitive information. Use documented, non-secret examples and fixtures.
+- Agent tool boundaries enforce this repo's policy through `scripts/agent-guard`: secret files are denied and live-infrastructure commands need explicit approval. Per-client setup is in [agent/boundaries.md](agent/boundaries.md).
 
 ## Web
 
