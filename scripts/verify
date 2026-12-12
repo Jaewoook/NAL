@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Select affected files and run NAL's offline shell and YAML checks."""
+"""Select affected files and run NAL's offline shell, YAML, and component checks."""
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -39,6 +40,81 @@ PRIVATE_NAMES = {
     "config.agent.yml",
 }
 PRIVATE_PATTERN = re.compile(r"(^|[._-])(?:secrets?|credentials?|tokens?|passwords?)([._-]|$)", re.I)
+# Committed, non-secret test fixtures may use an .env-style name.
+ENV_TEST_NAMES = {".env.test", "env.test"}
+
+# Offline component checks. Each package runs its own declared check scripts
+# with the toolchain it pins. A Go package with "embeds" checks that frontend
+# package itself first, because its build embeds the frontend bundle.
+# "requires" packages, when selected, must pass before this one runs.
+PACKAGES = {
+    "web": {
+        "kind": "yarn",
+        "dir": "web",
+        "scripts": ["lint", "test", "build"],
+    },
+    "daemons/security-hub": {
+        "kind": "go",
+        "dir": "daemons/security-hub",
+        "embeds": "daemons/security-hub/frontend",
+        "steps": [
+            {"label": "gofmt", "argv": ["gofmt", "-l", "."], "expect": "empty"},
+            {"label": "go vet", "argv": ["go", "vet", "./..."]},
+            {"label": "go vet agent", "argv": ["go", "vet", "-tags", "agent", "./..."]},
+            {"label": "go test", "argv": ["go", "test", "-count=1", "./..."]},
+            {"label": "go test agent", "argv": ["go", "test", "-tags", "agent", "-count=1", "./..."]},
+            {"label": "go build", "argv": ["go", "build", "-o", os.devnull, "./cmd/security-hub"]},
+            {
+                "label": "go build agent",
+                "argv": ["go", "build", "-tags", "agent", "-o", os.devnull, "./cmd/security-hub"],
+            },
+        ],
+    },
+    "daemons/security-hub/frontend": {
+        "kind": "yarn",
+        "dir": "daemons/security-hub/frontend",
+        "scripts": ["lint", "format:check", "typecheck", "test", "build"],
+    },
+    "daemons/server-monitor": {
+        "kind": "go",
+        "dir": "daemons/server-monitor",
+        "steps": [
+            {"label": "gofmt", "argv": ["gofmt", "-l", "."], "expect": "empty"},
+            {"label": "go vet", "argv": ["go", "vet", "./..."]},
+            {"label": "go test", "argv": ["go", "test", "-count=1", "./..."]},
+            {"label": "go build", "argv": ["go", "build", "-o", os.devnull, "./cmd/server-monitor"]},
+        ],
+    },
+    "services/llm/gateway": {
+        "kind": "yarn",
+        "dir": "services/llm/gateway",
+        "scripts": ["typecheck", "lint", "format:check", "test"],
+    },
+    "services/llm/gateway/frontend": {
+        "kind": "yarn",
+        "dir": "services/llm/gateway/frontend",
+        "scripts": ["typecheck", "lint", "format:check", "test", "build"],
+    },
+    "tools/atlas-llm-mcp": {
+        "kind": "python",
+        "dir": "tools/atlas-llm-mcp",
+        "min_python": (3, 11),
+        # Imports exercised by tests/test_agent.py (see requirements-test.txt).
+        "modules": ["httpx", "mcp"],
+        "steps": [
+            {"label": "unittest", "argv": ["{python}", "-m", "unittest", "discover", "-s", "tests"]},
+        ],
+    },
+}
+# Component manifests drive selection itself, like the other shared scopes.
+SHARED_SCOPES.update({name: "" for name in PACKAGES})
+# Files that define a package's checks. A change here must re-run that
+# package's checks even when the component selector maps it elsewhere.
+PACKAGE_MANIFESTS = {
+    f"{_package['dir']}/{manifest}": _name
+    for _name, _package in PACKAGES.items()
+    for manifest in ("package.json", "go.mod", "pyproject.toml", "requirements-test.txt")
+}
 
 PASSED = 0
 FAILED = 1
@@ -98,6 +174,11 @@ def select_components(changed, available):
         scope = SHARED_SCOPES.get(path.as_posix())
         if scope:
             selected.update(name for name in available if name.startswith(scope))
+        package_name = PACKAGE_MANIFESTS.get(path.as_posix())
+        if package_name:
+            # The manifest's directory component and the package itself.
+            selected.add(component(Path(PACKAGES[package_name]["dir"]) / "x"))
+            selected.add(package_name)
 
     pending = list(selected)
     while pending:
@@ -118,6 +199,8 @@ def check_kind(path):
 def safe_file(root, path):
     for part in path.parts:
         name = part.lower()
+        if name in ENV_TEST_NAMES:
+            continue
         if name in PRIVATE_NAMES or name == ".env" or name.startswith(".env."):
             return False
         if name.endswith(".env") or PRIVATE_PATTERN.search(name):
@@ -237,13 +320,185 @@ def check_shell(root, paths):
         yield BLOCKED, "shell: ShellCheck is required"
 
 
+def tool_versions_node(root, directory):
+    # The nearest .tool-versions wins: package, then its parents, then root.
+    for parent in [directory, *directory.parents]:
+        try:
+            text = (parent / ".tool-versions").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            words = line.split()
+            if words[:1] == ["nodejs"] and words[1:]:
+                relative = (parent / ".tool-versions").relative_to(root)
+                return words[1], relative.as_posix()
+    return None, None
+
+
+def node_major(version):
+    match = re.match(r"v?(\d+)", version or "")
+    return match.group(1) if match else None
+
+
+def check_yarn(root, name, package, env):
+    label = f"yarn {name}"
+    directory = root / package["dir"]
+    if not shutil.which("yarn"):
+        yield BLOCKED, f"{label}: yarn is required"
+        return
+    if not shutil.which("node"):
+        yield BLOCKED, f"{label}: node is required"
+        return
+
+    expected, source = tool_versions_node(root, directory)
+    probe = subprocess.run(["node", "--version"], cwd=directory, capture_output=True, env=env)
+    actual = os.fsdecode(probe.stdout).strip()
+    if probe.returncode or not actual:
+        yield BLOCKED, f"{label}: node --version failed"
+        return
+    if expected and node_major(actual) != node_major(expected):
+        yield BLOCKED, f"{label}: Node.js {expected} is required ({source}), found {actual}"
+        return
+
+    lockfile = directory / "yarn.lock"
+    if not lockfile.is_file():
+        yield FAILED, f"{label}: yarn.lock is missing"
+        return
+    install = subprocess.run(
+        ["yarn", "install", "--frozen-lockfile", "--silent"], cwd=directory, env=env
+    )
+    if install.returncode:
+        yield FAILED, f"{label}: yarn install --frozen-lockfile"
+        return
+
+    try:
+        manifest = json.loads((directory / "package.json").read_text(encoding="utf-8"))
+        declared = set(manifest.get("scripts", {}))
+    except (OSError, ValueError) as exc:
+        yield FAILED, f"{label}: package.json: {exc}"
+        return
+
+    yield PASSED, f"{label}: install (Node.js {actual})"
+    for script in package["scripts"]:
+        step = f"{label} {script!r}"
+        if script not in declared:
+            yield FAILED, f"{step}: script is not declared in package.json"
+            continue
+        result = subprocess.run(["yarn", "run", script], cwd=directory, env=env)
+        yield (PASSED if result.returncode == 0 else FAILED), step
+
+
+def check_go(root, name, package, env, embedded=None):
+    label = f"go {name}"
+    directory = root / package["dir"]
+    if not shutil.which("go"):
+        yield BLOCKED, f"{label}: go is required"
+        return
+    if not (directory / "go.mod").is_file():
+        yield FAILED, f"{label}: go.mod is missing"
+        return
+
+    yield PASSED, f"{label}: prerequisites"
+    if embedded:
+        # The go build embeds the frontend bundle, so the frontend package
+        # is checked here, in full, before this package's own steps. A failed
+        # or blocked frontend stops this package: no bundle, no valid build.
+        embedded_name, embedded_package = embedded
+        for status, detail in check_yarn(root, embedded_name, embedded_package, env):
+            yield status, detail
+            if status is not PASSED:
+                return
+    for step in package["steps"]:
+        result = subprocess.run(step["argv"], cwd=directory, capture_output=True, env=env)
+        detail = f"{label} {step['label']!r}"
+        if result.returncode:
+            output = (os.fsdecode(result.stderr) or os.fsdecode(result.stdout)).strip()
+            yield FAILED, f"{detail}: {output.splitlines()[-1] if output else 'command failed'}"
+            return
+        if step.get("expect") == "empty" and os.fsdecode(result.stdout).strip():
+            yield FAILED, f"{detail}: unformatted files: {os.fsdecode(result.stdout).split()}"
+            return
+        yield PASSED, detail
+
+
+def check_python(root, name, package, env):
+    label = f"python {name}"
+    directory = root / package["dir"]
+    python = shutil.which("python3")
+    if not python:
+        yield BLOCKED, f"{label}: python3 is required"
+        return
+    version_probe = subprocess.run(
+        [python, "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"],
+        capture_output=True,
+        env=env,
+    )
+    version = os.fsdecode(version_probe.stdout).strip()
+    if version_probe.returncode:
+        yield BLOCKED, f"{label}: python3 --version failed"
+        return
+    if tuple(int(part) for part in version.split(".")) < package.get("min_python", (3,)):
+        wanted = ".".join(map(str, package["min_python"]))
+        yield BLOCKED, f"{label}: Python {wanted} is required, found {version}"
+        return
+
+    modules = package.get("modules", [])
+    if modules:
+        probe = subprocess.run(
+            [python, "-c", "import " + ", ".join(modules)],
+            cwd=directory,
+            capture_output=True,
+            env=env,
+        )
+        if probe.returncode:
+            missing = os.fsdecode(probe.stderr).strip().splitlines()[-1:] or [""]
+            yield BLOCKED, f"{label}: test dependencies are not installed: {missing[0]}"
+            return
+
+    yield PASSED, f"{label}: prerequisites (Python {version})"
+    for step in package["steps"]:
+        argv = [part.replace("{python}", python) for part in step["argv"]]
+        result = subprocess.run(argv, cwd=directory, env=env)
+        yield (PASSED if result.returncode == 0 else FAILED), f"{label} {step['label']!r}"
+
+
+CHECKERS = {"yarn": check_yarn, "go": check_go, "python": check_python}
+
+
+def planned_component_checks(selected):
+    """Component check labels that a run would attempt, in run order."""
+    planned = []
+    for name in sorted(selected):
+        package = PACKAGES.get(name)
+        if not package:
+            continue
+        kind = package["kind"]
+        if kind == "yarn":
+            planned.append(f"yarn {name}: install (Node.js from .tool-versions)")
+            planned.extend(f"yarn {name} {script!r}" for script in package["scripts"])
+        elif kind == "go":
+            planned.append(f"go {name}: prerequisites")
+            embedded = package.get("embeds")
+            if embedded:
+                planned.extend(
+                    f"yarn {embedded} {script!r}" for script in PACKAGES[embedded]["scripts"]
+                )
+            planned.extend(f"go {name} {step['label']!r}" for step in package["steps"])
+        elif kind == "python":
+            planned.append(f"python {name}: prerequisites")
+            planned.extend(f"python {name} {step['label']!r}" for step in package["steps"])
+    return planned
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--all", action="store_true", help="check all eligible repository files")
     mode.add_argument("--base", metavar="REF", help="compare branch changes from this ref")
     parser.add_argument("--list", action="store_true", help="list checks without running them")
-    parser.add_argument("--check", choices=("shell", "yaml"), help="run only this check")
+    parser.add_argument(
+        "--check", choices=("shell", "yaml", "yarn", "go", "python"), help="run only this check"
+    )
     args = parser.parse_args()
 
     try:
@@ -268,16 +523,76 @@ def main():
         for kind, entries in checks.items():
             for path in entries:
                 print(f"{kind} {path.as_posix()!r}")
+        planned = selected if args.check is None else {
+            name for name in selected
+            if PACKAGES.get(name, {}).get("kind") == args.check
+        }
+        for label in planned_component_checks(planned):
+            print(f"planned {label}")
         return PASSED
-    if not any(checks.values()):
-        print("No eligible shell or YAML files to check.")
+    if not any(checks.values()) and not planned_component_checks(
+        selected if args.check is None else {
+            name for name in selected
+            if PACKAGES.get(name, {}).get("kind") == args.check
+        }
+    ):
+        print("No eligible files or component checks to check.")
         return PASSED
 
+    env = os.environ.copy()
+    env["CI"] = "true"
     statuses = set()
     for checker, kind in ((check_shell, "shell"), (check_yaml, "yaml")):
+        if args.check not in (None, kind):
+            continue
         for status, detail in checker(root, checks[kind]):
             statuses.add(status)
             print(f"{LABELS[status]} {detail}", flush=True)
+
+    failed_packages = set()
+    # A frontend whose bundle the owner's go build embeds is checked there,
+    # so the owner pulls it into scope.
+    embedded_by = {
+        package["embeds"]: name
+        for name, package in PACKAGES.items()
+        if package.get("embeds") and name in selected
+    }
+    for name in sorted(selected):
+        package = PACKAGES.get(name)
+        if not package:
+            continue
+        # An embedded frontend runs inside its owner's checks, but it is still
+        # runnable on its own with --check yarn.
+        if name in embedded_by and args.check != "yarn":
+            continue
+        if args.check is not None and package["kind"] != args.check:
+            continue
+        blocked_by = sorted(
+            dependency for dependency in package.get("requires", [])
+            if dependency in selected and dependency in failed_packages
+        )
+        if blocked_by:
+            for dependency in blocked_by:
+                statuses.add(BLOCKED)
+                print(f"BLOCKED {package['kind']} {name}: blocked by failed {dependency} checks", flush=True)
+            failed_packages.add(name)
+            continue
+        embedded = None
+        if package.get("embeds"):
+            embedded = (package["embeds"], PACKAGES[package["embeds"]])
+        package_failed = False
+        checker = CHECKERS[package["kind"]]
+        if package["kind"] == "go":
+            results = checker(root, name, package, env, embedded=embedded)
+        else:
+            results = checker(root, name, package, env)
+        for status, detail in results:
+            statuses.add(status)
+            package_failed = package_failed or status is FAILED
+            print(f"{LABELS[status]} {detail}", flush=True)
+        if package_failed:
+            failed_packages.add(name)
+
     if FAILED in statuses:
         return FAILED
     if BLOCKED in statuses:

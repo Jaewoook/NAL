@@ -5,13 +5,14 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "Testing Open WebUI web search configuration in $DIR..."
 
-# Check .env has web search settings
-test -f "$DIR/.env" || { echo "$DIR/.env missing"; exit 1; }
-grep -q "ENABLE_WEB_SEARCH=True" "$DIR/.env" || { echo "ENABLE_WEB_SEARCH=True missing in .env"; exit 1; }
-grep -q "WEB_SEARCH_ENGINE=searxng" "$DIR/.env" || { echo "WEB_SEARCH_ENGINE=searxng missing in .env"; exit 1; }
-grep -q "ENABLE_RAG_WEB_SEARCH=True" "$DIR/.env" || { echo "ENABLE_RAG_WEB_SEARCH=True missing in .env"; exit 1; }
-grep -q "RAG_WEB_SEARCH_ENGINE=searxng" "$DIR/.env" || { echo "RAG_WEB_SEARCH_ENGINE=searxng missing in .env"; exit 1; }
-grep -q "SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>" "$DIR/.env" || { echo "SEARXNG_QUERY_URL missing in .env"; exit 1; }
+# Check .env.test fixture has web search settings (real .env stays untested and unread)
+ENV_TEST="${NAL_LLM_ENV_TEST:-$DIR/.env.test}"
+test -f "$ENV_TEST" || { echo "$ENV_TEST missing"; exit 1; }
+grep -q "ENABLE_WEB_SEARCH=True" "$ENV_TEST" || { echo "ENABLE_WEB_SEARCH=True missing in .env.test"; exit 1; }
+grep -q "WEB_SEARCH_ENGINE=searxng" "$ENV_TEST" || { echo "WEB_SEARCH_ENGINE=searxng missing in .env.test"; exit 1; }
+grep -q "ENABLE_RAG_WEB_SEARCH=True" "$ENV_TEST" || { echo "ENABLE_RAG_WEB_SEARCH=True missing in .env.test"; exit 1; }
+grep -q "RAG_WEB_SEARCH_ENGINE=searxng" "$ENV_TEST" || { echo "RAG_WEB_SEARCH_ENGINE=searxng missing in .env.test"; exit 1; }
+grep -q "SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>" "$ENV_TEST" || { echo "SEARXNG_QUERY_URL missing in .env.test"; exit 1; }
 
 # Check .env.example documents the keys
 grep -q "ENABLE_RAG_WEB_SEARCH" "$DIR/.env.example" || { echo "ENABLE_RAG_WEB_SEARCH missing in .env.example"; exit 1; }
