@@ -4,13 +4,18 @@ set -eo pipefail
 usage() {
     cat <<EOF
 Usage: $(basename "$0") list [volume]
-       $(basename "$0") <volume> [backup-file]
+       $(basename "$0") [--dry-run] <volume> [backup-file]
 
   list            Show available backups (optionally filtered to one volume).
   <volume>        Restore a volume from its most recent backup.
   <volume> FILE   Restore a volume from a specific backup file, as shown by
                   'list' (just the filename, without the remote prefix).
 
+  --dry-run       Show the chosen backup and target volume, verify the
+                  archive's integrity, and exit without touching volumes.
+
+The backup is downloaded and checked with gzip -t before anything is
+written, so a corrupt archive never empties an existing volume.
 Recreates the docker volume if it doesn't already exist. If it does exist,
 asks for confirmation before overwriting its contents.
 
@@ -34,6 +39,16 @@ fi
 if [[ $# -lt 1 ]]; then
     usage
     exit 1
+fi
+
+DRY_RUN=0
+if [[ "$1" == "--dry-run" ]]; then
+    DRY_RUN=1
+    shift
+    if [[ $# -lt 1 ]]; then
+        usage
+        exit 1
+    fi
 fi
 
 list_backups() {
@@ -64,6 +79,32 @@ if [[ -z "$file" ]]; then
     fi
 fi
 
+src="${NAL_BACKUP_REMOTE%/}/${file}"
+
+# Download and verify before touching any volume, so a corrupt or missing
+# archive can never empty an existing one.
+work_dir="$(mktemp -d)"
+trap 'rm -rf "$work_dir"' EXIT
+archive="${work_dir}/${file}"
+echo "==> downloading $src"
+if ! rclone copyto "$src" "$archive"; then
+    echo "Error: failed to download $src." >&2
+    exit 1
+fi
+if ! gzip -t "$archive"; then
+    echo "Error: $file failed gzip integrity check; refusing to restore." >&2
+    exit 1
+fi
+
+if [[ "$DRY_RUN" == "1" ]]; then
+    if docker volume inspect "$volume" &>/dev/null; then
+        echo "==> dry run: would overwrite existing volume '$volume' from $file"
+    else
+        echo "==> dry run: would create volume '$volume' and restore $file"
+    fi
+    exit 0
+fi
+
 if docker volume inspect "$volume" &>/dev/null; then
     read -rp "Volume '$volume' already exists; its contents will be overwritten. Continue? [y/N] " confirm
     if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
@@ -75,7 +116,6 @@ else
     docker volume create "$volume" >/dev/null
 fi
 
-src="${NAL_BACKUP_REMOTE%/}/${file}"
 echo "==> restoring $volume <- $src"
-rclone cat "$src" | docker run --rm -i -v "${volume}:/volume" alpine \
-    tar xzf - -C /volume
+docker run --rm -i -v "${volume}:/volume" alpine \
+    tar xzf - -C /volume < "$archive"
