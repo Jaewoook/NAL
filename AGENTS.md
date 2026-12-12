@@ -34,3 +34,9 @@ Approval covers the agreed scope. If the work needs to expand, explain the chang
 From the root of each worktree, use the Node.js version in `.tool-versions` and run `yarn install --frozen-lockfile` to install the local Husky `commit-msg` hook.
 
 Use scoped Conventional Commits in the form `type(scope): subject`. Use lowercase scopes such as `llm/gateway` and mark breaking changes with a `!` before the colon or a `BREAKING CHANGE` footer. Generated merge and revert messages must also follow the convention when included in a PR. The Commitlint check validates all PR commits and the PR title when GitHub uses it as the default squash subject.
+
+## Offline verification
+
+- Run `scripts/verify --list` to see the affected components and selected files without running any checks.
+- Run `scripts/verify` for affected shell and YAML checks, or `scripts/verify --all` to check every eligible file. Use `--check shell` or `--check yaml` to run one check. Affected mode includes branch changes since the merge base with `origin/main` when available, as well as staged, unstaged, and untracked changes. Use `--base <ref>` to compare with a different branch.
+- The verifier needs Git and Python 3.10 or later. YAML checks need PyYAML and shell checks need the script's interpreter and ShellCheck where supported. Exit status `1` means a check failed and `2` means a prerequisite or Git comparison blocked verification. Use the component's existing workflow for builds and test suites.

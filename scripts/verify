@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Select affected files and run NAL's offline shell and YAML checks."""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+COMPONENT_DIRS = {"daemons", "nodes", "services", "tools"}
+DEPENDENTS = {
+    "nodes/lib": {"nodes/axis", "nodes/aegis"},
+    "services/aigateway": {"services/llm"},
+    "services/db": {
+        "daemons/security-hub",
+        "services/aigateway",
+        "services/auth",
+        "services/homebrew-nal",
+        "services/remote",
+    },
+    "services/websearch": {"services/llm"},
+}
+SHARED_SCOPES = {
+    "manage-daemon.sh": "daemons/",
+    "manage-service": "services/",
+    "manage-services.sh": "services/",
+    "setup-docker-env.sh": "services/",
+}
+SHELL_SUFFIXES = {".sh": "sh", ".bash": "bash", ".ksh": "ksh", ".zsh": "zsh"}
+SHELLCHECK_DIALECTS = {"sh", "bash", "dash", "ksh"}
+PRIVATE_NAMES = {
+    "backup",
+    "config.yml",
+    "config.yaml",
+    "config.hub.yml",
+    "config.agent.yml",
+}
+PRIVATE_PATTERN = re.compile(r"(^|[._-])(?:secrets?|credentials?|tokens?|passwords?)([._-]|$)", re.I)
+
+PASSED = 0
+FAILED = 1
+BLOCKED = 2
+LABELS = {PASSED: "PASSED", FAILED: "FAILED", BLOCKED: "BLOCKED"}
+
+
+def git(root, *args):
+    result = subprocess.run(["git", *args], cwd=root, capture_output=True)
+    if result.returncode:
+        raise ValueError(os.fsdecode(result.stderr).strip() or f"git {args[0]} failed")
+    return os.fsdecode(result.stdout)
+
+
+def git_paths(root, *args):
+    return {Path(name) for name in git(root, *args).split("\0") if name}
+
+
+def repo_paths(root):
+    return git_paths(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+
+
+def changed_paths(root, base):
+    diff = ("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv")
+    paths = git_paths(root, *diff, "--cached", "--")
+    paths |= git_paths(root, *diff, "--")
+    paths |= git_paths(root, "ls-files", "-z", "--others", "--exclude-standard")
+    if base is None:
+        default_ref = "refs/remotes/origin/main"
+        if git(root, "for-each-ref", "--format=%(refname)", default_ref).strip() == default_ref:
+            base = default_ref
+    if base is not None:
+        branch_point = git(root, "merge-base", "--", base, "HEAD").strip()
+        paths |= git_paths(root, *diff, branch_point, "HEAD", "--")
+    return paths
+
+
+def component(path):
+    parent = path.parts[0]
+    if parent in COMPONENT_DIRS and len(path.parts) > 2:
+        return "/".join(path.parts[:2])
+    if parent in {".github", "batch", "web"} or parent in COMPONENT_DIRS:
+        return parent
+    return "repository"
+
+
+def select_components(changed, available):
+    if any(
+        path.as_posix() in {".gitignore", "scripts/verify", ".github/workflows/repo-lint.yml"}
+        or path.is_relative_to("scripts/tests")
+        for path in changed
+    ):
+        return available
+
+    selected = {component(path) for path in changed}
+    for path in changed:
+        scope = SHARED_SCOPES.get(path.as_posix())
+        if scope:
+            selected.update(name for name in available if name.startswith(scope))
+
+    pending = list(selected)
+    while pending:
+        downstream = DEPENDENTS.get(pending.pop(), set()) - selected
+        selected.update(downstream)
+        pending.extend(downstream)
+    return selected
+
+
+def check_kind(path):
+    if path.suffix in {".yaml", ".yml"}:
+        return "yaml"
+    if path.suffix in SHELL_SUFFIXES or path.as_posix() == ".husky/commit-msg":
+        return "shell"
+    return None
+
+
+def safe_file(root, path):
+    for part in path.parts:
+        name = part.lower()
+        if name in PRIVATE_NAMES or name == ".env" or name.startswith(".env."):
+            return False
+        if name.endswith(".env") or PRIVATE_PATTERN.search(name):
+            return False
+    candidate = root / path
+    try:
+        # Skip links, including a file reached through a linked directory.
+        return candidate.resolve(strict=True) == candidate and candidate.is_file()
+    except (OSError, RuntimeError):
+        return False
+
+
+def check_yaml(root, paths):
+    if not paths:
+        return
+    try:
+        import yaml
+    except ImportError:
+        yield BLOCKED, "yaml: PyYAML is required"
+        return
+    merge_key = object()
+
+    class UniqueKeysLoader(yaml.SafeLoader):
+        def __init__(self, stream):
+            super().__init__(stream)
+            self.checked_nodes = set()
+
+        def flatten_mapping(self, node):
+            # Validate explicit keys before PyYAML expands any merge keys.
+            if node not in self.checked_nodes:
+                self.checked_nodes.add(node)
+                keys = set()
+                for key_node, _ in node.value:
+                    if key_node.tag == "tag:yaml.org,2002:merge":
+                        key = merge_key
+                    else:
+                        key = self.construct_object(key_node)
+                    try:
+                        if key in keys:
+                            raise yaml.constructor.ConstructorError(
+                                problem="duplicate key", problem_mark=key_node.start_mark,
+                            )
+                        keys.add(key)
+                    except TypeError as exc:
+                        raise yaml.constructor.ConstructorError(
+                            problem="unhashable key", problem_mark=key_node.start_mark,
+                        ) from exc
+            super().flatten_mapping(node)
+
+    for path in paths:
+        label = f"yaml {path.as_posix()!r}"
+        try:
+            with (root / path).open(encoding="utf-8") as stream:
+                for _ in yaml.load_all(stream, Loader=UniqueKeysLoader):
+                    pass
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            location = f":{mark.line + 1}:{mark.column + 1}" if mark else ""
+            yield FAILED, f"{label}{location}: {getattr(exc, 'problem', None) or 'invalid YAML'}"
+        except (OSError, UnicodeError) as exc:
+            yield FAILED, f"{label}: {exc}"
+        else:
+            yield PASSED, label
+
+
+def shell_interpreter(path):
+    with path.open("rb") as script:
+        first_line = script.readline(1024)
+    if first_line.startswith(b"#!"):
+        words = os.fsdecode(first_line[2:]).split()
+        if words:
+            executable = Path(words[0]).name
+            if executable == "env":
+                return next((word for word in words[1:] if not word.startswith("-")), "")
+            return executable
+    return SHELL_SUFFIXES.get(path.suffix, "sh")
+
+
+def check_shell(root, paths):
+    shellcheck = shutil.which("shellcheck")
+    syntax_env = os.environ.copy()
+    syntax_env.pop("BASH_ENV", None)
+    syntax_env.pop("ENV", None)
+    missing_shellcheck = False
+    for path in paths:
+        label = f"shell {path.as_posix()!r}"
+        script = root / path
+        try:
+            shell = shell_interpreter(script)
+        except OSError as exc:
+            yield FAILED, f"{label}: {exc}"
+            continue
+        if shell not in SHELLCHECK_DIALECTS | {"zsh"}:
+            yield BLOCKED, f"{label}: unsupported shell interpreter {shell!r}"
+            continue
+        executable = shutil.which(shell)
+        if not executable:
+            yield BLOCKED, f"{label}: {shell} is required"
+            continue
+        flags = ["-f", "-n"] if shell == "zsh" else ["-n"]
+        if subprocess.run([executable, *flags, script], cwd=root, env=syntax_env).returncode:
+            yield FAILED, f"{label}: syntax check"
+            continue
+        if shell not in SHELLCHECK_DIALECTS:
+            yield PASSED, f"{label}: syntax check"
+            continue
+        if not shellcheck:
+            missing_shellcheck = True
+            yield PASSED, f"{label}: syntax check"
+            continue
+        command = [shellcheck, "--norc", "--severity=error", f"--shell={shell}", script]
+        if subprocess.run(command, cwd=root).returncode:
+            yield FAILED, f"{label}: ShellCheck"
+        else:
+            yield PASSED, f"{label}: syntax and ShellCheck"
+    if missing_shellcheck:
+        yield BLOCKED, "shell: ShellCheck is required"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--all", action="store_true", help="check all eligible repository files")
+    mode.add_argument("--base", metavar="REF", help="compare branch changes from this ref")
+    parser.add_argument("--list", action="store_true", help="list checks without running them")
+    parser.add_argument("--check", choices=("shell", "yaml"), help="run only this check")
+    args = parser.parse_args()
+
+    try:
+        root = Path(git(None, "rev-parse", "--show-toplevel").rstrip("\n")).resolve()
+        paths = repo_paths(root)
+        available = {component(path) for path in paths}
+        selected = available if args.all else select_components(changed_paths(root, args.base), available)
+    except (OSError, ValueError) as exc:
+        print(f"BLOCKED git: {exc}")
+        return BLOCKED
+
+    checks = {"shell": [], "yaml": []}
+    for path in sorted(paths):
+        kind = check_kind(path)
+        if kind and (args.check is None or args.check == kind):
+            if component(path) not in selected or not safe_file(root, path):
+                continue
+            checks[kind].append(path)
+
+    print(f"Components: {', '.join(sorted(selected)) or '(none)'}", flush=True)
+    if args.list:
+        for kind, entries in checks.items():
+            for path in entries:
+                print(f"{kind} {path.as_posix()!r}")
+        return PASSED
+    if not any(checks.values()):
+        print("No eligible shell or YAML files to check.")
+        return PASSED
+
+    statuses = set()
+    for checker, kind in ((check_shell, "shell"), (check_yaml, "yaml")):
+        for status, detail in checker(root, checks[kind]):
+            statuses.add(status)
+            print(f"{LABELS[status]} {detail}", flush=True)
+    if FAILED in statuses:
+        return FAILED
+    if BLOCKED in statuses:
+        return BLOCKED
+    return PASSED
+
+
+if __name__ == "__main__":
+    sys.exit(main())
