@@ -13,6 +13,10 @@ on:
       - 'manage-service'
       - '.husky/commit-msg'
       - '.gitignore'
+      - '**/package.json'
+      - '**/go.mod'
+      - '**/pyproject.toml'
+      - '**/requirements-test.txt'
       - 'scripts/verify'
       - 'scripts/tests/**'
   pull_request:
@@ -27,6 +31,10 @@ on:
       - 'manage-service'
       - '.husky/commit-msg'
       - '.gitignore'
+      - '**/package.json'
+      - '**/go.mod'
+      - '**/pyproject.toml'
+      - '**/requirements-test.txt'
       - 'scripts/verify'
       - 'scripts/tests/**'
   workflow_dispatch:

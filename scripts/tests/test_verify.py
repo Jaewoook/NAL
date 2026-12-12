@@ -386,6 +386,32 @@ class VerifierTest(unittest.TestCase):
         self.assertIn("planned go daemons/server-monitor", output)
         self.assertNotIn("yarn web", output)
 
+    def test_component_option_limits_component_checks(self):
+        self.write("web/package.json", '{"name": "fixture", "scripts": {"lint": "true"}}\n')
+        self.write("web/yarn.lock", "# fixture\n")
+        self.write("web/settings.yml", "key: value\n")
+        self.write("daemons/server-monitor/go.mod", "module fixture\n")
+        self.write("daemons/server-monitor/cmd/server-monitor/main.go", "package main\n\nfunc main() {}\n")
+        self.commit()
+        self.write("web/settings.yml", "key: changed\n")
+        self.write("daemons/server-monitor/go.mod", "module fixture\n\ngo 1.24\n")
+
+        # Only the named package runs component checks...
+        output = self.assert_succeeded(self.verify("--component", "daemons/server-monitor", "--list"))
+        self.assertIn("planned go daemons/server-monitor", output)
+        self.assertNotIn("planned yarn web", output)
+
+        # ...while file checks still cover every selected component.
+        output = self.assert_succeeded(
+            self.verify("--component", "daemons/server-monitor", "--list", "--check", "yaml")
+        )
+        self.assertIn("web/settings.yml", output)
+        self.assertNotIn("planned", output)
+
+        result = self.verify("--component", "services/nope")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("unknown component checks: services/nope", result.stdout + result.stderr)
+
     def test_env_test_fixture_is_checked_but_live_env_is_not(self):
         self.write("services/llm/.env.test", "example: fixture\n")
         self.write("services/llm/.env.yaml", "secret: hidden\n")

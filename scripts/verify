@@ -497,6 +497,12 @@ def main():
     mode.add_argument("--base", metavar="REF", help="compare branch changes from this ref")
     parser.add_argument("--list", action="store_true", help="list checks without running them")
     parser.add_argument(
+        "--component",
+        action="append",
+        metavar="NAME",
+        help="limit component checks to this package (repeatable); file checks are unaffected",
+    )
+    parser.add_argument(
         "--check", choices=("shell", "yaml", "yarn", "go", "python"), help="run only this check"
     )
     args = parser.parse_args()
@@ -510,6 +516,14 @@ def main():
         print(f"BLOCKED git: {exc}")
         return BLOCKED
 
+    # --component limits component checks only; file selection is unaffected.
+    if args.component:
+        unknown = sorted(set(args.component) - set(PACKAGES))
+        if unknown:
+            print(f"BLOCKED components: unknown component checks: {', '.join(unknown)}")
+            return BLOCKED
+    component_scope = set(args.component) if args.component else None
+
     checks = {"shell": [], "yaml": []}
     for path in sorted(paths):
         kind = check_kind(path)
@@ -518,22 +532,26 @@ def main():
                 continue
             checks[kind].append(path)
 
+    component_selected = {
+        name for name in selected
+        if name in PACKAGES and (component_scope is None or name in component_scope)
+    }
     print(f"Components: {', '.join(sorted(selected)) or '(none)'}", flush=True)
     if args.list:
         for kind, entries in checks.items():
             for path in entries:
                 print(f"{kind} {path.as_posix()!r}")
-        planned = selected if args.check is None else {
-            name for name in selected
-            if PACKAGES.get(name, {}).get("kind") == args.check
+        planned = component_selected if args.check is None else {
+            name for name in component_selected
+            if PACKAGES[name]["kind"] == args.check
         }
         for label in planned_component_checks(planned):
             print(f"planned {label}")
         return PASSED
     if not any(checks.values()) and not planned_component_checks(
-        selected if args.check is None else {
-            name for name in selected
-            if PACKAGES.get(name, {}).get("kind") == args.check
+        component_selected if args.check is None else {
+            name for name in component_selected
+            if PACKAGES[name]["kind"] == args.check
         }
     ):
         print("No eligible files or component checks to check.")
@@ -555,12 +573,10 @@ def main():
     embedded_by = {
         package["embeds"]: name
         for name, package in PACKAGES.items()
-        if package.get("embeds") and name in selected
+        if package.get("embeds") and name in component_selected
     }
-    for name in sorted(selected):
-        package = PACKAGES.get(name)
-        if not package:
-            continue
+    for name in sorted(component_selected):
+        package = PACKAGES[name]
         # An embedded frontend runs inside its owner's checks, but it is still
         # runnable on its own with --check yarn.
         if name in embedded_by and args.check != "yarn":
@@ -569,7 +585,7 @@ def main():
             continue
         blocked_by = sorted(
             dependency for dependency in package.get("requires", [])
-            if dependency in selected and dependency in failed_packages
+            if dependency in component_selected and dependency in failed_packages
         )
         if blocked_by:
             for dependency in blocked_by:
