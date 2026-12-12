@@ -1,0 +1,55 @@
+name: LLM Gateway CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/llm/gateway/**'
+      - 'scripts/verify'
+      - '.github/workflows/llm-gateway-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/llm/gateway/**'
+      - 'scripts/verify'
+      - '.github/workflows/llm-gateway-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gateway:
+    name: Gateway Verify & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .tool-versions
+          cache: 'yarn'
+          cache-dependency-path: |
+            services/llm/gateway/yarn.lock
+            services/llm/gateway/frontend/yarn.lock
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML
+        run: python3 -m pip install --disable-pip-version-check --quiet PyYAML
+
+      - name: Run gateway component checks
+        run: |
+          python3 scripts/verify --base HEAD --check yarn \
+            --component services/llm/gateway \
+            --component services/llm/gateway/frontend
