@@ -1,0 +1,4 @@
+# Test-only dependencies for tools/atlas-llm-mcp (non-secret).
+# Matches the runtime imports exercised by tests/test_agent.py.
+httpx>=0.28.0,<1.0.0
+mcp>=1.30.0,<2.0.0
