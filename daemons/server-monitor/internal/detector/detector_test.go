@@ -526,6 +526,69 @@ func TestGPUTemperatureDetectionSustainedAndRecovery(t *testing.T) {
 	}
 }
 
+func TestGPUTemperatureRecoveryRequiresCoolReadingsForFullWindow(t *testing.T) {
+	tests := []struct {
+		name       string
+		reading    float64
+		hasSensor  bool
+		skipSample bool
+	}{
+		{name: "between thresholds", reading: 74, hasSensor: true},
+		{name: "above alert threshold", reading: 75, hasSensor: true},
+		{name: "missing sensor sample"},
+		{name: "gap in observations", skipSample: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Server.CheckIntervalSeconds = 5
+			cfg.Health.Temperature.GPURecoveryThresholdCelsius = 72
+			cfg.Health.Temperature.GPURecoverySustainedSeconds = 120
+			d := New(cfg)
+			start := time.Unix(1000, 0)
+			sample := func(seconds int, temperature float64, present bool) *models.RawConditionEvent {
+				m := makeMetrics(0, 0, 0, start.Add(time.Duration(seconds)*time.Second))
+				m.HasGPUTemp, m.GPUTempCelsius = present, temperature
+				for _, event := range d.Evaluate(m) {
+					if event.RuleName == RuleGPUTemp {
+						return &event
+					}
+				}
+				return nil
+			}
+			for seconds := 0; seconds < 25; seconds += 5 {
+				if event := sample(seconds, 75, true); event != nil {
+					t.Fatalf("GPU alert before the existing breach window: %+v", event)
+				}
+			}
+			if event := sample(25, 75, true); event == nil || event.Level != models.AlertLevelCritical || event.ThresholdValue != 75 {
+				t.Fatalf("expected alert at the existing threshold after the breach window, got %+v", event)
+			}
+			for seconds := 30; seconds < 90; seconds += 5 {
+				if event := sample(seconds, 72, true); event != nil {
+					t.Fatalf("GPU recovery during the first cooling period: %+v", event)
+				}
+			}
+			if !tt.skipSample {
+				if event := sample(90, tt.reading, tt.hasSensor); event != nil && !event.IsActive {
+					t.Fatalf("GPU recovery from an interrupted cooling period: %+v", event)
+				}
+			}
+			for seconds := 100; seconds < 220; seconds += 5 {
+				if event := sample(seconds, 72, true); event != nil {
+					t.Fatalf("GPU recovery before two continuous minutes at %ds: %+v", seconds, event)
+				}
+			}
+			if event := sample(220, 72, true); event == nil || event.Level != models.AlertLevelResolved || event.ThresholdValue != 72 {
+				t.Fatalf("expected GPU recovery at 72°C after two minutes, got %+v", event)
+			}
+			if event := sample(225, 74, true); event != nil {
+				t.Fatalf("GPU alert below the existing alert threshold: %+v", event)
+			}
+		})
+	}
+}
+
 func TestTemperatureDetection_NoSensorsOrDisabled(t *testing.T) {
 	// Case 1: Disabled
 	cfgDisabled := &config.Config{}

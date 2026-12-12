@@ -3,8 +3,6 @@ package config
 import (
 	"fmt"
 	"os"
-	"strconv"
-	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -72,11 +70,13 @@ type DiskHealthConfig struct {
 
 // TemperatureHealthConfig configures CPU and GPU thermal alerting.
 type TemperatureHealthConfig struct {
-	Enabled             bool    `yaml:"enabled"`
-	CPUThresholdCelsius float64 `yaml:"cpu_threshold_celsius"`
-	GPUThresholdCelsius float64 `yaml:"gpu_threshold_celsius"`
-	SustainedSeconds    int     `yaml:"sustained_seconds"`
-	CooldownMinutes     int     `yaml:"cooldown_minutes"`
+	Enabled                     bool    `yaml:"enabled"`
+	CPUThresholdCelsius         float64 `yaml:"cpu_threshold_celsius"`
+	GPUThresholdCelsius         float64 `yaml:"gpu_threshold_celsius"`
+	GPURecoveryThresholdCelsius float64 `yaml:"gpu_recovery_threshold_celsius,omitempty"`
+	GPURecoverySustainedSeconds int     `yaml:"gpu_recovery_sustained_seconds,omitempty"`
+	SustainedSeconds            int     `yaml:"sustained_seconds"`
+	CooldownMinutes             int     `yaml:"cooldown_minutes"`
 }
 
 // HealthConfig bundles general system health checks.
@@ -276,17 +276,7 @@ func DefaultConfig() *Config {
 	}
 }
 
-// DefaultConfigWithEnv returns a default configuration with environment variable
-// overrides and validated defaults applied.
-func DefaultConfigWithEnv() *Config {
-	cfg := DefaultConfig()
-	ApplyEnvOverrides(cfg)
-	ValidateAndApplyDefaults(cfg)
-	return cfg
-}
-
-// LoadConfig reads a YAML configuration file from path, merges with defaults,
-// and applies any environment variable overrides.
+// LoadConfig reads a YAML configuration file and applies defaults.
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -298,124 +288,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("failed to parse yaml config %q: %w", path, err)
 	}
 
-	ApplyEnvOverrides(cfg)
 	ValidateAndApplyDefaults(cfg)
 
 	return cfg, nil
-}
-
-// ApplyEnvOverrides overrides configuration fields from environment variables.
-func ApplyEnvOverrides(cfg *Config) {
-	// Server
-	applyEnvString(&cfg.Server.Name, "SERVER_NAME")
-	applyEnvInt(&cfg.Server.CheckIntervalSeconds, 1, "CHECK_INTERVAL_SECONDS")
-
-	// CPU & Health thresholds
-	applyEnvFloat(&cfg.CPU.Spike.ThresholdPercent, 0.0001, "CPU_SPIKE_THRESHOLD")
-	applyEnvInt(&cfg.CPU.Spike.SustainedSeconds, 1, "CPU_SPIKE_SUSTAINED_SECONDS")
-	applyEnvFloat(&cfg.Health.Memory.ThresholdPercent, 0.0001, "MEMORY_THRESHOLD")
-	applyEnvFloat(&cfg.Health.Disk.ThresholdPercent, 0.0001, "DISK_THRESHOLD")
-
-	// Temperature
-	applyEnvBool(&cfg.Health.Temperature.Enabled, "TEMP_ENABLED", "TEMPERATURE_ENABLED")
-	applyEnvFloat(&cfg.Health.Temperature.CPUThresholdCelsius, 0.0001, "TEMP_CPU_THRESHOLD", "CPU_TEMP_THRESHOLD")
-	applyEnvFloat(&cfg.Health.Temperature.GPUThresholdCelsius, 0.0001, "TEMP_GPU_THRESHOLD", "GPU_TEMP_THRESHOLD")
-	applyEnvInt(&cfg.Health.Temperature.SustainedSeconds, 1, "TEMP_SUSTAINED_SECONDS")
-	applyEnvInt(&cfg.Health.Temperature.CooldownMinutes, 1, "TEMP_COOLDOWN_MINUTES")
-
-	// Notifications
-	if val := getEnv("TELEGRAM_BOT_TOKEN", "BOT_TOKEN"); val != "" {
-		cfg.Notifications.Telegram.BotToken = val
-		cfg.Notifications.Telegram.Enabled = true
-	}
-	applyEnvString(&cfg.Notifications.Telegram.ChatID, "TELEGRAM_CHAT_ID", "DEFAULT_CHAT_ID", "CHAT_ID")
-	applyEnvBool(&cfg.Notifications.Telegram.Enabled, "TELEGRAM_ENABLED")
-
-	if val := getEnv("DISCORD_WEBHOOK_URL"); val != "" {
-		cfg.Notifications.Discord.WebhookURL = val
-		cfg.Notifications.Discord.Enabled = true
-	}
-	applyEnvBool(&cfg.Notifications.Discord.Enabled, "DISCORD_ENABLED")
-
-	if val := getEnv("SLACK_WEBHOOK_URL"); val != "" {
-		cfg.Notifications.Slack.WebhookURL = val
-		cfg.Notifications.Slack.Enabled = true
-	}
-	applyEnvBool(&cfg.Notifications.Slack.Enabled, "SLACK_ENABLED")
-
-	applyEnvString(&cfg.Notifications.Email.Username, "EMAIL_USERNAME")
-	applyEnvString(&cfg.Notifications.Email.Password, "EMAIL_PASSWORD")
-	applyEnvString(&cfg.Notifications.Email.FromEmail, "EMAIL_FROM")
-	applyEnvString(&cfg.Notifications.Email.ToEmail, "EMAIL_TO")
-	applyEnvBool(&cfg.Notifications.Email.Enabled, "EMAIL_ENABLED")
-
-	if val := getEnv("WEBHOOK_URL"); val != "" {
-		cfg.Notifications.Webhook.URL = val
-		cfg.Notifications.Webhook.Enabled = true
-	}
-	applyEnvBool(&cfg.Notifications.Webhook.Enabled, "WEBHOOK_ENABLED")
-
-	// Heartbeat
-	if val := getEnv("HEARTBEAT_URL"); val != "" {
-		cfg.Heartbeat.URL = val
-		cfg.Heartbeat.Enabled = true
-	}
-	applyEnvBool(&cfg.Heartbeat.Enabled, "HEARTBEAT_ENABLED")
-	applyEnvInt(&cfg.Heartbeat.IntervalSeconds, 1, "HEARTBEAT_INTERVAL_SECONDS")
-
-	// Alerting
-	applyEnvBool(&cfg.Alerting.NotifyOnRecovery, "NOTIFY_ON_RECOVERY")
-	applyEnvBool(&cfg.Alerting.NotifyOnStartup, "NOTIFY_ON_STARTUP")
-	applyEnvBool(&cfg.Alerting.NotifyOnShutdown, "NOTIFY_ON_SHUTDOWN")
-
-	// Logging
-	applyEnvString(&cfg.Logging.FilePath, "LOG_FILE", "LOG_FILE_PATH")
-	applyEnvBool(&cfg.Logging.Enabled, "LOG_ENABLED")
-	applyEnvInt(&cfg.Logging.MaxSizeMB, 1, "LOG_MAX_SIZE_MB")
-	applyEnvInt(&cfg.Logging.MaxBackups, 0, "LOG_MAX_BACKUPS")
-	applyEnvBool(&cfg.Logging.Console, "LOG_CONSOLE")
-}
-
-func getEnv(keys ...string) string {
-	for _, k := range keys {
-		if v := os.Getenv(k); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func applyEnvString(dst *string, keys ...string) {
-	if val := getEnv(keys...); val != "" {
-		*dst = val
-	}
-}
-
-func applyEnvBool(dst *bool, keys ...string) {
-	if val := getEnv(keys...); val != "" {
-		switch strings.ToLower(strings.TrimSpace(val)) {
-		case "true", "1", "yes":
-			*dst = true
-		default:
-			*dst = false
-		}
-	}
-}
-
-func applyEnvInt(dst *int, minVal int, keys ...string) {
-	if val := getEnv(keys...); val != "" {
-		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && n >= minVal {
-			*dst = n
-		}
-	}
-}
-
-func applyEnvFloat(dst *float64, minVal float64, keys ...string) {
-	if val := getEnv(keys...); val != "" {
-		if f, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil && f >= minVal {
-			*dst = f
-		}
-	}
 }
 
 func defaultInt(dst *int, fallback int) {
@@ -467,6 +342,12 @@ func ValidateAndApplyDefaults(cfg *Config) {
 
 	defaultFloat(&cfg.Health.Temperature.CPUThresholdCelsius, def.Health.Temperature.CPUThresholdCelsius)
 	defaultFloat(&cfg.Health.Temperature.GPUThresholdCelsius, def.Health.Temperature.GPUThresholdCelsius)
+	temperature := &cfg.Health.Temperature
+	if !(temperature.GPURecoveryThresholdCelsius > 0 && temperature.GPURecoveryThresholdCelsius < temperature.GPUThresholdCelsius &&
+		temperature.GPURecoverySustainedSeconds > 0) {
+		temperature.GPURecoveryThresholdCelsius = 0
+		temperature.GPURecoverySustainedSeconds = 0
+	}
 	defaultInt(&cfg.Health.Temperature.SustainedSeconds, def.Health.Temperature.SustainedSeconds)
 	defaultInt(&cfg.Health.Temperature.CooldownMinutes, def.Health.Temperature.CooldownMinutes)
 

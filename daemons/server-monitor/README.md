@@ -28,7 +28,7 @@ Alerts are dispatched across multiple channels including **Telegram**, **Discord
   - Independent track state machines per subsystem (`cpu_spike`, `cpu_plunge`, `cpu_floor`, `memory`, `disk`, `cpu_temperature`, `gpu_temperature`). A disk warning will never silence or corrupt an ongoing CPU spike alert.
   - Configurable cooldown timers (e.g., 30m) prevent alert storms on long-running incidents.
 - **Direct Telegram Bot Integration:**
-  - Uses your bot token (`BOT_TOKEN`) and chat ID (`DEFAULT_CHAT_ID`) to send messages directly via the Telegram Bot API.
+  - Uses the bot token and chat ID in `notifications.telegram` to send messages via the Telegram Bot API.
   - Can coexist with any other process or bot without webhook or polling conflicts.
 - **Single Static Binary & Low Footprint:**
   - Compiles to a standalone static binary with zero CGO dependencies (`CGO_ENABLED=0`).
@@ -138,9 +138,7 @@ You can configure any Telegram bot to receive alerts directly in your personal c
 
 Because Telegram allows concurrent outbound `sendMessage` calls with a bot token, `server-monitor` pushes alerts to your Telegram chat cleanly without interfering with any other services or webhook handlers.
 
-### Option A: Configuration File (`config.yml`)
-
-Configure your bot credentials under `notifications.telegram` and make sure `enabled: true` is set:
+Set your bot credentials and `enabled: true` under `notifications.telegram` in `config.yml`.
 
 ```yaml
 notifications:
@@ -155,27 +153,33 @@ Verify your configuration by sending a test alert:
 ./server-monitor test-alert -channel telegram
 ```
 
-### Option B: Direct Environment Variables
+## Slack Integration
 
-If you prefer exporting credentials in your shell or service definition without editing YAML:
+Add the channel's incoming webhook to the existing `notifications` section in each host's private `config.yml`.
+
+```yaml
+notifications:
+  slack:
+    enabled: true
+    webhook_url: "YOUR_SLACK_INCOMING_WEBHOOK_URL"
+```
+
+Verify delivery with the same configuration file the service uses.
 
 ```bash
-export BOT_TOKEN="123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
-export DEFAULT_CHAT_ID="987654321"
-
-# Automatically enables Telegram notifications and sends a test:
-./server-monitor test-alert -channel telegram
+./server-monitor test-alert -config config.yml -channel slack
 ```
 
 ---
 
 ## Configuration
 
-`server-monitor` can be configured via `config.yml`, environment variables, or a combination of both (environment variables take precedence).
+`server-monitor` reads its settings from `config.yml` and fills omitted values with built-in defaults. It also accepts `config.yaml` and supports `-config` for an explicit YAML path.
 
-Copy the example configuration to get started:
+For a new installation, create an owner-only copy of the example configuration.
+
 ```bash
-cp config.example.yml config.yml
+install -m 600 config.example.yml config.yml
 ```
 
 ### `config.yml` Reference
@@ -221,6 +225,8 @@ health:
     gpu_threshold_celsius: 75.0 # Alert if GPU exceeds 75°C
     sustained_seconds: 30       # Must stay above 75°C for 30s
     cooldown_minutes: 30        # Do not repeat alert for 30m
+    # gpu_recovery_threshold_celsius: 72.0
+    # gpu_recovery_sustained_seconds: 120
 
 alerting:
   notify_on_recovery: true      # Send "RESOLVED" alert when CPU/memory normalizes
@@ -267,48 +273,19 @@ notifications:
     url: "https://example.com/alerts"
 ```
 
-### Environment Variable Overrides
+### Migrating from environment settings
 
-Any configuration value can be set via environment variables. Setting a channel token or webhook URL automatically enables that channel:
+Before upgrading an existing service, move its settings from `.env`, shell exports, or the service environment into the YAML selected by `-config`. Copy the values into the existing sections and explicitly enable each active notification channel or heartbeat.
 
-| Variable | Description |
+| Legacy setting | YAML field |
 | :--- | :--- |
-| `SERVER_NAME` | Name of the server |
-| `CHECK_INTERVAL_SECONDS` | Metric sample interval (default: `5`) |
-| `BOT_TOKEN` / `TELEGRAM_BOT_TOKEN` | Telegram Bot Token |
-| `DEFAULT_CHAT_ID` / `TELEGRAM_CHAT_ID` | Telegram Chat ID |
-| `TELEGRAM_ENABLED` | Explicitly enable/disable Telegram (`true`/`false`) |
-| `DISCORD_WEBHOOK_URL` | Discord webhook URL |
-| `DISCORD_ENABLED` | Explicitly enable/disable Discord (`true`/`false`) |
-| `SLACK_WEBHOOK_URL` | Slack incoming webhook URL |
-| `SLACK_ENABLED` | Explicitly enable/disable Slack (`true`/`false`) |
-| `EMAIL_USERNAME` | SMTP username |
-| `EMAIL_PASSWORD` | SMTP password |
-| `EMAIL_FROM` | Sender email address (defaults to `EMAIL_USERNAME`) |
-| `EMAIL_TO` | Recipient email address |
-| `EMAIL_ENABLED` | Explicitly enable/disable Email (`true`/`false`) |
-| `WEBHOOK_URL` | Generic HTTP JSON webhook URL |
-| `WEBHOOK_ENABLED` | Explicitly enable/disable generic webhook (`true`/`false`) |
-| `HEARTBEAT_URL` | Outbound dead-man's-switch ping URL |
-| `HEARTBEAT_ENABLED` | Explicitly enable/disable heartbeat (`true`/`false`) |
-| `HEARTBEAT_INTERVAL_SECONDS` | Heartbeat interval in seconds (default: `60`) |
-| `CPU_SPIKE_THRESHOLD` | CPU Spike threshold percentage (default: `85.0`) |
-| `CPU_SPIKE_SUSTAINED_SECONDS`| Spike sustained duration in seconds (default: `15`) |
-| `MEMORY_THRESHOLD` | Memory utilization threshold % (default: `90.0`) |
-| `DISK_THRESHOLD` | Disk utilization threshold % (default: `85.0`) |
-| `TEMP_ENABLED` | Enable temperature monitoring (`true`/`false`) |
-| `TEMP_CPU_THRESHOLD` | CPU temperature threshold in Celsius (default: `75.0`) |
-| `TEMP_GPU_THRESHOLD` | GPU temperature threshold in Celsius (default: `75.0`) |
-| `TEMP_SUSTAINED_SECONDS` | Sustained duration for thermal alerts (default: `30`) |
-| `TEMP_COOLDOWN_MINUTES` | Cooldown period for thermal alerts (default: `30`) |
-| `NOTIFY_ON_RECOVERY` | Send alerts on recovery (`true`/`false`) |
-| `NOTIFY_ON_STARTUP` | Send alert when daemon starts up (`true`/`false`) |
-| `NOTIFY_ON_SHUTDOWN` | Send alert when daemon shuts down (`true`/`false`) |
-| `LOG_FILE` | Dedicated log file path (default: `server-monitor.log`) |
-| `LOG_ENABLED` | Enable dedicated file logging (`true`/`false`) |
-| `LOG_MAX_SIZE_MB` | Maximum log file size in MB before rotation (default: `10`) |
-| `LOG_MAX_BACKUPS` | Number of rotated backups to keep (default: `3`) |
-| `LOG_CONSOLE` | Mirror log output to console stdout (`true`/`false`) |
+| `SLACK_WEBHOOK_URL` | `notifications.slack.webhook_url` |
+| `SLACK_ENABLED` | `notifications.slack.enabled` |
+| `TELEGRAM_BOT_TOKEN` or `BOT_TOKEN` | `notifications.telegram.bot_token` |
+| `TELEGRAM_CHAT_ID` or `DEFAULT_CHAT_ID` | `notifications.telegram.chat_id` |
+| `CPU_SPIKE_SUSTAINED_SECONDS` | `cpu.spike.sustained_seconds` |
+
+Keep credentials in the private host config. After the upgraded service is running and test alerts succeed, remove the migrated Server Monitor entries from the old environment source.
 
 ---
 
