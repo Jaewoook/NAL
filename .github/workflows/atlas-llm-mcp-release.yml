@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create/update (e.g. atlas-llm-mcp-v0.1.0)'
+        description: 'Release tag to create (at main HEAD) or update (at the existing tag commit), e.g. atlas-llm-mcp-v0.1.0'
         required: true
         type: string
 
@@ -28,17 +28,77 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  resolve-release:
+    name: Resolve Release Target
+    if: startsWith(github.ref, 'refs/tags/atlas-llm-mcp-v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
+      sha: ${{ steps.target.outputs.sha }}
+    steps:
+      - name: Resolve tag and commit
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          TAG_REF: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            case "$TAG" in
+              atlas-llm-mcp-v*) ;;
+              *) echo "::error::Tag must start with atlas-llm-mcp-v (got '$TAG')"; exit 1 ;;
+            esac
+            # An existing tag keeps pointing at its own commit; only a new
+            # tag is created at the dispatch commit on main.
+            SHA=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}" "refs/tags/${TAG}" | awk '{print $1; exit}')
+            if [ -n "$SHA" ]; then
+              echo "Existing tag $TAG resolves to $SHA" >&2
+            else
+              SHA="$GITHUB_SHA"
+              echo "New tag $TAG will be created at $SHA" >&2
+            fi
+          else
+            TAG="$TAG_REF"
+            SHA="$GITHUB_SHA"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
   test-and-build:
     name: Test & Build Wheel
+    needs: resolve-release
+    if: always() && needs.resolve-release.result != 'failure'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout release commit
         uses: actions/checkout@v4
+        with:
+          # Release runs build the resolved tag commit, never a newer main.
+          # Non-release runs have no resolved sha and use the event commit.
+          ref: ${{ needs.resolve-release.outputs.sha || github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Check tag against packaged version
+        run: |
+          set -eu
+          TAG="${{ needs.resolve-release.outputs.tag }}"
+          if [ -z "$TAG" ]; then
+            echo "No release tag for this run; skipping the tag check"
+            exit 0
+          fi
+          VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('tools/atlas-llm-mcp/pyproject.toml','rb'))['project']['version'])")
+          EXPECTED="atlas-llm-mcp-v${VERSION}"
+          if [ "$TAG" != "$EXPECTED" ]; then
+            echo "::error::Tag $TAG does not match packaged version $EXPECTED. Bump pyproject.toml or use the matching tag."
+            exit 1
+          fi
+          echo "Tag $TAG matches packaged version $VERSION"
 
       - name: Install package and build dependencies
         run: |
@@ -57,16 +117,87 @@ jobs:
           (cd dist && sha256sum atlas_llm_mcp-*.whl install.sh SKILL.md > SHA256SUMS.txt)
           ls -la dist
 
+      - name: Upload release artifacts
+        if: needs.resolve-release.outputs.tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+          if-no-files-found: error
+
+  smoke-test:
+    name: Smoke Test Wheel
+    needs: [resolve-release, test-and-build]
+    if: always() && needs.resolve-release.outputs.tag != '' && needs.test-and-build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify checksums
+        run: (cd dist && sha256sum --check SHA256SUMS.txt)
+
+      - name: Install wheel in an isolated environment
+        run: |
+          set -eu
+          python3 -m venv smoke-venv
+          smoke-venv/bin/pip install --disable-pip-version-check dist/atlas_llm_mcp-*.whl
+
+      - name: Exercise the installed package
+        run: |
+          set -eu
+          VERSION=$(smoke-venv/bin/python -c "from importlib import metadata; print(metadata.version('atlas-llm-mcp'))")
+          echo "Installed version: $VERSION"
+          EXPECTED="${{ needs.resolve-release.outputs.tag }}"
+          EXPECTED="${EXPECTED#atlas-llm-mcp-v}"
+          if [ "$VERSION" != "$EXPECTED" ]; then
+            echo "::error::Installed wheel version $VERSION does not match release tag $EXPECTED"
+            exit 1
+          fi
+          # The console script must start and parse arguments without a gateway.
+          smoke-venv/bin/atlas-llm-mcp --help > /dev/null
+          # Packaged modules must import from site-packages, not a checkout.
+          (cd /tmp && smoke-venv/bin/python -c "import agent, local_server, marker_client")
+          echo "Smoke test passed for version $VERSION"
+
+  publish:
+    name: Publish GitHub Release
+    needs: [resolve-release, test-and-build, smoke-test]
+    if: needs.resolve-release.result == 'success' && needs.test-and-build.result == 'success' && needs.smoke-test.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/atlas-llm-mcp-v') || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+          SHA: ${{ needs.resolve-release.outputs.sha }}
         run: |
-          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          set -eu
+          REMOTE="https://github.com/${GITHUB_REPOSITORY}"
+          if ! git ls-remote --exit-code "$REMOTE" "refs/tags/${TAG}" >/dev/null 2>&1; then
+            # New tag from a manual dispatch: bind it to the tested commit.
+            git tag "$TAG" "$SHA"
+            git push "$REMOTE" "refs/tags/${TAG}"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
             gh release create "$TAG" dist/* \
               --title "Atlas LLM MCP ${TAG#atlas-llm-mcp-}" \
+              --target "$SHA" \
               --generate-notes
           fi

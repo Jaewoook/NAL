@@ -35,6 +35,10 @@ From the root of each worktree, use the Node.js version in `.tool-versions` and 
 
 Use scoped Conventional Commits in the form `type(scope): subject`. Use lowercase scopes such as `llm/gateway` and mark breaking changes with a `!` before the colon or a `BREAKING CHANGE` footer. Generated merge and revert messages must also follow the convention when included in a PR. The Commitlint check validates all PR commits and the PR title when GitHub uses it as the default squash subject.
 
+## Tool releases
+
+A tool release runs tests, builds artifacts, and installs the built wheel in an isolated environment before publishing. The tag must match the packaged version, such as `atlas-llm-mcp-v0.2.0` for `version = "0.2.0"` in `pyproject.toml`. A manual release dispatch binds an existing tag to its own commit and creates a new tag at the dispatched `main` commit only after all gates pass.
+
 ## Offline verification
 
 - Run `scripts/verify --list` to see the affected components, selected files, and planned component checks without running anything.
