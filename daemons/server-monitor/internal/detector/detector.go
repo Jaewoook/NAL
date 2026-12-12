@@ -44,6 +44,7 @@ type sustainedTracker struct {
 	recoveryCount int
 	breachSince   time.Time
 	recoverySince time.Time
+	recoveryLast  time.Time
 }
 
 func sustainedElapsed(count, interval int, since, now time.Time) int {
@@ -57,14 +58,19 @@ func sustainedElapsed(count, interval int, since, now time.Time) int {
 	return tickElapsed
 }
 
-func (s *sustainedTracker) evaluate(breached bool, interval, sustainedSec int, now time.Time) (state sustainedState, elapsedSec int) {
+func (s *sustainedTracker) resetRecovery() {
+	s.recoveryCount = 0
+	s.recoverySince = time.Time{}
+	s.recoveryLast = time.Time{}
+}
+
+func (s *sustainedTracker) evaluate(breached bool, interval, sustainedSec, recoverySec int, now time.Time) (state sustainedState, elapsedSec int) {
 	if sustainedSec <= 0 {
 		sustainedSec = interval
 	}
 
 	if breached {
-		s.recoveryCount = 0
-		s.recoverySince = time.Time{}
+		s.resetRecovery()
 		if s.breachCount == 0 {
 			s.breachSince = now
 		}
@@ -82,20 +88,34 @@ func (s *sustainedTracker) evaluate(breached bool, interval, sustainedSec int, n
 
 	s.breachCount = 0
 	s.breachSince = time.Time{}
-	if s.active {
-		if s.recoveryCount == 0 {
-			s.recoverySince = now
+	if !s.active {
+		s.resetRecovery()
+		return stateNoEvent, 0
+	}
+	if recoverySec > 0 && !now.IsZero() && !s.recoveryLast.IsZero() {
+		gap := now.Sub(s.recoveryLast)
+		// Restart the recovery window after a long gap between readings.
+		if gap < 0 || gap > 2*time.Duration(interval)*time.Second {
+			s.resetRecovery()
 		}
-		s.recoveryCount++
-		if sustainedElapsed(s.recoveryCount, interval, s.recoverySince, now) >= sustainedSec {
-			s.active = false
-			s.recoveryCount = 0
-			s.recoverySince = time.Time{}
-			return stateRecovered, 0
-		}
+	}
+	if s.recoveryCount == 0 {
+		s.recoverySince = now
+	}
+	s.recoveryCount++
+	s.recoveryLast = now
+	if recoverySec == 0 {
+		recoverySec = sustainedSec
+		elapsedSec = sustainedElapsed(s.recoveryCount, interval, s.recoverySince, now)
+	} else if !now.IsZero() && !s.recoverySince.IsZero() {
+		elapsedSec = int(now.Sub(s.recoverySince).Seconds())
 	} else {
-		s.recoveryCount = 0
-		s.recoverySince = time.Time{}
+		elapsedSec = (s.recoveryCount - 1) * interval
+	}
+	if elapsedSec >= recoverySec {
+		s.active = false
+		s.resetRecovery()
+		return stateRecovered, 0
 	}
 	return stateNoEvent, 0
 }
@@ -108,6 +128,7 @@ type sustainedRuleParams struct {
 	threshold    float64
 	breached     bool
 	sustainedSec int
+	recoverySec  int
 	interval     int
 	timestamp    time.Time
 	topProcesses []models.ProcessInfo
@@ -117,7 +138,7 @@ type sustainedRuleParams struct {
 }
 
 func evaluateSustainedRule(tracker *sustainedTracker, p sustainedRuleParams) *models.RawConditionEvent {
-	state, elapsed := tracker.evaluate(p.breached, p.interval, p.sustainedSec, p.timestamp)
+	state, elapsed := tracker.evaluate(p.breached, p.interval, p.sustainedSec, p.recoverySec, p.timestamp)
 	switch state {
 	case stateInitialBreach:
 		return &models.RawConditionEvent{
@@ -437,18 +458,32 @@ func (d *Detector) checkCPUTemp(m *models.SystemMetrics, interval int) *models.R
 }
 
 func (d *Detector) checkGPUTemp(m *models.SystemMetrics, interval int) *models.RawConditionEvent {
-	if !d.cfg.Health.Temperature.Enabled || !m.HasGPUTemp {
+	temperature := d.cfg.Health.Temperature
+	useRecovery := temperature.GPURecoverySustainedSeconds > 0 && temperature.GPURecoveryThresholdCelsius > 0
+	if !temperature.Enabled || !m.HasGPUTemp {
+		if useRecovery {
+			d.gpuTemp.resetRecovery()
+		}
 		return nil
 	}
-	threshold := d.cfg.Health.Temperature.GPUThresholdCelsius
-	return evaluateSustainedRule(&d.gpuTemp, sustainedRuleParams{
+	breached := m.GPUTempCelsius >= temperature.GPUThresholdCelsius
+	if useRecovery && d.gpuTemp.active && !breached && !(m.GPUTempCelsius <= temperature.GPURecoveryThresholdCelsius) {
+		d.gpuTemp.resetRecovery()
+		return nil
+	}
+	recoverySec := 0
+	if useRecovery {
+		recoverySec = temperature.GPURecoverySustainedSeconds
+	}
+	event := evaluateSustainedRule(&d.gpuTemp, sustainedRuleParams{
 		ruleName:     RuleGPUTemp,
 		unit:         "°C",
 		level:        models.AlertLevelCritical,
 		value:        m.GPUTempCelsius,
-		threshold:    threshold,
-		breached:     m.GPUTempCelsius >= threshold,
-		sustainedSec: d.cfg.Health.Temperature.SustainedSeconds,
+		threshold:    temperature.GPUThresholdCelsius,
+		breached:     breached,
+		sustainedSec: temperature.SustainedSeconds,
+		recoverySec:  recoverySec,
 		interval:     interval,
 		timestamp:    m.Timestamp,
 		topProcesses: m.TopProcesses,
@@ -459,7 +494,15 @@ func (d *Detector) checkGPUTemp(m *models.SystemMetrics, interval int) *models.R
 			return fmt.Sprintf("GPU temperature high: %.1f°C >= %.1f°C", v, t)
 		},
 		recoveredMsg: func(v, t float64) string {
+			if useRecovery {
+				return fmt.Sprintf("GPU temperature recovered: %.1f°C <= %.1f°C for %ds",
+					v, temperature.GPURecoveryThresholdCelsius, recoverySec)
+			}
 			return fmt.Sprintf("GPU temperature recovered: %.1f°C < %.1f°C", v, t)
 		},
 	})
+	if useRecovery && event != nil && event.Level == models.AlertLevelResolved {
+		event.ThresholdValue = temperature.GPURecoveryThresholdCelsius
+	}
+	return event
 }

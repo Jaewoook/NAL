@@ -57,7 +57,7 @@ func resolveConfig(configPath string) (*config.Config, error) {
 			return config.LoadConfig(candidate)
 		}
 	}
-	return config.DefaultConfigWithEnv(), nil
+	return config.DefaultConfig(), nil
 }
 
 // AppOption configures optional runtime parameters for runApp.

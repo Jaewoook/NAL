@@ -61,6 +61,9 @@ health:
     gpu_threshold_celsius: 75.0
     sustained_seconds: 30
     cooldown_minutes: 30
+    # Optional GPU recovery settings. Set both to require a longer, cooler recovery.
+    # gpu_recovery_threshold_celsius: 72.0
+    # gpu_recovery_sustained_seconds: 120
 
 alerting:
   # Send an explicit "RECOVERED" notification when sustained conditions resolve
@@ -106,7 +109,7 @@ notifications:
   # Slack Webhook
   slack:
     enabled: false
-    webhook_url: ""     # https://hooks.slack.com/services/...
+    webhook_url: ""     # Set the incoming webhook URL in the host's private config.yml.
 
   # Email (SMTP)
   email:

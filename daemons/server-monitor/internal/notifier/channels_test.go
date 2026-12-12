@@ -229,7 +229,7 @@ func TestSlackChannel(t *testing.T) {
 			}
 
 			alert := &models.Alert{
-				Title:          "Disk Full",
+				Title:          "[db-server] Disk Full",
 				Message:        "Disk at 95%",
 				Level:          tt.level,
 				MetricName:     "Disk",
@@ -253,11 +253,58 @@ func TestSlackChannel(t *testing.T) {
 			if att.Color != tt.expectedColor {
 				t.Errorf("expected color '%s', got '%s'", tt.expectedColor, att.Color)
 			}
-			if !strings.Contains(att.Title, "Disk Full") {
-				t.Errorf("expected title to contain 'Disk Full', got '%s'", att.Title)
+			wantHeading := "*[" + string(tt.level) + "] db-server · Disk Full*"
+			if receivedPayload.Text != wantHeading {
+				t.Errorf("heading = %q, want %q", receivedPayload.Text, wantHeading)
 			}
-			if !strings.Contains(att.Text, "influxd") {
-				t.Errorf("expected text to include 'influxd', got: %s", att.Text)
+			if want := "Current: 95.00% · Threshold: 85.00%"; att.Text != want {
+				t.Errorf("details = %q, want %q", att.Text, want)
+			}
+		})
+	}
+}
+
+func TestSlackPayloadDetails(t *testing.T) {
+	tests := []struct {
+		name  string
+		alert models.Alert
+		want  string
+	}{
+		{
+			name: "CPU plunge distinguishes load from drop",
+			alert: models.Alert{
+				MetricName:     models.RuleCPUPlunge,
+				CurrentValue:   8,
+				ThresholdValue: 40,
+				Message:        "CPU dropped from 62% to 8%",
+			},
+			want: "Current CPU: 8.00% · Drop threshold: 40.00 pp\nCPU dropped from 62% to 8%",
+		},
+		{
+			name: "lifecycle has no fabricated metric",
+			alert: models.Alert{
+				Title:   "Server Monitor Online",
+				Level:   models.AlertLevelResolved,
+				Message: "Monitoring is active",
+			},
+			want: "Monitoring is active",
+		},
+		{
+			name: "digest retains its summary",
+			alert: models.Alert{
+				MetricName:   "System",
+				CurrentValue: 11,
+				Message:      "CPU 11% | RAM 55% & Disk 65%",
+			},
+			want: "CPU 11% | RAM 55% &amp; Disk 65%",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payload := buildSlackPayload(&tt.alert)
+			if got := payload.Attachments[0].Text; got != tt.want {
+				t.Errorf("details = %q, want %q", got, tt.want)
 			}
 		})
 	}

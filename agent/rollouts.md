@@ -56,6 +56,12 @@ runs as a service (systemd unit or launchd agent) on each target node.
 
 ### Deploy
 
+Before upgrading from a build that accepted environment overrides, populate the
+private YAML file already selected by the service's `-config` flag. Move active
+credentials and settings from the deployment environment into the YAML file.
+Enable Slack under `notifications.slack` and set `webhook_url` there. Keep the
+file owner-only and back it up privately before editing.
+
 ```sh
 # 1. Offline: verifier runs the package's own build/test suite
 scripts/verify --component daemons/server-monitor
@@ -77,7 +83,8 @@ make build && ./server-monitor version
 tail -20 server-monitor.log          # sampling lines, no errors
 # Dead-man's switch: the configured Healthchecks.io/BetterStack ping
 # arrives within one heartbeat interval (check the monitor's page).
-# A test alert channel confirms notification dispatch.
+# Verify the configured Slack destination from the daemon directory.
+./server-monitor test-alert -config config.yml -channel slack
 ```
 
 ### Rollback
@@ -87,8 +94,9 @@ Keep the previous binary as `<binary>.previous` when deploying:
 ```sh
 mv server-monitor server-monitor.new && mv server-monitor.previous server-monitor
 ./manage.sh <name> stop && ./manage.sh <name> start
-# Re-run the health check. Config is versioned in git; revert it there too
-# if the rollback includes config changes.
+# Restore the private config.yml and previous service settings from their
+# backups if the rollback includes configuration changes.
+# Re-run the health check.
 ```
 
 ## Volume backups (pre-change safety net)

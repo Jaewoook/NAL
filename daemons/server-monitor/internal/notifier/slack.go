@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/jaewoook/server-monitor/internal/models"
 )
@@ -28,18 +29,10 @@ func (s *SlackChannel) Name() string {
 	return "slack"
 }
 
-type slackField struct {
-	Title string `json:"title"`
-	Value string `json:"value"`
-	Short bool   `json:"short"`
-}
-
 type slackAttachment struct {
-	Color     string       `json:"color"`
-	Title     string       `json:"title"`
-	Text      string       `json:"text"`
-	Fields    []slackField `json:"fields,omitempty"`
-	Timestamp int64        `json:"ts,omitempty"`
+	Color     string `json:"color"`
+	Text      string `json:"text"`
+	Timestamp int64  `json:"ts,omitempty"`
 }
 
 type slackPayload struct {
@@ -86,33 +79,38 @@ func slackLevelColor(level models.AlertLevel) string {
 }
 
 func buildSlackPayload(alert *models.Alert) slackPayload {
-	var fields []slackField
+	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	title := alert.Title
 	if alert.Hostname != "" {
-		fields = append(fields, slackField{Title: "Host", Value: alert.Hostname, Short: true})
-	}
-	if alert.MetricName != "" {
-		fields = append(fields, slackField{Title: "Metric", Value: alert.MetricName, Short: true})
-	}
-	fields = append(fields, slackField{Title: "Current Value", Value: alert.FormatValue(alert.CurrentValue), Short: true})
-	if alert.ThresholdValue > 0 {
-		fields = append(fields, slackField{Title: "Threshold", Value: alert.FormatValue(alert.ThresholdValue), Short: true})
-	}
-	if tempSummary := alert.FormatTemperatures(); tempSummary != "" {
-		fields = append(fields, slackField{Title: "Temperature", Value: tempSummary, Short: true})
+		// The daemon already prefixes its alert titles with the host.
+		title = alert.Hostname + " · " + strings.TrimPrefix(title, "["+alert.Hostname+"] ")
 	}
 
-	desc := alert.Message
-	if table := models.FormatProcessesTable(alert.TopProcesses); table != "" {
-		desc += "\n\n*Top Processes:*\n```\n" + table + "\n```"
+	details := alert.Message
+	switch {
+	case alert.MetricName == models.RuleCPUPlunge:
+		// The current value is CPU usage, while the threshold is the size of the drop.
+		details = fmt.Sprintf("Current CPU: %s · Drop threshold: %.2f pp",
+			alert.FormatValue(alert.CurrentValue), alert.ThresholdValue)
+		if alert.Message != "" {
+			details += "\n" + alert.Message
+		}
+	case alert.ThresholdValue > 0:
+		details = fmt.Sprintf("Current: %s · Threshold: %s",
+			alert.FormatValue(alert.CurrentValue), alert.FormatValue(alert.ThresholdValue))
+	}
+	if temperatures := alert.FormatTemperatures(); temperatures != "" {
+		if details != "" {
+			details += "\n"
+		}
+		details += temperatures
 	}
 
 	return slackPayload{
-		Text: fmt.Sprintf("*[%s] %s* on `%s`", alert.Level, alert.Title, alert.Hostname),
+		Text: fmt.Sprintf("*[%s] %s*", alert.Level, escape.Replace(title)),
 		Attachments: []slackAttachment{{
 			Color:     slackLevelColor(alert.Level),
-			Title:     fmt.Sprintf("[%s] %s", alert.Level, alert.Title),
-			Text:      desc,
-			Fields:    fields,
+			Text:      escape.Replace(details),
 			Timestamp: alert.Timestamp.Unix(),
 		}},
 	}

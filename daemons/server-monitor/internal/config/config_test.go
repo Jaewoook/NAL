@@ -76,49 +76,40 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
-func TestConfigEnvOverride(t *testing.T) {
-	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte("server:\n  name: 'original'"), 0644); err != nil {
+func TestLoadConfigUsesYAMLInsteadOfLegacyEnvironment(t *testing.T) {
+	t.Setenv("SERVER_NAME", "env-server")
+	t.Setenv("CPU_SPIKE_SUSTAINED_SECONDS", "15")
+	t.Setenv("SLACK_WEBHOOK_URL", "https://env.example.test/slack")
+	t.Setenv("SLACK_ENABLED", "false")
+	t.Setenv("TELEGRAM_BOT_TOKEN", "env-only-token")
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	const yaml = `
+server:
+  name: yaml-server
+cpu:
+  spike:
+    sustained_seconds: 60
+notifications:
+  slack:
+    enabled: true
+    webhook_url: "https://yaml.example.test/slack"
+`
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}
-
-	t.Setenv("SERVER_NAME", "override-server")
-	t.Setenv("TELEGRAM_BOT_TOKEN", "override-bot-token")
-	t.Setenv("TELEGRAM_CHAT_ID", "override-chat-id")
-	t.Setenv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
-	t.Setenv("SLACK_WEBHOOK_URL", "https://slack.example/webhook")
-	t.Setenv("HEARTBEAT_URL", "https://heartbeat.example/ping")
-	t.Setenv("NOTIFY_ON_STARTUP", "true")
-	t.Setenv("NOTIFY_ON_SHUTDOWN", "1")
-
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	if cfg.Server.Name != "override-server" {
-		t.Errorf("expected override-server, got %s", cfg.Server.Name)
+	if cfg.Server.Name != "yaml-server" || cfg.CPU.Spike.SustainedSeconds != 60 {
+		t.Fatalf("YAML server name or CPU spike duration was ignored")
 	}
-	if cfg.Notifications.Telegram.BotToken != "override-bot-token" {
-		t.Errorf("expected override-bot-token, got %s", cfg.Notifications.Telegram.BotToken)
+	if slack := cfg.Notifications.Slack; !slack.Enabled || slack.WebhookURL != "https://yaml.example.test/slack" {
+		t.Fatal("YAML Slack configuration was ignored")
 	}
-	if cfg.Notifications.Telegram.ChatID != "override-chat-id" {
-		t.Errorf("expected override-chat-id, got %s", cfg.Notifications.Telegram.ChatID)
-	}
-	if cfg.Notifications.Discord.WebhookURL != "https://discord.example/webhook" {
-		t.Errorf("expected discord webhook override, got %s", cfg.Notifications.Discord.WebhookURL)
-	}
-	if cfg.Notifications.Slack.WebhookURL != "https://slack.example/webhook" {
-		t.Errorf("expected slack webhook override, got %s", cfg.Notifications.Slack.WebhookURL)
-	}
-	if cfg.Heartbeat.URL != "https://heartbeat.example/ping" {
-		t.Errorf("expected heartbeat url override, got %s", cfg.Heartbeat.URL)
-	}
-	if !cfg.Alerting.NotifyOnStartup {
-		t.Errorf("expected NotifyOnStartup to be true via env")
-	}
-	if !cfg.Alerting.NotifyOnShutdown {
-		t.Errorf("expected NotifyOnShutdown to be true via env")
+	if cfg.Notifications.Telegram.Enabled || cfg.Notifications.Telegram.BotToken != "" {
+		t.Fatal("legacy environment enabled Telegram")
 	}
 }
 
@@ -139,36 +130,6 @@ func TestLoadConfigInvalidYaml(t *testing.T) {
 	_, err := LoadConfig(cfgPath)
 	if err == nil {
 		t.Errorf("expected error for invalid yaml, got nil")
-	}
-}
-
-func TestDefaultConfigWithEnv(t *testing.T) {
-	t.Setenv("SERVER_NAME", "env-server")
-	t.Setenv("BOT_TOKEN", "my-bot-token")
-	t.Setenv("DEFAULT_CHAT_ID", "987654")
-	t.Setenv("DISCORD_WEBHOOK_URL", "https://discord.gg/webhook")
-
-	cfg := DefaultConfigWithEnv()
-	if cfg.Server.Name != "env-server" {
-		t.Errorf("expected env-server, got %s", cfg.Server.Name)
-	}
-	if !cfg.Notifications.Telegram.Enabled {
-		t.Errorf("expected telegram to be enabled when BOT_TOKEN is set")
-	}
-	if cfg.Notifications.Telegram.BotToken != "my-bot-token" {
-		t.Errorf("expected my-bot-token, got %s", cfg.Notifications.Telegram.BotToken)
-	}
-	if cfg.Notifications.Telegram.ChatID != "987654" {
-		t.Errorf("expected 987654, got %s", cfg.Notifications.Telegram.ChatID)
-	}
-	if !cfg.Notifications.Discord.Enabled {
-		t.Errorf("expected discord to be enabled when webhook URL is set")
-	}
-	if cfg.Notifications.Discord.WebhookURL != "https://discord.gg/webhook" {
-		t.Errorf("expected https://discord.gg/webhook, got %s", cfg.Notifications.Discord.WebhookURL)
-	}
-	if cfg.Server.CheckIntervalSeconds != 5 {
-		t.Errorf("expected default interval 5, got %d", cfg.Server.CheckIntervalSeconds)
 	}
 }
 
@@ -230,31 +191,6 @@ logging:
 	}
 }
 
-func TestLoggingConfigEnvOverrides(t *testing.T) {
-	t.Setenv("LOG_FILE", "/var/log/env-monitor.log")
-	t.Setenv("LOG_ENABLED", "false")
-	t.Setenv("LOG_MAX_SIZE_MB", "50")
-	t.Setenv("LOG_MAX_BACKUPS", "10")
-	t.Setenv("LOG_CONSOLE", "false")
-
-	cfg := DefaultConfigWithEnv()
-	if cfg.Logging.Enabled {
-		t.Errorf("expected Logging.Enabled false via env override")
-	}
-	if cfg.Logging.FilePath != "/var/log/env-monitor.log" {
-		t.Errorf("expected /var/log/env-monitor.log, got %s", cfg.Logging.FilePath)
-	}
-	if cfg.Logging.MaxSizeMB != 50 {
-		t.Errorf("expected MaxSizeMB 50, got %d", cfg.Logging.MaxSizeMB)
-	}
-	if cfg.Logging.MaxBackups != 10 {
-		t.Errorf("expected MaxBackups 10, got %d", cfg.Logging.MaxBackups)
-	}
-	if cfg.Logging.Console {
-		t.Errorf("expected Console false via env override")
-	}
-}
-
 func TestLoggingConfigValidation(t *testing.T) {
 	cfg := &Config{
 		Logging: LoggingConfig{
@@ -282,51 +218,6 @@ func TestLoggingConfigValidation(t *testing.T) {
 	ValidateAndApplyDefaults(cfgZero)
 	if cfgZero.Logging.MaxBackups != 0 {
 		t.Errorf("expected explicit MaxBackups 0 to be preserved, got %d", cfgZero.Logging.MaxBackups)
-	}
-}
-
-func TestDocumentedEnvOverridesAndCaseInsensitiveBools(t *testing.T) {
-	t.Setenv("CHECK_INTERVAL_SECONDS", "12")
-	t.Setenv("HEARTBEAT_INTERVAL_SECONDS", "90")
-	t.Setenv("CPU_SPIKE_THRESHOLD", "92.5")
-	t.Setenv("CPU_SPIKE_SUSTAINED_SECONDS", "25")
-	t.Setenv("MEMORY_THRESHOLD", "88.5")
-	t.Setenv("DISK_THRESHOLD", "80.0")
-	t.Setenv("EMAIL_FROM", "alerts@example.com")
-	t.Setenv("LOG_MAX_BACKUPS", "0")
-	t.Setenv("NOTIFY_ON_STARTUP", "TRUE")
-	t.Setenv("NOTIFY_ON_SHUTDOWN", "Yes")
-
-	cfg := DefaultConfigWithEnv()
-	if cfg.Server.CheckIntervalSeconds != 12 {
-		t.Errorf("expected CheckIntervalSeconds 12, got %d", cfg.Server.CheckIntervalSeconds)
-	}
-	if cfg.Heartbeat.IntervalSeconds != 90 {
-		t.Errorf("expected Heartbeat.IntervalSeconds 90, got %d", cfg.Heartbeat.IntervalSeconds)
-	}
-	if cfg.CPU.Spike.ThresholdPercent != 92.5 {
-		t.Errorf("expected CPU.Spike.ThresholdPercent 92.5, got %f", cfg.CPU.Spike.ThresholdPercent)
-	}
-	if cfg.CPU.Spike.SustainedSeconds != 25 {
-		t.Errorf("expected CPU.Spike.SustainedSeconds 25, got %d", cfg.CPU.Spike.SustainedSeconds)
-	}
-	if cfg.Health.Memory.ThresholdPercent != 88.5 {
-		t.Errorf("expected Health.Memory.ThresholdPercent 88.5, got %f", cfg.Health.Memory.ThresholdPercent)
-	}
-	if cfg.Health.Disk.ThresholdPercent != 80.0 {
-		t.Errorf("expected Health.Disk.ThresholdPercent 80.0, got %f", cfg.Health.Disk.ThresholdPercent)
-	}
-	if cfg.Notifications.Email.FromEmail != "alerts@example.com" {
-		t.Errorf("expected Email.FromEmail alerts@example.com, got %s", cfg.Notifications.Email.FromEmail)
-	}
-	if cfg.Logging.MaxBackups != 0 {
-		t.Errorf("expected Logging.MaxBackups 0 via env, got %d", cfg.Logging.MaxBackups)
-	}
-	if !cfg.Alerting.NotifyOnStartup {
-		t.Errorf("expected NotifyOnStartup true for 'TRUE'")
-	}
-	if !cfg.Alerting.NotifyOnShutdown {
-		t.Errorf("expected NotifyOnShutdown true for 'Yes'")
 	}
 }
 
@@ -358,6 +249,8 @@ health:
     enabled: true
     cpu_threshold_celsius: 82.5
     gpu_threshold_celsius: 78.0
+    gpu_recovery_threshold_celsius: 72.0
+    gpu_recovery_sustained_seconds: 120
     sustained_seconds: 45
     cooldown_minutes: 20
 `
@@ -381,36 +274,14 @@ health:
 	if cfg.Health.Temperature.GPUThresholdCelsius != 78.0 {
 		t.Errorf("expected 78.0, got %f", cfg.Health.Temperature.GPUThresholdCelsius)
 	}
+	if cfg.Health.Temperature.GPURecoveryThresholdCelsius != 72 || cfg.Health.Temperature.GPURecoverySustainedSeconds != 120 {
+		t.Errorf("unexpected GPU recovery settings: %+v", cfg.Health.Temperature)
+	}
 	if cfg.Health.Temperature.SustainedSeconds != 45 {
 		t.Errorf("expected 45, got %d", cfg.Health.Temperature.SustainedSeconds)
 	}
 	if cfg.Health.Temperature.CooldownMinutes != 20 {
 		t.Errorf("expected 20, got %d", cfg.Health.Temperature.CooldownMinutes)
-	}
-}
-
-func TestTemperatureConfigEnvOverrides(t *testing.T) {
-	t.Setenv("TEMP_ENABLED", "false")
-	t.Setenv("TEMP_CPU_THRESHOLD", "88.0")
-	t.Setenv("TEMP_GPU_THRESHOLD", "82.0")
-	t.Setenv("TEMP_SUSTAINED_SECONDS", "60")
-	t.Setenv("TEMP_COOLDOWN_MINUTES", "45")
-
-	cfg := DefaultConfigWithEnv()
-	if cfg.Health.Temperature.Enabled {
-		t.Errorf("expected Temperature.Enabled false via env override")
-	}
-	if cfg.Health.Temperature.CPUThresholdCelsius != 88.0 {
-		t.Errorf("expected 88.0, got %f", cfg.Health.Temperature.CPUThresholdCelsius)
-	}
-	if cfg.Health.Temperature.GPUThresholdCelsius != 82.0 {
-		t.Errorf("expected 82.0, got %f", cfg.Health.Temperature.GPUThresholdCelsius)
-	}
-	if cfg.Health.Temperature.SustainedSeconds != 60 {
-		t.Errorf("expected 60, got %d", cfg.Health.Temperature.SustainedSeconds)
-	}
-	if cfg.Health.Temperature.CooldownMinutes != 45 {
-		t.Errorf("expected 45, got %d", cfg.Health.Temperature.CooldownMinutes)
 	}
 }
 
@@ -439,5 +310,27 @@ func TestTemperatureConfigValidation(t *testing.T) {
 	}
 	if cfg.Health.Temperature.CooldownMinutes != 30 {
 		t.Errorf("expected fallback 30, got %d", cfg.Health.Temperature.CooldownMinutes)
+	}
+}
+
+func TestGPURecoveryRequiresBothSettingsAndALowerThreshold(t *testing.T) {
+	tests := []struct {
+		threshold float64
+		seconds   int
+	}{
+		{0, 0},
+		{0, 120},
+		{72, 0},
+		{75, 120},
+		{76, 120},
+	}
+	for _, tt := range tests {
+		cfg := DefaultConfig()
+		cfg.Health.Temperature.GPURecoveryThresholdCelsius = tt.threshold
+		cfg.Health.Temperature.GPURecoverySustainedSeconds = tt.seconds
+		ValidateAndApplyDefaults(cfg)
+		if cfg.Health.Temperature.GPURecoveryThresholdCelsius != 0 || cfg.Health.Temperature.GPURecoverySustainedSeconds != 0 {
+			t.Errorf("threshold %g and duration %d should leave GPU recovery at its defaults", tt.threshold, tt.seconds)
+		}
 	}
 }
