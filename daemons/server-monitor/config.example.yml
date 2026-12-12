@@ -111,6 +111,30 @@ notifications:
     enabled: false
     webhook_url: ""     # Set the incoming webhook URL in the host's private config.yml.
 
+  # Slack Slash Commands (opt-in; enable only on the host that should answer
+  # `/server-monitor` commands, e.g. Axis). Outgoing webhook alerting above is
+  # independent and keeps working whether or not this listener is enabled.
+  #
+  # Add the /server-monitor slash command and enable Socket Mode. Use
+  # connections:write for the app-level token and commands and chat:write for the bot.
+  slack_commands:
+    enabled: false
+    app_token: ""       # Socket Mode app-level token (xapp-...). Keep in the private host config.
+    bot_token: ""       # Bot user token (xoxb-...).
+    team_id: ""         # Your workspace ID (T...). Commands from other workspaces are ignored.
+    allowed_users: []   # Optional Slack user ID allow-list (U...). Empty = any workspace member.
+    allowed_channels: []  # Optional channel ID allow-list (C...). Empty = any channel in the workspace.
+    command:
+      name: "/server-monitor"
+    # Peer hosts queried for status readings over your existing trusted SSH
+    # path. Only the fixed read-only `server-monitor metrics` command runs,
+    # with BatchMode and strict host-key checking. Slack text never becomes an
+    # SSH destination: the name below is what `/server-monitor usage <name>` matches.
+    peers:
+      - name: "atlas"
+        host: "nal-atlas"   # SSH host alias from the listener host's ~/.ssh/config
+    ssh_timeout_seconds: 15
+
   # Email (SMTP)
   email:
     enabled: false

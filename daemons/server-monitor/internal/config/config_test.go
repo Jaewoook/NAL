@@ -334,3 +334,94 @@ func TestGPURecoveryRequiresBothSettingsAndALowerThreshold(t *testing.T) {
 		}
 	}
 }
+
+func TestSlackCommandsConfigYaml(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	const yaml = `
+server:
+  name: axis
+notifications:
+  slack:
+    enabled: true
+    webhook_url: "https://hooks.slack.test/services/T/B/X"
+  slack_commands:
+    enabled: true
+    app_token: "xapp-test"
+    bot_token: "xoxb-test"
+    team_id: "T12345"
+    allowed_users:
+      - "U111"
+    allowed_channels:
+      - "C222"
+    command:
+      name: "/server-monitor"
+    peers:
+      - name: "atlas"
+        host: "nal-atlas"
+    ssh_timeout_seconds: 20
+`
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Outgoing webhook settings keep working next to the command listener.
+	if slack := cfg.Notifications.Slack; !slack.Enabled || slack.WebhookURL == "" {
+		t.Error("legacy Slack webhook configuration was disturbed")
+	}
+
+	sc := cfg.Notifications.Commands
+	if !sc.Enabled || sc.AppToken != "xapp-test" || sc.BotToken != "xoxb-test" || sc.TeamID != "T12345" {
+		t.Fatalf("slack_commands identity settings were ignored: %+v", sc)
+	}
+	if len(sc.AllowedUsers) != 1 || sc.AllowedUsers[0] != "U111" {
+		t.Errorf("allowed_users = %v", sc.AllowedUsers)
+	}
+	if len(sc.AllowedChans) != 1 || sc.AllowedChans[0] != "C222" {
+		t.Errorf("allowed_channels = %v", sc.AllowedChans)
+	}
+	if sc.Command.Name != "/server-monitor" {
+		t.Errorf("command name = %q", sc.Command.Name)
+	}
+	if len(sc.Peers) != 1 || sc.Peers[0].Name != "atlas" || sc.Peers[0].Host != "nal-atlas" {
+		t.Errorf("peers = %+v", sc.Peers)
+	}
+	if sc.SSHTimeoutSec != 20 {
+		t.Errorf("ssh_timeout_seconds = %d", sc.SSHTimeoutSec)
+	}
+}
+
+func TestSlackCommandsDefaults(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(cfgPath, []byte("server:\n  name: axis\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := cfg.Notifications.Commands
+	if sc.Enabled {
+		t.Error("slack commands must be opt-in")
+	}
+	if sc.Command.Name != "/server-monitor" {
+		t.Errorf("default command name = %q", sc.Command.Name)
+	}
+	if sc.SSHTimeoutSec != 15 {
+		t.Errorf("default ssh timeout = %d", sc.SSHTimeoutSec)
+	}
+
+	// Zero/blank values from YAML fall back to defaults.
+	cfg.Notifications.Commands.Command.Name = ""
+	cfg.Notifications.Commands.SSHTimeoutSec = 0
+	ValidateAndApplyDefaults(cfg)
+	if cfg.Notifications.Commands.Command.Name != "/server-monitor" {
+		t.Errorf("command name default not applied: %q", cfg.Notifications.Commands.Command.Name)
+	}
+	if cfg.Notifications.Commands.SSHTimeoutSec != 15 {
+		t.Errorf("ssh timeout default not applied: %d", cfg.Notifications.Commands.SSHTimeoutSec)
+	}
+}

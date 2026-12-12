@@ -1,0 +1,643 @@
+package slackcommands
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/slack-go/slack"
+	"github.com/slack-go/slack/socketmode"
+
+	"github.com/jaewoook/server-monitor/internal/config"
+)
+
+func testConfig() *config.Config {
+	cfg := config.DefaultConfig()
+	cfg.Server.Name = "axis"
+	cfg.Notifications.Commands = config.SlackSocketConfig{
+		Enabled:       true,
+		AppToken:      "xapp-test",
+		BotToken:      "xoxb-test",
+		TeamID:        "T123",
+		AllowedUsers:  []string{"U111"},
+		AllowedChans:  []string{"C222"},
+		Command:       config.SlackSocketCommandConfig{Name: "/server-monitor"},
+		Peers:         []config.SlackSocketPeerConfig{{Name: "atlas", Host: "nal-atlas"}},
+		SSHTimeoutSec: 5,
+	}
+	return cfg
+}
+
+func healthyMetrics(host string) *hostMetrics {
+	return &hostMetrics{
+		Hostname:         host,
+		Timestamp:        time.Now().Format(time.RFC3339),
+		CPUPercent:       12.5,
+		MemoryPercent:    62.5,
+		MemoryUsedBytes:  10 * 1024 * 1024 * 1024,
+		MemoryTotalBytes: 16 * 1024 * 1024 * 1024,
+		CPUTempCelsius:   55.0,
+		HasCPUTemp:       true,
+		GPUTempCelsius:   48.0,
+		HasGPUTemp:       true,
+		GPUPercent:       33.3,
+		HasGPUUtil:       true,
+		UptimeSeconds:    3600,
+	}
+}
+
+type reply struct {
+	channelID string
+	userID    string
+	text      string
+}
+
+func TestParseSubcommand(t *testing.T) {
+	tests := []struct {
+		text       string
+		wantKind   string
+		wantFilter string
+		wantErr    bool
+	}{
+		{text: "ram", wantKind: "ram"},
+		{text: "usage", wantKind: "usage"},
+		{text: "temperature atlas", wantKind: "temperature", wantFilter: "atlas"},
+		{text: "  RAM   Axis ", wantKind: "ram", wantFilter: "axis"},
+		{text: "", wantErr: true},
+		{text: "disk", wantErr: true},
+		{text: "help", wantErr: true},
+		{text: "ram axis atlas", wantErr: true},
+		{text: "; rm -rf /", wantErr: true},
+		{text: "ram $(whoami)", wantErr: true},
+		{text: "ram --host=evil.example.com", wantErr: true},
+	}
+	for _, tc := range tests {
+		kind, filter, err := parseSubcommand(tc.text)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("parseSubcommand(%q): expected error, got kind=%q filter=%q", tc.text, kind, filter)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("parseSubcommand(%q): unexpected error %v", tc.text, err)
+			continue
+		}
+		if kind != tc.wantKind || filter != tc.wantFilter {
+			t.Errorf("parseSubcommand(%q) = (%q, %q), want (%q, %q)", tc.text, kind, filter, tc.wantKind, tc.wantFilter)
+		}
+	}
+}
+
+func TestHandleUnauthorizedScopes(t *testing.T) {
+	cfg := testConfig()
+	called := false
+	h := NewHandler(cfg,
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			called = true
+			return healthyMetrics("axis"), nil
+		}),
+	)
+
+	invocations := map[string]Invocation{
+		"wrong workspace": {TeamID: "T999", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "ram"},
+		"wrong user":      {TeamID: "T123", ChannelID: "C222", UserID: "U999", Command: "/server-monitor", Text: "ram"},
+		"wrong channel":   {TeamID: "T123", ChannelID: "C999", UserID: "U111", Command: "/server-monitor", Text: "ram"},
+	}
+	for name, inv := range invocations {
+		called = false
+		var replies []reply
+		h.Handle(context.Background(), inv, func(_ context.Context, ch, u, text string) error {
+			replies = append(replies, reply{ch, u, text})
+			return nil
+		})
+		if called {
+			t.Errorf("%s: metrics collected for unauthorized invocation", name)
+		}
+		if len(replies) != 0 {
+			t.Errorf("%s: replied %q to unauthorized invocation", name, replies[0].text)
+		}
+	}
+}
+
+func TestHandleEmptyAllowListsAllowWorkspaceMembers(t *testing.T) {
+	cfg := testConfig()
+	cfg.Notifications.Commands.AllowedUsers = nil
+	cfg.Notifications.Commands.AllowedChans = nil
+	cfg.Notifications.Commands.TeamID = ""
+	h := NewHandler(cfg,
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			return healthyMetrics("axis"), nil
+		}),
+	)
+	var got string
+	h.Handle(context.Background(),
+		Invocation{TeamID: "TANY", ChannelID: "CANY", UserID: "UANY", Command: "/server-monitor", Text: "ram"},
+		func(_ context.Context, _, _, text string) error {
+			got = text
+			return nil
+		})
+	if !strings.Contains(got, "RAM") {
+		t.Errorf("expected RAM reply for workspace member, got: %q", got)
+	}
+}
+
+func TestHandleUsageErrors(t *testing.T) {
+	h := NewHandler(testConfig(),
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			return healthyMetrics("axis"), nil
+		}),
+	)
+	for _, text := range []string{"", "disk", "bogus", "ram axis atlas"} {
+		var got string
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: text},
+			func(_ context.Context, _, _, text string) error {
+				got = text
+				return nil
+			})
+		if !strings.Contains(got, "Usage:") {
+			t.Errorf("text %q: expected usage reply, got %q", text, got)
+		}
+	}
+}
+
+func TestHandleUnknownHostFilter(t *testing.T) {
+	h := NewHandler(testConfig(),
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			return healthyMetrics("axis"), nil
+		}),
+		WithPeerFetcher(func(context.Context, string) (*hostMetrics, error) {
+			t.Error("peer fetched for unknown host filter")
+			return nil, nil
+		}),
+	)
+	var got string
+	h.Handle(context.Background(),
+		Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "usage evil.example.com"},
+		func(_ context.Context, _, _, text string) error {
+			got = text
+			return nil
+		})
+	if !strings.Contains(got, "unknown host") {
+		t.Errorf("expected unknown-host error, got %q", got)
+	}
+}
+
+func TestHandleBothHostsDefault(t *testing.T) {
+	h := NewHandler(testConfig(),
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			return healthyMetrics("axis"), nil
+		}),
+		WithPeerFetcher(func(_ context.Context, host string) (*hostMetrics, error) {
+			if host != "nal-atlas" {
+				return nil, fmt.Errorf("unexpected ssh host %q", host)
+			}
+			m := healthyMetrics("atlas")
+			return m, nil
+		}),
+	)
+	var got string
+	h.Handle(context.Background(),
+		Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "usage"},
+		func(_ context.Context, ch, u, text string) error {
+			if ch != "C222" || u != "U111" {
+				t.Errorf("reply not private to invoker: channel=%q user=%q", ch, u)
+			}
+			got = text
+			return nil
+		})
+	for _, want := range []string{"axis", "atlas", "CPU:", "RAM:", "GPU:", "33.3%"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("usage reply missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestHandleHostFilter(t *testing.T) {
+	localCalls, peerCalls := 0, 0
+	h := NewHandler(testConfig(),
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			localCalls++
+			return healthyMetrics("axis"), nil
+		}),
+		WithPeerFetcher(func(context.Context, string) (*hostMetrics, error) {
+			peerCalls++
+			return healthyMetrics("atlas"), nil
+		}),
+	)
+	run := func(text string) string {
+		var got string
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: text},
+			func(_ context.Context, _, _, text string) error {
+				got = text
+				return nil
+			})
+		return got
+	}
+
+	got := run("ram atlas")
+	if !strings.Contains(got, "atlas") || strings.Contains(got, "axis") {
+		t.Errorf("expected atlas-only reply, got:\n%s", got)
+	}
+	if localCalls != 0 || peerCalls != 1 {
+		t.Errorf("local=%d peer=%d, want 0/1", localCalls, peerCalls)
+	}
+
+	got = run("temperature axis")
+	if !strings.Contains(got, "axis") || strings.Contains(got, "atlas") {
+		t.Errorf("expected axis-only reply, got:\n%s", got)
+	}
+	if localCalls != 1 || peerCalls != 1 {
+		t.Errorf("local=%d peer=%d, want 1/1", localCalls, peerCalls)
+	}
+}
+
+func TestHandlePartialHostFailure(t *testing.T) {
+	h := NewHandler(testConfig(),
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			return healthyMetrics("axis"), nil
+		}),
+		WithPeerFetcher(func(context.Context, string) (*hostMetrics, error) {
+			return nil, errors.New("ssh timed out after 5s")
+		}),
+	)
+	var got string
+	h.Handle(context.Background(),
+		Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "ram"},
+		func(_ context.Context, _, _, text string) error {
+			got = text
+			return nil
+		})
+	if !strings.Contains(got, "axis") || !strings.Contains(got, "62.5%") {
+		t.Errorf("healthy host section missing:\n%s", got)
+	}
+	if !strings.Contains(got, "atlas") || !strings.Contains(got, "Error:") || !strings.Contains(got, "ssh timed out") {
+		t.Errorf("failed host error section missing:\n%s", got)
+	}
+}
+
+func TestHandleMissingGPUData(t *testing.T) {
+	m := healthyMetrics("axis")
+	m.HasGPUUtil = false
+	m.GPUPercent = 0
+	m.HasGPUTemp = false
+	m.GPUTempCelsius = 0
+	h := NewHandler(testConfig(),
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			return m, nil
+		}),
+	)
+
+	var usage, temp string
+	for i := 0; i < 2; i++ {
+		text := "usage"
+		if i == 1 {
+			text = "temperature"
+		}
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: text},
+			func(_ context.Context, _, _, replyText string) error {
+				if i == 0 {
+					usage = replyText
+				} else {
+					temp = replyText
+				}
+				return nil
+			})
+	}
+	if !strings.Contains(usage, "GPU: _unavailable_") {
+		t.Errorf("usage reply must mark GPU unavailable, not 0%%:\n%s", usage)
+	}
+	if strings.Contains(usage, "GPU: 0.0%") {
+		t.Errorf("usage reply fabricated 0%% GPU:\n%s", usage)
+	}
+	if !strings.Contains(temp, "GPU temp: _unavailable_") {
+		t.Errorf("temperature reply must mark GPU unavailable:\n%s", temp)
+	}
+	if !strings.Contains(temp, "CPU temp: 55.0°C") {
+		t.Errorf("CPU temperature missing:\n%s", temp)
+	}
+}
+
+func TestHandleGPUFailedReportsError(t *testing.T) {
+	m := healthyMetrics("axis")
+	m.HasGPUUtil = false
+	m.GPUFailed = true
+	h := NewHandler(testConfig(),
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			return m, nil
+		}),
+	)
+	var got string
+	h.Handle(context.Background(),
+		Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "usage"},
+		func(_ context.Context, _, _, text string) error {
+			got = text
+			return nil
+		})
+	if !strings.Contains(got, "GPU: error") {
+		t.Errorf("expected explicit GPU error, got:\n%s", got)
+	}
+}
+
+func TestRAMCapacityFormatting(t *testing.T) {
+	h := NewHandler(testConfig(),
+		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+			return healthyMetrics("axis"), nil
+		}),
+	)
+	var got string
+	h.Handle(context.Background(),
+		Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "ram"},
+		func(_ context.Context, _, _, text string) error {
+			got = text
+			return nil
+		})
+	if !strings.Contains(got, "62.5% (10.0 GiB / 16.0 GiB)") {
+		t.Errorf("RAM line missing capacity:\n%s", got)
+	}
+
+	// Capacity unknown: percentage alone, no fabricated zeros.
+	m := healthyMetrics("axis")
+	m.MemoryUsedBytes = 0
+	m.MemoryTotalBytes = 0
+	h2 := NewHandler(testConfig(), WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		return m, nil
+	}))
+	h2.Handle(context.Background(),
+		Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "ram"},
+		func(_ context.Context, _, _, text string) error {
+			got = text
+			return nil
+		})
+	if !strings.Contains(got, "RAM: 62.5%\n") {
+		t.Errorf("expected bare percentage without capacity:\n%s", got)
+	}
+}
+
+func TestPostJSON(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		var body map[string]string
+		var contentType string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			contentType = r.Header.Get("Content-Type")
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("bad body: %v", err)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		err := postJSON(context.Background(), srv.Client(), srv.URL, map[string]string{"response_type": "ephemeral", "text": "hi"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if body["response_type"] != "ephemeral" {
+			t.Errorf("payload = %v", body)
+		}
+		if contentType != "application/json" {
+			t.Errorf("content-type = %q", contentType)
+		}
+	})
+
+	t.Run("server error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+		err := postJSON(context.Background(), srv.Client(), srv.URL, map[string]string{})
+		if err == nil || !strings.Contains(err.Error(), "500") {
+			t.Errorf("expected status-500 error, got %v", err)
+		}
+		// Error text must not contain the (credential-bearing) URL.
+		if strings.Contains(err.Error(), srv.URL) {
+			t.Errorf("error leaked response URL: %v", err)
+		}
+	})
+
+	t.Run("transport error hides the webhook", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		srv.Close()
+		url := srv.URL + "/fixture-webhook"
+		err := postJSON(context.Background(), srv.Client(), url, map[string]string{})
+		if err == nil || strings.Contains(err.Error(), "fixture-webhook") || strings.Contains(err.Error(), srv.URL) {
+			t.Fatalf("expected a transport failure with the URL hidden, got %v", err)
+		}
+	})
+}
+
+func TestStripTokenFromError(t *testing.T) {
+	in := errors.New(`invalid_auth token xoxb-123456-abcdef`)
+	out := stripTokenFromError(in)
+	if strings.Contains(out.Error(), "xoxb-123456") {
+		t.Errorf("token not redacted: %v", out)
+	}
+	if !strings.Contains(out.Error(), "[redacted]") {
+		t.Errorf("expected redaction marker: %v", out)
+	}
+	if stripTokenFromError(nil) != nil {
+		t.Error("nil must stay nil")
+	}
+}
+
+// fakeListener records slash-command registrations and replays one canned
+// invocation through the real socketmode dispatcher, exercising the Run glue
+// without a WebSocket connection.
+type fakeListener struct {
+	mu       sync.Mutex
+	command  string
+	handler  socketmode.SocketmodeHandlerFunc
+	defaultF socketmode.SocketmodeHandlerFunc
+	runErr   error
+}
+
+func (f *fakeListener) RunEventLoopContext(ctx context.Context) error {
+	f.mu.Lock()
+	handler, command := f.handler, f.command
+	f.mu.Unlock()
+
+	if handler != nil && command != "" {
+		api := slack.New("xoxb-fake-token", slack.OptionLog(discardLogger{}))
+		client := socketmode.New(api, socketmode.OptionLog(log.New(io.Discard, "fake: ", 0)))
+		handler(&socketmode.Event{
+			Type: socketmode.EventTypeSlashCommand,
+			Data: slack.SlashCommand{
+				TeamID:      "T-UNAUTHORIZED",
+				ChannelID:   "C222",
+				UserID:      "U111",
+				Command:     command,
+				Text:        "ram",
+				ResponseURL: "",
+			},
+			Request: &socketmode.Request{Type: "slash_commands", EnvelopeID: "env-1"},
+		}, client)
+	}
+
+	// Wait for cancellation like the real event loop.
+	<-ctx.Done()
+	return f.runErr
+}
+
+func (f *fakeListener) HandleSlashCommand(command string, fn socketmode.SocketmodeHandlerFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.command, f.handler = command, fn
+}
+
+func (f *fakeListener) HandleDefault(fn socketmode.SocketmodeHandlerFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.defaultF = fn
+}
+
+func TestRunDispatchesCommandAndAcks(t *testing.T) {
+	fake := &fakeListener{}
+	origNew, origAck := newListener, socketmodeAck
+	defer func() { newListener, socketmodeAck = origNew, origAck }()
+
+	newListener = func(*config.Config) listener { return fake }
+
+	var acked []string
+	socketmodeAck = func(_ context.Context, _ *socketmode.Client, envelopeID string) error {
+		acked = append(acked, envelopeID)
+		return nil
+	}
+
+	// Intercept the handler's reply path by overriding the metrics source via
+	// config-driven handler: Run builds its own handler, so assert on the
+	// ack and clean shutdown instead of Slack delivery.
+	cfg := testConfig()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, log.New(io.Discard, "", 0)) }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned before cancellation: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run error after cancellation: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return after cancellation")
+	}
+
+	if len(acked) != 1 || acked[0] != "env-1" {
+		t.Errorf("expected one ack for env-1, got %v", acked)
+	}
+}
+
+func TestSocketModeUsesAppLevelToken(t *testing.T) {
+	cfg := testConfig().Notifications.Commands
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/apps.connections.open" || r.Header.Get("Authorization") != "Bearer "+cfg.AppToken {
+			t.Error("Socket Mode connection request did not use the app-level token")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"url":"wss://example.test/socket"}`)
+	}))
+	defer srv.Close()
+
+	client := socketmode.New(newSlackAPI(cfg, slack.OptionAPIURL(srv.URL+"/"), slack.OptionHTTPClient(srv.Client())))
+	if _, _, err := client.OpenContext(context.Background()); err != nil {
+		t.Fatalf("failed to open test connection: %v", err)
+	}
+}
+
+func TestProductionAxisNameAcceptsShortHostFilter(t *testing.T) {
+	cfg := testConfig()
+	cfg.Server.Name = "NAL-Axis"
+	handler := NewHandler(cfg)
+	local, peers := handler.targets("axis")
+	if !local || len(peers) != 0 {
+		t.Fatal("the short Axis name should target only the local host")
+	}
+}
+
+func TestRunRejectsInvalidConfig(t *testing.T) {
+	cfg := testConfig()
+	cfg.Notifications.Commands.Enabled = false
+	if err := Run(context.Background(), cfg, nil); err == nil {
+		t.Error("expected error when disabled")
+	}
+
+	cfg = testConfig()
+	cfg.Notifications.Commands.AppToken = "  "
+	if err := Run(context.Background(), cfg, nil); err == nil {
+		t.Error("expected error with blank app token")
+	}
+	cfg = testConfig()
+	cfg.Notifications.Commands.BotToken = ""
+	if err := Run(context.Background(), cfg, nil); err == nil {
+		t.Error("expected error with blank bot token")
+	}
+	cfg = testConfig()
+	cfg.Notifications.Commands.TeamID = ""
+	if err := Run(context.Background(), cfg, nil); err == nil {
+		t.Error("expected error with no Slack workspace")
+	}
+}
+
+func TestRunBacksOffAfterFatalError(t *testing.T) {
+	fake := &fakeListener{runErr: errors.New("dial failed")}
+	origNew, origAck := newListener, socketmodeAck
+	defer func() { newListener, socketmodeAck = origNew, origAck }()
+
+	var mu sync.Mutex
+	calls := 0
+	newListener = func(*config.Config) listener {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		return fake
+	}
+	socketmodeAck = func(context.Context, *socketmode.Client, string) error { return nil }
+
+	cfg := testConfig()
+	cfg.Notifications.Commands.AllowedUsers = nil
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, log.New(io.Discard, "", 0)) }()
+
+	// Give the first attempt time to fail, then cancel during backoff.
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected nil after cancellation, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return during backoff cancellation")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Errorf("listener constructed %d times, want 1 (no hot-loop)", calls)
+	}
+}
+
+func TestStripTokenFromErrorVariants(t *testing.T) {
+	got := stripTokenFromError(errors.New(`failed with xoxe.xoxb-SECRET" in body`))
+	if strings.Contains(got.Error(), "SECRET") {
+		t.Errorf("token leaked: %v", got)
+	}
+}

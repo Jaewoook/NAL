@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -346,5 +347,117 @@ logging:
 	// Verify stdout contains the startup line because console: true
 	if !strings.Contains(stdout.String(), "starting server-monitor daemon") {
 		t.Errorf("expected stdout to contain daemon output, got:\n%s", stdout.String())
+	}
+}
+
+func TestMetricsCommandJSON(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yml")
+	cfgContent := `
+server:
+  name: "metrics-test-node"
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0644); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runApp([]string{"metrics", "-config", cfgPath}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("expected exit code 0 for metrics, got %d (stderr: %s)", code, stderr.String())
+	}
+
+	var payload metricsPayload
+	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+		t.Fatalf("stdout is not valid JSON: %v\n%s", err, stdout.String())
+	}
+	if payload.Hostname != "metrics-test-node" {
+		t.Errorf("hostname = %q", payload.Hostname)
+	}
+	if payload.Timestamp == "" {
+		t.Error("timestamp missing")
+	}
+	if _, err := time.Parse(time.RFC3339, payload.Timestamp); err != nil {
+		t.Errorf("timestamp not RFC3339: %v", err)
+	}
+	if payload.CPUFailed {
+		t.Error("CPU reading failed on the test host")
+	}
+	if payload.MemoryFailed || payload.MemoryPercent <= 0 {
+		t.Errorf("memory telemetry missing: %+v", payload)
+	}
+}
+
+func TestMetricsCommandInvalidConfig(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runApp([]string{"metrics", "-config", "nonexistent_cfg_987.yaml"}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("expected non-zero exit for missing config")
+	}
+	if !strings.Contains(stderr.String(), "failed to read config file") {
+		t.Errorf("stderr = %s", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout must stay clean on failure, got: %s", stdout.String())
+	}
+}
+
+func TestRunStartsSlackCommandsWhenEnabled(t *testing.T) {
+	// The Socket Mode listener cannot reach Slack in tests; startup must log
+	// the intent without credentials and the daemon must still shut down
+	// cleanly when the context ends.
+	cases := []struct {
+		name        string
+		commandsCfg string
+	}{
+		{
+			name:        "disabled by default",
+			commandsCfg: "",
+		},
+		{
+			name: "enabled",
+			commandsCfg: `
+  slack_commands:
+    enabled: true
+    app_token: "xapp-test-token"
+    bot_token: "xoxb-test-token"
+    team_id: "T123"
+    peers:
+      - name: "atlas"
+        host: "nal-atlas"
+`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			cfgPath := filepath.Join(tmpDir, "config.yml")
+			cfgContent := `
+server:
+  name: "slack-run-test"
+  check_interval_seconds: 1
+logging:
+  enabled: false
+  console: false
+notifications:` + tc.commandsCfg
+			if err := os.WriteFile(cfgPath, []byte(cfgContent), 0644); err != nil {
+				t.Fatalf("failed to write config: %v", err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+			defer cancel()
+
+			var stdout, stderr bytes.Buffer
+			code := runApp([]string{"run", "-config", cfgPath}, &stdout, &stderr, WithContext(ctx))
+			if code != 0 {
+				t.Fatalf("expected clean shutdown, got %d (stderr: %s)", code, stderr.String())
+			}
+			combined := stdout.String() + stderr.String()
+			for _, secret := range []string{"xapp-test-token", "xoxb-test-token"} {
+				if strings.Contains(combined, secret) {
+					t.Errorf("credential %q leaked into output:\n%s", secret, combined)
+				}
+			}
+		})
 	}
 }

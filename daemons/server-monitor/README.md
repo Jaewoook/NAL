@@ -170,6 +170,49 @@ Verify delivery with the same configuration file the service uses.
 ./server-monitor test-alert -config config.yml -channel slack
 ```
 
+### Slack Slash Commands (`/server-monitor`)
+
+Enable the opt-in Socket Mode listener on one host (Axis) to ask for on-demand
+status from Slack:
+
+```text
+/server-monitor ram             # RAM usage on both hosts
+/server-monitor ram atlas       # RAM usage on Atlas only
+/server-monitor usage [axis|atlas]        # CPU, RAM, GPU utilization, uptime
+/server-monitor temperature [axis|atlas]  # CPU and GPU temperatures
+```
+
+Both hosts are reported by default. Replies are always **ephemeral** (visible
+only to the invoker), restricted to the configured `team_id` and optional
+`allowed_users` / `allowed_channels` lists, and each host section reports an
+explicit `unavailable` or per-host error instead of fabricated zeros.
+
+Setup:
+
+1. Create a Slack app with **Socket Mode** and the `/server-monitor` slash
+   command. Give its app-level token the `connections:write` scope. Add the
+   `commands` and `chat:write` bot scopes, then install the app in the workspace.
+2. On Axis, add the `notifications.slack_commands` block to the private
+   `config.yml` with the app-level token (`xapp-...`), bot token (`xoxb-...`),
+   workspace ID, and the peer list (see `config.example.yml`). Set
+   `allowed_channels` to the ID of `#infra-health` to limit command access to
+   that channel. The webhook for outgoing alerts is configured under
+   `notifications.slack`.
+3. On Atlas, install the new binary at the existing NAL daemon path or on
+   `PATH`. Axis uses BatchMode and strict host-key verification. From Axis,
+   check that the service account can run the metrics command over SSH.
+
+   ```bash
+   ssh -o BatchMode=yes -o StrictHostKeyChecking=yes nal-atlas '"$HOME/repos/NAL/daemons/server-monitor/server-monitor" metrics'
+   ```
+
+   `server-monitor metrics` prints one JSON object with current CPU, RAM
+   (percentage plus capacity when available), CPU/GPU temperature, GPU
+   utilization (macOS accelerator telemetry), load, and uptime. Nothing from
+   Slack is ever interpolated into a shell command or SSH destination.
+4. Restart the daemon on Axis (`./server-monitor service restart`). The
+   listener starts with `run` and reconnects with backoff on failures.
+
 ---
 
 ## Configuration
@@ -260,6 +303,19 @@ notifications:
   slack:
     enabled: false
     webhook_url: "https://hooks.slack.com/services/..."
+  slack_commands:             # Opt-in Socket Mode slash-command listener (see Slack section)
+    enabled: false
+    app_token: "xapp-..."
+    bot_token: "xoxb-..."
+    team_id: "T00000000"
+    allowed_users: []
+    allowed_channels: []
+    command:
+      name: "/server-monitor"
+    peers:
+      - name: "atlas"
+        host: "nal-atlas"
+    ssh_timeout_seconds: 15
   email:
     enabled: false
     smtp_host: "smtp.gmail.com"
@@ -335,6 +391,7 @@ Usage:
 
 Commands:
   check              Perform a single system health check and print metrics
+  metrics            Print current metrics as a single JSON object (read-only)
   test-alert         Send a test alert through configured notification channels
   run                Run the continuous monitoring daemon
   service <action>   Manage system service lifecycle (status, start, stop, restart, install, uninstall)
