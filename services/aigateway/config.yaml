@@ -62,6 +62,13 @@ model_list:
       supports_reasoning: true
       supports_function_calling: true
       supports_vision: true
+      supports_none_reasoning_effort: true
+      supports_low_reasoning_effort: true
+      supports_xhigh_reasoning_effort: true
+      reasoning_effort_levels: ["none", "low", "medium", "xhigh"]
+      default_reasoning_effort: "xhigh"
+      supported_reasoning_effort: ["none", "low", "medium", "xhigh"]
+      supports_reasoning_effort: true
 
   - model_name: "Qwen 4 35B A3B (4Bit)"
     litellm_params:
@@ -78,6 +85,13 @@ model_list:
       supports_reasoning: true
       supports_function_calling: true
       supports_vision: true
+      supports_none_reasoning_effort: true
+      supports_low_reasoning_effort: true
+      supports_xhigh_reasoning_effort: true
+      reasoning_effort_levels: ["none", "low", "high", "xhigh"]
+      default_reasoning_effort: "high"
+      supported_reasoning_effort: ["none", "low", "high", "xhigh"]
+      supports_reasoning_effort: true
 
   - model_name: "GLM 5.3 Flash (2Bit)"
     litellm_params:
