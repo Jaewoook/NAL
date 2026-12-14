@@ -35,6 +35,8 @@ Approval covers the agreed scope. If the work needs to expand, explain the chang
 
 Before creating a commit, show the full proposed commit message to the user and wait for approval.
 
+Keep commits GPG-signed; do not pass `--no-gpg-sign` unless the user explicitly approves it. For non-interactive agent commits on Axis (where the default key requires interactive pinentry), sign with `-S776BA4A8CD5676300006A75CD19751712E1C0377`. On hosts where that key is unavailable, ask the user before falling back.
+
 From the root of each worktree, use the Node.js version in `.tool-versions` and run `yarn install --frozen-lockfile` to install the local Husky `commit-msg` hook.
 
 Use scoped Conventional Commits in the form `type(scope): subject`. Use lowercase scopes such as `llm/gateway` and mark breaking changes with a `!` before the colon or a `BREAKING CHANGE` footer. Generated merge and revert messages must also follow the convention when included in a PR. The Commitlint check validates all PR commits and the PR title when GitHub uses it as the default squash subject.
