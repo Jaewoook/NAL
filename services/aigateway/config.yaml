@@ -34,8 +34,6 @@ litellm_settings:
     - "Qwen 3.8 27B (6Bit)"
     - "Gemma 4 31B (6Bit)"
     - "Qwen 4 35B A3B (4Bit)"
-    - "claude-sonnet-5-qwe-n-3.8-27b-oq6e-mtp"
-    - "claude-sonnet-5-gemm-a-4-31b-it-oq6e-mtp"
 
 search_tools:
   - search_tool_name: "websearch-searxng"
@@ -59,9 +57,12 @@ model_list:
       output_cost_per_token: 0.00000375
     model_info:
       mode: "chat"
+      max_input_tokens: 262144
+      max_output_tokens: 32768
       supports_reasoning: true
       supports_function_calling: true
       supports_vision: true
+      reasoning_effort_levels: ["none", "low", "medium", "xhigh"]
 
   - model_name: "Qwen 4 35B A3B (4Bit)"
     litellm_params:
@@ -75,9 +76,12 @@ model_list:
       output_cost_per_token: 0.00000375
     model_info:
       mode: "chat"
+      max_input_tokens: 131072
+      max_output_tokens: 16384
       supports_reasoning: true
       supports_function_calling: true
       supports_vision: true
+      reasoning_effort_levels: ["none", "low", "high", "xhigh"]
 
   - model_name: "GLM 5.3 Flash (2Bit)"
     litellm_params:
@@ -117,46 +121,6 @@ model_list:
       extra_body:
         chat_template_kwargs:
           enable_thinking: true
-      # Set based on Gemini 3.8 Flash pricing (In: $0.75 / Out: $3.75 per 1M token)
-      input_cost_per_token: 0.00000075
-      output_cost_per_token: 0.00000375
-    model_info:
-      mode: "chat"
-      supports_reasoning: true
-      supports_function_calling: true
-      supports_vision: true
-
-  # =================================================================
-  # 2. Anthropic Compatible Endpoints (ATLAS_ANTHROPIC_API_BASE)
-  # =================================================================
-  - model_name: "claude-sonnet-5-qwe-n-3.8-27b-oq6e-mtp"
-    litellm_params:
-      model: "anthropic/Qwen3.8-27B-oQ6e-mtp"
-      api_base: "os.environ/ATLAS_ANTHROPIC_API_BASE"
-      api_key: "omlx-local"
-      chat_template_kwargs:
-        enable_thinking: true
-      # Set based on Gemini 3.8 Flash pricing (In: $0.75 / Out: $3.75 per 1M token)
-      input_cost_per_token: 0.00000075
-      output_cost_per_token: 0.00000375
-    model_info:
-      mode: "chat"
-      supports_reasoning: true
-      supports_function_calling: true
-      supports_vision: true
-      supported_reasoning_effort: ["low", "medium", "xhigh"]
-      supports_reasoning_effort: true
-
-  - model_name: "claude-sonnet-5-gemm-a-4-31b-it-oq6e-mtp"
-    litellm_params:
-      model: "anthropic/gemma-4-31B-it-oQ6e-mtp"
-      api_base: "os.environ/ATLAS_ANTHROPIC_API_BASE"
-      api_key: "omlx-local"
-      temperature: 1.0
-      top_p: 0.95
-      chat_template_kwargs:
-        enable_thinking: true
-      # extra_body:
       # Set based on Gemini 3.8 Flash pricing (In: $0.75 / Out: $3.75 per 1M token)
       input_cost_per_token: 0.00000075
       output_cost_per_token: 0.00000375
