@@ -1,0 +1,27 @@
+title = "NAL Gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow benign test-* placeholder values in unit tests for generic-api-key"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''(^|/).*(_test\.go|\.test\.[cm]?[jt]sx?|\.spec\.[cm]?[jt]sx?)$''',
+]
+regexes = [
+  '''^test-[a-z0-9-]+$''',
+]
+
+[[allowlists]]
+description = "Allow hardware thermal sensor key names in server-monitor collector tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^daemons/server-monitor/internal/collector/collector_test\.go$''',
+]
+regexTarget = "match"
+regexes = [
+  '''SensorKey:\s*"thermal_zone[0-9]+"''',
+]

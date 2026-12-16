@@ -365,3 +365,45 @@ This script will delete builder cache and dangling images to free up disk space.
 
 Back up docker volumes to (and restore them from) a remote/cloud destination
 via `rclone`. See the Backups section above.
+
+## Development
+
+### Secret Scanning (Gitleaks)
+
+This repository uses [Gitleaks](https://github.com/gitleaks/gitleaks) to catch accidentally staged or committed secrets before they reach `main`.
+
+1. **Install `gitleaks`:**
+
+   ```sh
+   # macOS (Homebrew)
+   brew install gitleaks
+   ```
+
+   For Linux, Windows, or pre-built release binaries, see the [Gitleaks installation guide](https://github.com/gitleaks/gitleaks#installing).
+
+2. **Install local Git hooks** (using the Node.js version pinned in `.tool-versions`):
+
+   ```sh
+   yarn install --frozen-lockfile
+   ```
+
+   This activates the Husky `pre-commit` hook ([`.husky/pre-commit`](./.husky/pre-commit)), which runs [`scripts/gitleaks-pre-commit.sh`](./scripts/gitleaks-pre-commit.sh) to scan staged changes with `gitleaks git --pre-commit --staged --redact`. If `gitleaks` is not installed, the hook blocks the commit with installation instructions.
+
+3. **Manual scans:**
+
+   ```sh
+   # Scan currently staged changes
+   ./scripts/gitleaks-pre-commit.sh
+
+   # Scan commits on the current branch relative to origin/main
+   gitleaks git --log-opts="origin/main..HEAD" --redact --no-banner --verbose .
+
+   # Scan the working directory (tracked and untracked files)
+   gitleaks dir --redact --no-banner --verbose .
+   ```
+
+4. **Configuration & CI:**
+
+   - Repository rules and targeted allowlists live in [`.gitleaks.toml`](./.gitleaks.toml), which extends Gitleaks' default ruleset (`useDefault = true`). Prefer narrow, rule-scoped `[[allowlists]]` entries (or an inline `gitleaks:allow` comment for a single non-secret line) over broad path ignores.
+   - GitHub Actions runs incremental commit scans on pull requests and pushes to `main` via [`.github/workflows/gitleaks.yml`](./.github/workflows/gitleaks.yml) using a pinned open-source `gitleaks` CLI release.
+
