@@ -9,6 +9,8 @@ and any API clients can reach a server that is always up.
 | File | Purpose |
 | --- | --- |
 | `.env.example` | Template for `.env` (git-ignored) configuration |
+| `opencode.json.example` | Secret-free template for `~/.config/opencode/opencode.json` (LiteLLM provider, model limits, reasoning effort variants) |
+| `install-config.sh` | Install `opencode.json.example` to `~/.config/opencode/opencode.json` (mode `600`, backup + `apiKey` preservation on `--force`) |
 | `service.sh` | Manage the LaunchAgent: install/uninstall/start/stop/restart/status/logs |
 | `ai.opencode.server.plist` | launchd template; `service.sh install` renders it with resolved paths |
 
@@ -28,6 +30,23 @@ chmod 600 .env
 | `OPENCODE_PASSWORD` | *(required)* | OpenCode v2 server password (username is always `opencode`) |
 
 Environment variables take precedence over `.env`, which takes precedence over defaults. `OPENCODE_PASSWORD` is read at runtime and exported directly into `opencode serve` via `exec` — it is never written into `~/Library/LaunchAgents/ai.opencode.server.plist`. After editing `.env`, run `./service.sh restart` to apply changes (no reinstall needed).
+
+### OpenCode Config (`~/.config/opencode/opencode.json`)
+
+Install `opencode.json.example` to `~/.config/opencode/opencode.json` (mode `600`) to configure the local LiteLLM AI Gateway (`http://127.0.0.1:4000/v1`), per-model token limits, and verified Qwen reasoning effort variants:
+
+```bash
+# Preview without modifying files
+./install-config.sh --dry-run
+
+# Fresh install (keeps "{env:LITELLM_API_KEY}" unless LITELLM_API_KEY is exported or --prompt-key is used)
+./install-config.sh
+
+# Update an existing config (backs up existing file and preserves its LiteLLM apiKey)
+./install-config.sh --force --reload
+```
+
+You can also pass `LITELLM_API_KEY=... ./install-config.sh` or `--prompt-key` to inject the key interactively without placing it in shell history. Keep the model limits and `capabilities.reasoning.effort` values aligned with `services/aigateway/config.yaml`.
 
 ## Requirements
 
