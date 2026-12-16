@@ -267,7 +267,7 @@ func DefaultConfig() *Config {
 		Alerting: AlertingConfig{
 			NotifyOnRecovery: true,
 			NotifyOnStartup:  false,
-			NotifyOnShutdown: false,
+			NotifyOnShutdown: true,
 		},
 		Heartbeat: HeartbeatConfig{
 			Enabled:         false,

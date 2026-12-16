@@ -22,6 +22,7 @@ import (
 
 const (
 	defaultCollectTimeout       = 10 * time.Second
+	defaultShutdownTimeout      = 10 * time.Second
 	defaultDeliveryRetryBackoff = 60 * time.Second
 	maxHeartbeatLoopTick        = 15 * time.Second
 )
@@ -70,16 +71,18 @@ type DigestEngine interface {
 // Daemon coordinates continuous system metric collection, anomaly detection,
 // alert dispatching, heartbeat pings, and periodic digests.
 type Daemon struct {
-	cfg            *config.Config
-	collector      MetricsCollector
-	detector       AnomalyDetector
-	alertMgr       AlertProcessor
-	dispatcher     AlertDispatcher
-	heartbeat      HeartbeatSender
-	digest         DigestEngine
-	logger         *log.Logger
-	interval       time.Duration
-	collectTimeout time.Duration
+	cfg              *config.Config
+	collector        MetricsCollector
+	detector         AnomalyDetector
+	alertMgr         AlertProcessor
+	dispatcher       AlertDispatcher
+	heartbeat        HeartbeatSender
+	digest           DigestEngine
+	shutdownDetector ShutdownReasonDetector
+	logger           *log.Logger
+	interval         time.Duration
+	collectTimeout   time.Duration
+	shutdownTimeout  time.Duration
 
 	metricsMu   sync.Mutex
 	lastMetrics *models.SystemMetrics
@@ -174,6 +177,17 @@ func WithLogger(l *log.Logger) Option {
 	}
 }
 
+// WithShutdownDetector overrides the host shutdown reason detector used on clean exit.
+func WithShutdownDetector(det ShutdownReasonDetector) Option {
+	return func(d *Daemon) {
+		if isNilInterface(det) {
+			d.shutdownDetector = nil
+			return
+		}
+		d.shutdownDetector = det
+	}
+}
+
 func (d *Daemon) logf(format string, args ...any) {
 	if d.logger != nil {
 		d.logger.Printf(format, args...)
@@ -216,15 +230,17 @@ func New(cfg *config.Config, opts ...Option) (*Daemon, error) {
 	}
 
 	d := &Daemon{
-		cfg:            cfg,
-		collector:      coll,
-		detector:       det,
-		alertMgr:       mgr,
-		dispatcher:     disp,
-		heartbeat:      hb,
-		digest:         dig,
-		interval:       interval,
-		collectTimeout: defaultCollectTimeout,
+		cfg:              cfg,
+		collector:        coll,
+		detector:         det,
+		alertMgr:         mgr,
+		dispatcher:       disp,
+		heartbeat:        hb,
+		digest:           dig,
+		shutdownDetector: newOSShutdownDetector(),
+		interval:         interval,
+		collectTimeout:   defaultCollectTimeout,
+		shutdownTimeout:  defaultShutdownTimeout,
 	}
 
 	for _, opt := range opts {
@@ -418,61 +434,119 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// Execute initial check on startup and reuse its metrics for startup notification
 	initialMetrics := d.step(ctx)
 
-	// Dispatch startup notification if enabled
-	if d.cfg.Alerting.NotifyOnStartup && d.dispatcher != nil {
-		d.sendLifecycleNotification(ctx, true, initialMetrics)
+	// Dispatch startup notification if enabled and not already shutting down
+	if ctx.Err() == nil && d.cfg.Alerting.NotifyOnStartup && d.dispatcher != nil {
+		d.sendStartupNotification(ctx, initialMetrics)
 	}
 
 	ticker := time.NewTicker(d.interval)
 	defer ticker.Stop()
 
 	for {
+		if ctx.Err() != nil {
+			d.handleShutdown(&bgWG)
+			return nil
+		}
 		select {
 		case <-ctx.Done():
-			d.logf("[daemon] shutdown signal received, terminating monitor loop cleanly")
-			bgWG.Wait()
-			if d.cfg.Alerting.NotifyOnShutdown && d.dispatcher != nil {
-				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				// Reuse last cached metrics so a wedged collector cannot delay shutdown alerting.
-				d.sendLifecycleNotification(shutdownCtx, false, d.getLastMetrics())
-				cancel()
-			}
+			d.handleShutdown(&bgWG)
 			return nil
 		case <-ticker.C:
+			if ctx.Err() != nil {
+				d.handleShutdown(&bgWG)
+				return nil
+			}
 			d.step(ctx)
 		}
 	}
 }
 
-func (d *Daemon) sendLifecycleNotification(ctx context.Context, isStartup bool, m *models.SystemMetrics) {
-	var title, label, msg string
-	var level models.AlertLevel
+func (d *Daemon) detectShutdownReason(ctx context.Context) ShutdownReason {
+	if d.shutdownDetector == nil {
+		return ShutdownReasonDaemonStop
+	}
+	reason := d.shutdownDetector.Detect(ctx)
+	switch reason {
+	case ShutdownReasonHostShutdown, ShutdownReasonHostReboot, ShutdownReasonDaemonStop:
+		return reason
+	default:
+		return ShutdownReasonDaemonStop
+	}
+}
 
-	if isStartup {
-		title = fmt.Sprintf("[%s] Server Monitor Online", d.cfg.Server.Name)
-		label = "startup notification"
-		level = models.AlertLevelResolved
-		msg = fmt.Sprintf("Daemon online and monitoring %s.\nVersion: %s | Check Interval: %v",
-			d.cfg.Server.Name, version.Current(), d.interval)
-		if m != nil {
-			msg = fmt.Sprintf("Daemon online and monitoring %s.\nVersion: %s | Check Interval: %v | %s",
-				d.cfg.Server.Name, version.Current(), d.interval, formatMetricsSummary(m))
+func (d *Daemon) hasNotificationChannels() bool {
+	if d.dispatcher == nil {
+		return false
+	}
+	if chProvider, ok := d.dispatcher.(interface{ Channels() []notifier.Channel }); ok {
+		return len(chProvider.Channels()) > 0
+	}
+	return true
+}
+
+func (d *Daemon) handleShutdown(bgWG *sync.WaitGroup) {
+	d.logf("[daemon] shutdown signal received, terminating monitor loop cleanly")
+	if d.cfg.Alerting.NotifyOnShutdown && d.dispatcher != nil {
+		timeout := d.shutdownTimeout
+		if timeout <= 0 {
+			timeout = defaultShutdownTimeout
 		}
-	} else {
-		title = fmt.Sprintf("[%s] Server Monitor Shutting Down", d.cfg.Server.Name)
-		label = "shutdown notification"
-		level = models.AlertLevelWarning
-		msg = fmt.Sprintf("Daemon received termination signal on %s. Monitoring stopped cleanly.", d.cfg.Server.Name)
-		if m != nil {
-			msg = fmt.Sprintf("Daemon received termination signal on %s. Monitoring stopped cleanly.\n%s",
-				d.cfg.Server.Name, formatMetricsSummary(m))
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		reason := d.detectShutdownReason(shutdownCtx)
+		d.logf("[daemon] detected shutdown reason: %s", reason)
+		// Reuse last cached metrics so a wedged collector cannot delay shutdown alerting.
+		if d.sendShutdownNotification(shutdownCtx, reason, d.getLastMetrics()) && d.hasNotificationChannels() {
+			d.logf("[daemon] shutdown notification delivered (%s)", reason)
 		}
+		cancel()
+	}
+	bgWG.Wait()
+}
+
+func (d *Daemon) sendStartupNotification(ctx context.Context, m *models.SystemMetrics) bool {
+	title := fmt.Sprintf("[%s] Server Monitor Online", d.cfg.Server.Name)
+	msg := fmt.Sprintf("Daemon online and monitoring %s.\nVersion: %s | Check Interval: %v",
+		d.cfg.Server.Name, version.Current(), d.interval)
+	if m != nil {
+		msg = fmt.Sprintf("Daemon online and monitoring %s.\nVersion: %s | Check Interval: %v | %s",
+			d.cfg.Server.Name, version.Current(), d.interval, formatMetricsSummary(m))
 	}
 
-	d.dispatch(ctx, &models.Alert{
+	return d.dispatch(ctx, &models.Alert{
 		Title:     title,
 		Message:   msg,
-		Level:     level,
+		Level:     models.AlertLevelResolved,
+		Timestamp: time.Now(),
+		Hostname:  d.cfg.Server.Name,
+	}, "startup notification")
+}
+
+func (d *Daemon) sendShutdownNotification(ctx context.Context, reason ShutdownReason, m *models.SystemMetrics) bool {
+	var title, label, msg string
+
+	switch reason {
+	case ShutdownReasonHostShutdown:
+		title = fmt.Sprintf("[%s] Machine Shutting Down", d.cfg.Server.Name)
+		label = "host shutdown notification"
+		msg = fmt.Sprintf("Host %s is shutting down normally. Monitoring stopped cleanly.", d.cfg.Server.Name)
+	case ShutdownReasonHostReboot:
+		title = fmt.Sprintf("[%s] Machine Rebooting", d.cfg.Server.Name)
+		label = "host reboot notification"
+		msg = fmt.Sprintf("Host %s is rebooting normally. Monitoring stopped cleanly.", d.cfg.Server.Name)
+	default:
+		title = fmt.Sprintf("[%s] Server Monitor Shutting Down", d.cfg.Server.Name)
+		label = "shutdown notification"
+		msg = fmt.Sprintf("Daemon received termination signal on %s. Monitoring stopped cleanly.", d.cfg.Server.Name)
+	}
+
+	if m != nil {
+		msg = fmt.Sprintf("%s\n%s", msg, formatMetricsSummary(m))
+	}
+
+	return d.dispatch(ctx, &models.Alert{
+		Title:     title,
+		Message:   msg,
+		Level:     models.AlertLevelWarning,
 		Timestamp: time.Now(),
 		Hostname:  d.cfg.Server.Name,
 	}, label)

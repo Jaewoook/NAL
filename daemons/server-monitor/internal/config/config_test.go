@@ -335,6 +335,38 @@ func TestGPURecoveryRequiresBothSettingsAndALowerThreshold(t *testing.T) {
 	}
 }
 
+func TestNotifyOnShutdownDefaultsTrueAndAllowsOptOut(t *testing.T) {
+	if !DefaultConfig().Alerting.NotifyOnShutdown {
+		t.Fatalf("expected DefaultConfig().Alerting.NotifyOnShutdown to be true")
+	}
+
+	dir := t.TempDir()
+
+	omittedPath := filepath.Join(dir, "omitted.yml")
+	if err := os.WriteFile(omittedPath, []byte("server:\n  name: default-host\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfgOmitted, err := LoadConfig(omittedPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if !cfgOmitted.Alerting.NotifyOnShutdown {
+		t.Errorf("expected NotifyOnShutdown true when omitted from YAML")
+	}
+
+	optOutPath := filepath.Join(dir, "optout.yml")
+	if err := os.WriteFile(optOutPath, []byte("alerting:\n  notify_on_shutdown: false\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfgOptOut, err := LoadConfig(optOutPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfgOptOut.Alerting.NotifyOnShutdown {
+		t.Errorf("expected explicit notify_on_shutdown: false to be honored")
+	}
+}
+
 func TestSlackCommandsConfigYaml(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.yml")
 	const yaml = `
