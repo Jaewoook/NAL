@@ -1,0 +1,59 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    "superpowers@git+https://github.com/obra/superpowers.git"
+  ],
+  "providers": {
+    "litellm": {
+      "name": "LiteLLM AI Gateway",
+      "env": [
+        "LITELLM_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:4000/v1",
+        "apiKey": "{env:LITELLM_API_KEY}"
+      },
+      "models": {
+        "Qwen 3.8 Flash Next (4Bit)": {
+          "name": "Qwen 3.8 Flash Next (4Bit)",
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "xhigh"
+              ]
+            }
+          },
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          }
+        },
+        "Qwen 4 35B A3B (4Bit)": {
+          "name": "Qwen 4 35B A3B (4Bit)",
+          "modelID": "Qwen 4 35B A3B (4Bit)",
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "limit": {
+            "context": 131072,
+            "output": 16384
+          }
+        }
+      }
+    }
+  },
+  "model": "litellm/Qwen 3.8 Flash Next (4Bit)"
+}
