@@ -192,25 +192,31 @@ Setup:
 1. Create a Slack app with **Socket Mode** and the `/server-monitor` slash
    command. Give its app-level token the `connections:write` scope. Add the
    `commands` and `chat:write` bot scopes, then install the app in the workspace.
-2. On Axis, add the `notifications.slack_commands` block to the private
+2. On Atlas, install the updated binary and enable `metrics_api` in the private
+   `config.yml` with a random bearer token (`>= 32` characters) and LAN bind
+   address (for example `listen_addr: "0.0.0.0:9109"` or `"<atlas-lan-ip>:9109"`).
+   Add port `9109` to Atlas's PF ingress rules (`nodes/atlas/pf-ingress.conf`)
+   so only Axis (`192.168.0.2`) and loopback can reach it, then restart the
+   daemon on Atlas (`./server-monitor service restart`).
+3. On Axis, add the `notifications.slack_commands` block to the private
    `config.yml` with the app-level token (`xapp-...`), bot token (`xoxb-...`),
-   workspace ID, and the peer list (see `config.example.yml`). Set
-   `allowed_channels` to the ID of `#infra-health` to limit command access to
-   that channel. The webhook for outgoing alerts is configured under
-   `notifications.slack`.
-3. On Atlas, install the new binary at the existing NAL daemon path or on
-   `PATH`. Axis uses BatchMode and strict host-key verification. From Axis,
-   check that the service account can run the metrics command over SSH.
+   workspace ID, and the peer list pointing to Atlas's `/metrics` URL with the
+   matching `auth_token` (see `config.example.yml`). Set `allowed_channels` to
+   the ID of `#infra-health` to limit command access to that channel. The
+   webhook for outgoing alerts is configured under `notifications.slack`.
+4. Verify the authenticated endpoint from Axis before restarting Axis's daemon:
 
    ```bash
-   ssh -o BatchMode=yes -o StrictHostKeyChecking=yes nal-atlas '"$HOME/repos/NAL/daemons/server-monitor/server-monitor" metrics'
+   curl -fsS -H "Authorization: Bearer <METRICS_AUTH_TOKEN>" http://<atlas-lan-ip>:9109/metrics
    ```
 
-   `server-monitor metrics` prints one JSON object with current CPU, RAM
-   (percentage plus capacity when available), CPU/GPU temperature, GPU
-   utilization (macOS accelerator telemetry), load, and uptime. Nothing from
-   Slack is ever interpolated into a shell command or SSH destination.
-4. Restart the daemon on Axis (`./server-monitor service restart`). The
+   `GET /metrics` (and the local `server-monitor metrics` CLI command) returns
+   one JSON object with current CPU, RAM (percentage plus capacity when
+   available), CPU/GPU temperature, GPU utilization (macOS accelerator
+   telemetry), load, and uptime. Nothing from Slack is ever interpolated into a
+   URL or shell command, and redirects are disabled so bearer tokens cannot
+   leak.
+5. Restart the daemon on Axis (`./server-monitor service restart`). The
    listener starts with `run` and reconnects with backoff on failures.
 
 ---
@@ -285,6 +291,11 @@ digest:
   enabled: true
   interval_hours: 24            # Daily health summary
 
+metrics_api:
+  enabled: false                # Enable on peer hosts (e.g. Atlas) for LAN /metrics polling
+  listen_addr: "127.0.0.1:9109"
+  auth_token: "YOUR_SHARED_METRICS_TOKEN"
+
 logging:
   enabled: true
   file_path: "server-monitor.log" # Destination log file (relative or absolute)
@@ -314,8 +325,9 @@ notifications:
       name: "/server-monitor"
     peers:
       - name: "atlas"
-        host: "nal-atlas"
-    ssh_timeout_seconds: 15
+        url: "http://192.168.0.4:9109/metrics"
+        auth_token: "YOUR_SHARED_METRICS_TOKEN"
+    peer_timeout_seconds: 15
   email:
     enabled: false
     smtp_host: "smtp.gmail.com"

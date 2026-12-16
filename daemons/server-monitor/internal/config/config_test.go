@@ -357,8 +357,9 @@ notifications:
       name: "/server-monitor"
     peers:
       - name: "atlas"
-        host: "nal-atlas"
-    ssh_timeout_seconds: 20
+        url: "http://192.168.0.4:9109/metrics"
+        auth_token: "atlas-metrics-secret"
+    peer_timeout_seconds: 20
 `
 	if err := os.WriteFile(cfgPath, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
@@ -386,11 +387,11 @@ notifications:
 	if sc.Command.Name != "/server-monitor" {
 		t.Errorf("command name = %q", sc.Command.Name)
 	}
-	if len(sc.Peers) != 1 || sc.Peers[0].Name != "atlas" || sc.Peers[0].Host != "nal-atlas" {
+	if len(sc.Peers) != 1 || sc.Peers[0].Name != "atlas" || sc.Peers[0].URL != "http://192.168.0.4:9109/metrics" || sc.Peers[0].AuthToken != "atlas-metrics-secret" {
 		t.Errorf("peers = %+v", sc.Peers)
 	}
-	if sc.SSHTimeoutSec != 20 {
-		t.Errorf("ssh_timeout_seconds = %d", sc.SSHTimeoutSec)
+	if sc.PeerTimeoutSec != 20 {
+		t.Errorf("peer_timeout_seconds = %d", sc.PeerTimeoutSec)
 	}
 }
 
@@ -410,18 +411,54 @@ func TestSlackCommandsDefaults(t *testing.T) {
 	if sc.Command.Name != "/server-monitor" {
 		t.Errorf("default command name = %q", sc.Command.Name)
 	}
-	if sc.SSHTimeoutSec != 15 {
-		t.Errorf("default ssh timeout = %d", sc.SSHTimeoutSec)
+	if sc.PeerTimeoutSec != 15 {
+		t.Errorf("default peer timeout = %d", sc.PeerTimeoutSec)
 	}
 
 	// Zero/blank values from YAML fall back to defaults.
 	cfg.Notifications.Commands.Command.Name = ""
-	cfg.Notifications.Commands.SSHTimeoutSec = 0
+	cfg.Notifications.Commands.PeerTimeoutSec = 0
 	ValidateAndApplyDefaults(cfg)
 	if cfg.Notifications.Commands.Command.Name != "/server-monitor" {
 		t.Errorf("command name default not applied: %q", cfg.Notifications.Commands.Command.Name)
 	}
-	if cfg.Notifications.Commands.SSHTimeoutSec != 15 {
-		t.Errorf("ssh timeout default not applied: %d", cfg.Notifications.Commands.SSHTimeoutSec)
+	if cfg.Notifications.Commands.PeerTimeoutSec != 15 {
+		t.Errorf("peer timeout default not applied: %d", cfg.Notifications.Commands.PeerTimeoutSec)
+	}
+}
+
+func TestMetricsAPIConfigDefaultsAndYaml(t *testing.T) {
+	def := DefaultConfig()
+	if def.MetricsAPI.Enabled {
+		t.Error("metrics_api must be opt-in")
+	}
+	if def.MetricsAPI.ListenAddr != "127.0.0.1:9109" {
+		t.Errorf("default listen_addr = %q", def.MetricsAPI.ListenAddr)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	const yaml = `
+server:
+  name: atlas
+metrics_api:
+  enabled: true
+  listen_addr: "0.0.0.0:9109"
+  auth_token: "secret-token-123"
+`
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.MetricsAPI.Enabled || cfg.MetricsAPI.ListenAddr != "0.0.0.0:9109" || cfg.MetricsAPI.AuthToken != "secret-token-123" {
+		t.Fatalf("unexpected metrics_api config: %+v", cfg.MetricsAPI)
+	}
+
+	cfg.MetricsAPI.ListenAddr = ""
+	ValidateAndApplyDefaults(cfg)
+	if cfg.MetricsAPI.ListenAddr != "127.0.0.1:9109" {
+		t.Errorf("listen_addr default not applied: %q", cfg.MetricsAPI.ListenAddr)
 	}
 }

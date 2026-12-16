@@ -7,10 +7,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/jaewoook/server-monitor/internal/daemon"
 	"github.com/jaewoook/server-monitor/internal/logger"
+	"github.com/jaewoook/server-monitor/internal/metricsapi"
 	"github.com/jaewoook/server-monitor/internal/slackcommands"
 )
 
@@ -58,6 +60,20 @@ func runDaemon(args []string, stdout, stderr io.Writer, appCfg *appConfig) int {
 		defer cancel()
 	}
 
+	var bgWG sync.WaitGroup
+
+	// Opt-in authenticated HTTP /metrics server (e.g. Atlas). Runs alongside
+	// the monitoring loop and shuts down cleanly when ctx is canceled.
+	if cfg.MetricsAPI.Enabled {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			if err := metricsapi.Run(ctx, cfg, appLogger); err != nil && ctx.Err() == nil {
+				appLogger.Printf("[metrics-api] server stopped: %v", err)
+			}
+		}()
+	}
+
 	// Opt-in Slack Socket Mode slash-command listener (Axis). It runs
 	// alongside the monitoring loop; outgoing webhook alerting is unaffected.
 	if cfg.Notifications.Commands.Enabled {
@@ -69,8 +85,10 @@ func runDaemon(args []string, stdout, stderr io.Writer, appCfg *appConfig) int {
 	}
 
 	if err := d.Run(ctx); err != nil {
+		bgWG.Wait()
 		fmt.Fprintf(stderr, "daemon exited with error: %v\n", err)
 		return 1
 	}
+	bgWG.Wait()
 	return 0
 }

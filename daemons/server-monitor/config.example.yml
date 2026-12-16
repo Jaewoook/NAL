@@ -85,6 +85,14 @@ digest:
   enabled: false
   interval_hours: 24
 
+# Opt-in authenticated HTTP /metrics server (enable on peer hosts like Atlas
+# that are polled by the Slack slash-command listener on Axis). Protect the
+# listening port with host firewall rules allowing only Axis and loopback.
+metrics_api:
+  enabled: false
+  listen_addr: "127.0.0.1:9109"    # On Atlas, set to "0.0.0.0:9109" or "<atlas-lan-ip>:9109"
+  auth_token: ""                   # Required when enabled; generate a random >= 32-char bearer token
+
 # Dedicated Operational Logging & Size-based Rotation
 logging:
   enabled: true
@@ -126,14 +134,15 @@ notifications:
     allowed_channels: []  # Optional channel ID allow-list (C...). Empty = any channel in the workspace.
     command:
       name: "/server-monitor"
-    # Peer hosts queried for status readings over your existing trusted SSH
-    # path. Only the fixed read-only `server-monitor metrics` command runs,
-    # with BatchMode and strict host-key checking. Slack text never becomes an
-    # SSH destination: the name below is what `/server-monitor usage <name>` matches.
+    # Peer hosts queried for status readings over authenticated read-only HTTP
+    # GET requests to each peer's `metrics_api` `/metrics` endpoint. Slack text
+    # never becomes a URL or shell command: the name below is what
+    # `/server-monitor usage <name>` matches.
     peers:
       - name: "atlas"
-        host: "nal-atlas"   # SSH host alias from the listener host's ~/.ssh/config
-    ssh_timeout_seconds: 15
+        url: "http://192.168.0.4:9109/metrics"
+        auth_token: ""  # Shared bearer token matching the peer's metrics_api.auth_token
+    peer_timeout_seconds: 15
 
   # Email (SMTP)
   email:

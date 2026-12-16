@@ -18,27 +18,39 @@ import (
 	"github.com/slack-go/slack/socketmode"
 
 	"github.com/jaewoook/server-monitor/internal/config"
+	"github.com/jaewoook/server-monitor/internal/metricsapi"
+	"github.com/jaewoook/server-monitor/internal/models"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
 
 func testConfig() *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.Server.Name = "axis"
 	cfg.Notifications.Commands = config.SlackSocketConfig{
-		Enabled:       true,
-		AppToken:      "xapp-test",
-		BotToken:      "xoxb-test",
-		TeamID:        "T123",
-		AllowedUsers:  []string{"U111"},
-		AllowedChans:  []string{"C222"},
-		Command:       config.SlackSocketCommandConfig{Name: "/server-monitor"},
-		Peers:         []config.SlackSocketPeerConfig{{Name: "atlas", Host: "nal-atlas"}},
-		SSHTimeoutSec: 5,
+		Enabled:      true,
+		AppToken:     "xapp-test",
+		BotToken:     "xoxb-test",
+		TeamID:       "T123",
+		AllowedUsers: []string{"U111"},
+		AllowedChans: []string{"C222"},
+		Command:      config.SlackSocketCommandConfig{Name: "/server-monitor"},
+		Peers: []config.SlackSocketPeerConfig{{
+			Name:      "atlas",
+			URL:       "http://192.168.0.4:9109/metrics",
+			AuthToken: "atlas-test-token",
+		}},
+		PeerTimeoutSec: 5,
 	}
 	return cfg
 }
 
-func healthyMetrics(host string) *hostMetrics {
-	return &hostMetrics{
+func healthyMetrics(host string) *metricsapi.Payload {
+	return &metricsapi.Payload{
 		Hostname:         host,
 		Timestamp:        time.Now().Format(time.RFC3339),
 		CPUPercent:       12.5,
@@ -102,7 +114,7 @@ func TestHandleUnauthorizedScopes(t *testing.T) {
 	cfg := testConfig()
 	called := false
 	h := NewHandler(cfg,
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			called = true
 			return healthyMetrics("axis"), nil
 		}),
@@ -135,8 +147,11 @@ func TestHandleEmptyAllowListsAllowWorkspaceMembers(t *testing.T) {
 	cfg.Notifications.Commands.AllowedChans = nil
 	cfg.Notifications.Commands.TeamID = ""
 	h := NewHandler(cfg,
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			return healthyMetrics("axis"), nil
+		}),
+		WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+			return healthyMetrics("atlas"), nil
 		}),
 	)
 	var got string
@@ -153,7 +168,7 @@ func TestHandleEmptyAllowListsAllowWorkspaceMembers(t *testing.T) {
 
 func TestHandleUsageErrors(t *testing.T) {
 	h := NewHandler(testConfig(),
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			return healthyMetrics("axis"), nil
 		}),
 	)
@@ -173,10 +188,10 @@ func TestHandleUsageErrors(t *testing.T) {
 
 func TestHandleUnknownHostFilter(t *testing.T) {
 	h := NewHandler(testConfig(),
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			return healthyMetrics("axis"), nil
 		}),
-		WithPeerFetcher(func(context.Context, string) (*hostMetrics, error) {
+		WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
 			t.Error("peer fetched for unknown host filter")
 			return nil, nil
 		}),
@@ -195,12 +210,12 @@ func TestHandleUnknownHostFilter(t *testing.T) {
 
 func TestHandleBothHostsDefault(t *testing.T) {
 	h := NewHandler(testConfig(),
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			return healthyMetrics("axis"), nil
 		}),
-		WithPeerFetcher(func(_ context.Context, host string) (*hostMetrics, error) {
-			if host != "nal-atlas" {
-				return nil, fmt.Errorf("unexpected ssh host %q", host)
+		WithPeerFetcher(func(_ context.Context, peer config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+			if peer.URL != "http://192.168.0.4:9109/metrics" || peer.AuthToken != "atlas-test-token" {
+				return nil, fmt.Errorf("unexpected peer config %+v", peer)
 			}
 			m := healthyMetrics("atlas")
 			return m, nil
@@ -223,14 +238,63 @@ func TestHandleBothHostsDefault(t *testing.T) {
 	}
 }
 
+func TestHandleDefaultHTTPPeerFetcherEndToEnd(t *testing.T) {
+	cfg := testConfig()
+	peerHandler, err := metricsapi.NewHandler("atlas", "atlas-test-token",
+		metricsapi.WithCollector(func(context.Context) (*models.SystemMetrics, error) {
+			return &models.SystemMetrics{
+				Timestamp:        time.Now(),
+				CPUPercent:       21.0,
+				MemoryPercent:    44.0,
+				MemoryUsedBytes:  56 * 1024 * 1024 * 1024,
+				MemoryTotalBytes: 128 * 1024 * 1024 * 1024,
+				CPUTempCelsius:   51.0,
+				HasCPUTemp:       true,
+				GPUTempCelsius:   46.0,
+				HasGPUTemp:       true,
+				GPUPercent:       19.5,
+				HasGPUUtil:       true,
+				UptimeSeconds:    5400,
+			}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(cfg,
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
+			return healthyMetrics("axis"), nil
+		}),
+		WithHTTPTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			peerHandler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		})),
+	)
+
+	var got string
+	h.Handle(context.Background(),
+		Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "usage atlas"},
+		func(_ context.Context, _, _, text string) error {
+			got = text
+			return nil
+		})
+	for _, want := range []string{"*atlas*", "CPU: 21.0%", "RAM: 44.0% (56.0 GiB / 128.0 GiB)", "GPU: 19.5%"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("HTTP peer reply missing %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestHandleHostFilter(t *testing.T) {
 	localCalls, peerCalls := 0, 0
 	h := NewHandler(testConfig(),
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			localCalls++
 			return healthyMetrics("axis"), nil
 		}),
-		WithPeerFetcher(func(context.Context, string) (*hostMetrics, error) {
+		WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
 			peerCalls++
 			return healthyMetrics("atlas"), nil
 		}),
@@ -265,11 +329,11 @@ func TestHandleHostFilter(t *testing.T) {
 
 func TestHandlePartialHostFailure(t *testing.T) {
 	h := NewHandler(testConfig(),
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			return healthyMetrics("axis"), nil
 		}),
-		WithPeerFetcher(func(context.Context, string) (*hostMetrics, error) {
-			return nil, errors.New("ssh timed out after 5s")
+		WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+			return nil, errors.New("metrics request timed out")
 		}),
 	)
 	var got string
@@ -282,7 +346,7 @@ func TestHandlePartialHostFailure(t *testing.T) {
 	if !strings.Contains(got, "axis") || !strings.Contains(got, "62.5%") {
 		t.Errorf("healthy host section missing:\n%s", got)
 	}
-	if !strings.Contains(got, "atlas") || !strings.Contains(got, "Error:") || !strings.Contains(got, "ssh timed out") {
+	if !strings.Contains(got, "atlas") || !strings.Contains(got, "Error:") || !strings.Contains(got, "metrics request timed out") {
 		t.Errorf("failed host error section missing:\n%s", got)
 	}
 }
@@ -294,8 +358,11 @@ func TestHandleMissingGPUData(t *testing.T) {
 	m.HasGPUTemp = false
 	m.GPUTempCelsius = 0
 	h := NewHandler(testConfig(),
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			return m, nil
+		}),
+		WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+			return healthyMetrics("atlas"), nil
 		}),
 	)
 
@@ -335,8 +402,11 @@ func TestHandleGPUFailedReportsError(t *testing.T) {
 	m.HasGPUUtil = false
 	m.GPUFailed = true
 	h := NewHandler(testConfig(),
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			return m, nil
+		}),
+		WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+			return healthyMetrics("atlas"), nil
 		}),
 	)
 	var got string
@@ -353,8 +423,11 @@ func TestHandleGPUFailedReportsError(t *testing.T) {
 
 func TestRAMCapacityFormatting(t *testing.T) {
 	h := NewHandler(testConfig(),
-		WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
 			return healthyMetrics("axis"), nil
+		}),
+		WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+			return healthyMetrics("atlas"), nil
 		}),
 	)
 	var got string
@@ -372,9 +445,14 @@ func TestRAMCapacityFormatting(t *testing.T) {
 	m := healthyMetrics("axis")
 	m.MemoryUsedBytes = 0
 	m.MemoryTotalBytes = 0
-	h2 := NewHandler(testConfig(), WithLocalMetrics(func(context.Context) (*hostMetrics, error) {
-		return m, nil
-	}))
+	h2 := NewHandler(testConfig(),
+		WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
+			return m, nil
+		}),
+		WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+			return healthyMetrics("atlas"), nil
+		}),
+	)
 	h2.Handle(context.Background(),
 		Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "ram"},
 		func(_ context.Context, _, _, text string) error {

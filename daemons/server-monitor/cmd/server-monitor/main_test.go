@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jaewoook/server-monitor/internal/metricsapi"
 	"github.com/jaewoook/server-monitor/internal/service"
 )
 
@@ -367,7 +368,7 @@ server:
 		t.Fatalf("expected exit code 0 for metrics, got %d (stderr: %s)", code, stderr.String())
 	}
 
-	var payload metricsPayload
+	var payload metricsapi.Payload
 	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
 		t.Fatalf("stdout is not valid JSON: %v\n%s", err, stdout.String())
 	}
@@ -424,7 +425,8 @@ func TestRunStartsSlackCommandsWhenEnabled(t *testing.T) {
     team_id: "T123"
     peers:
       - name: "atlas"
-        host: "nal-atlas"
+        url: "http://192.168.0.4:9109/metrics"
+        auth_token: "peer-metrics-secret"
 `,
 		},
 	}
@@ -453,11 +455,44 @@ notifications:` + tc.commandsCfg
 				t.Fatalf("expected clean shutdown, got %d (stderr: %s)", code, stderr.String())
 			}
 			combined := stdout.String() + stderr.String()
-			for _, secret := range []string{"xapp-test-token", "xoxb-test-token"} {
+			for _, secret := range []string{"xapp-test-token", "xoxb-test-token", "peer-metrics-secret"} {
 				if strings.Contains(combined, secret) {
 					t.Errorf("credential %q leaked into output:\n%s", secret, combined)
 				}
 			}
 		})
+	}
+}
+
+func TestRunStartsMetricsAPIWhenEnabled(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yml")
+	cfgContent := `
+server:
+  name: "metrics-api-run-test"
+  check_interval_seconds: 1
+logging:
+  enabled: false
+  console: true
+metrics_api:
+  enabled: true
+  listen_addr: "127.0.0.1:0"
+  auth_token: "metrics-api-secret-token"
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0644); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+	code := runApp([]string{"run", "-config", cfgPath}, &stdout, &stderr, WithContext(ctx))
+	if code != 0 {
+		t.Fatalf("expected clean shutdown, got %d (stderr: %s)", code, stderr.String())
+	}
+	combined := stdout.String() + stderr.String()
+	if strings.Contains(combined, "metrics-api-secret-token") {
+		t.Errorf("metrics_api auth_token leaked into output:\n%s", combined)
 	}
 }

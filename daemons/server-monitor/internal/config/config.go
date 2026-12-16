@@ -131,28 +131,37 @@ type SlackSocketCommandConfig struct {
 	Name string `yaml:"name"`
 }
 
+// MetricsAPIConfig configures the opt-in authenticated HTTP /metrics server
+// used to expose read-only host metrics to peer listeners on the LAN.
+type MetricsAPIConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	ListenAddr string `yaml:"listen_addr"`
+	AuthToken  string `yaml:"auth_token"`
+}
+
 // SlackSocketPeerConfig declares a trusted peer host that the Socket Mode
-// listener queries for status readings. Only the fixed, read-only metrics
-// command runs over the configured SSH host alias; the alias itself is
-// operator-controlled YAML, never derived from Slack input.
+// listener queries for status readings over an authenticated HTTP /metrics
+// endpoint. Peer URLs and tokens come only from operator-controlled YAML,
+// never from Slack input.
 type SlackSocketPeerConfig struct {
-	Name string `yaml:"name"`
-	Host string `yaml:"host"`
+	Name      string `yaml:"name"`
+	URL       string `yaml:"url"`
+	AuthToken string `yaml:"auth_token"`
 }
 
 // SlackSocketConfig configures the opt-in Slack Socket Mode slash-command
 // listener. It is independent from notifications.slack: outgoing webhook
 // alerting keeps working whether or not commands are enabled.
 type SlackSocketConfig struct {
-	Enabled       bool                     `yaml:"enabled"`
-	AppToken      string                   `yaml:"app_token"`
-	BotToken      string                   `yaml:"bot_token"`
-	TeamID        string                   `yaml:"team_id"`
-	AllowedUsers  []string                 `yaml:"allowed_users"`
-	AllowedChans  []string                 `yaml:"allowed_channels"`
-	Command       SlackSocketCommandConfig `yaml:"command"`
-	Peers         []SlackSocketPeerConfig  `yaml:"peers"`
-	SSHTimeoutSec int                      `yaml:"ssh_timeout_seconds"`
+	Enabled        bool                     `yaml:"enabled"`
+	AppToken       string                   `yaml:"app_token"`
+	BotToken       string                   `yaml:"bot_token"`
+	TeamID         string                   `yaml:"team_id"`
+	AllowedUsers   []string                 `yaml:"allowed_users"`
+	AllowedChans   []string                 `yaml:"allowed_channels"`
+	Command        SlackSocketCommandConfig `yaml:"command"`
+	Peers          []SlackSocketPeerConfig  `yaml:"peers"`
+	PeerTimeoutSec int                      `yaml:"peer_timeout_seconds"`
 }
 
 // EmailConfig defines SMTP settings for email alerting.
@@ -200,6 +209,7 @@ type Config struct {
 	Alerting      AlertingConfig      `yaml:"alerting"`
 	Heartbeat     HeartbeatConfig     `yaml:"heartbeat"`
 	Digest        DigestConfig        `yaml:"digest"`
+	MetricsAPI    MetricsAPIConfig    `yaml:"metrics_api"`
 	Notifications NotificationsConfig `yaml:"notifications"`
 	Logging       LoggingConfig       `yaml:"logging"`
 }
@@ -268,6 +278,11 @@ func DefaultConfig() *Config {
 			Enabled:       false,
 			IntervalHours: 24,
 		},
+		MetricsAPI: MetricsAPIConfig{
+			Enabled:    false,
+			ListenAddr: "127.0.0.1:9109",
+			AuthToken:  "",
+		},
 		Notifications: NotificationsConfig{
 			Telegram: TelegramConfig{
 				Enabled:  false,
@@ -283,15 +298,15 @@ func DefaultConfig() *Config {
 				WebhookURL: "",
 			},
 			Commands: SlackSocketConfig{
-				Enabled:       false,
-				AppToken:      "",
-				BotToken:      "",
-				TeamID:        "",
-				AllowedUsers:  nil,
-				AllowedChans:  nil,
-				Command:       SlackSocketCommandConfig{Name: "/server-monitor"},
-				Peers:         nil,
-				SSHTimeoutSec: 15,
+				Enabled:        false,
+				AppToken:       "",
+				BotToken:       "",
+				TeamID:         "",
+				AllowedUsers:   nil,
+				AllowedChans:   nil,
+				Command:        SlackSocketCommandConfig{Name: "/server-monitor"},
+				Peers:          nil,
+				PeerTimeoutSec: 15,
 			},
 			Email: EmailConfig{
 				Enabled:   false,
@@ -396,8 +411,10 @@ func ValidateAndApplyDefaults(cfg *Config) {
 	defaultInt(&cfg.Heartbeat.IntervalSeconds, def.Heartbeat.IntervalSeconds)
 	defaultInt(&cfg.Digest.IntervalHours, def.Digest.IntervalHours)
 
+	defaultString(&cfg.MetricsAPI.ListenAddr, def.MetricsAPI.ListenAddr)
+
 	defaultString(&cfg.Notifications.Commands.Command.Name, def.Notifications.Commands.Command.Name)
-	defaultInt(&cfg.Notifications.Commands.SSHTimeoutSec, def.Notifications.Commands.SSHTimeoutSec)
+	defaultInt(&cfg.Notifications.Commands.PeerTimeoutSec, def.Notifications.Commands.PeerTimeoutSec)
 
 	defaultString(&cfg.Logging.FilePath, def.Logging.FilePath)
 	defaultInt(&cfg.Logging.MaxSizeMB, def.Logging.MaxSizeMB)
