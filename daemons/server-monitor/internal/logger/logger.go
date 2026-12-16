@@ -184,6 +184,9 @@ func NewLogger(opts Options, consoleWriter ...io.Writer) (*log.Logger, io.Closer
 	}
 
 	if !opts.Enabled {
+		if !opts.Console {
+			return log.New(io.Discard, "", log.Ldate|log.Ltime), &noopCloser{}, nil
+		}
 		return log.New(console, "", log.Ldate|log.Ltime), &noopCloser{}, nil
 	}
 

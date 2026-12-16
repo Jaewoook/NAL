@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -323,4 +324,115 @@ func TestRunRejectsInvalidConfig(t *testing.T) {
 	if err := Run(context.Background(), cfg, nil); err == nil {
 		t.Error("expected error when auth_token is blank")
 	}
+}
+
+func TestFromSystemMetricsNilSafe(t *testing.T) {
+	got := FromSystemMetrics("atlas", nil)
+	if got.Hostname != "atlas" {
+		t.Errorf("hostname = %q, want atlas", got.Hostname)
+	}
+}
+
+func TestHandlerConcurrencyLimit(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	h, err := NewHandler("atlas", "tok",
+		WithMaxConcurrent(1),
+		WithCollector(func(context.Context) (*models.SystemMetrics, error) {
+			close(entered)
+			<-release
+			return sampleMetrics(), nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	rec1 := httptest.NewRecorder()
+	go func() {
+		defer wg.Done()
+		req := httptest.NewRequest(http.MethodGet, MetricsPath, nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		h.ServeHTTP(rec1, req)
+	}()
+
+	<-entered
+
+	// Second concurrent authenticated scrape is rejected with 503.
+	req2 := httptest.NewRequest(http.MethodGet, MetricsPath, nil)
+	req2.Header.Set("Authorization", "Bearer tok")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusServiceUnavailable {
+		t.Errorf("second concurrent status = %d, want 503", rec2.Code)
+	}
+	if rec2.Header().Get("Retry-After") == "" {
+		t.Error("expected Retry-After header on 503")
+	}
+
+	// Unauthenticated request still gets 401 rather than 503.
+	req3 := httptest.NewRequest(http.MethodGet, MetricsPath, nil)
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated status = %d, want 401", rec3.Code)
+	}
+
+	close(release)
+	wg.Wait()
+	if rec1.Code != http.StatusOK {
+		t.Errorf("first request status = %d, want 200", rec1.Code)
+	}
+}
+
+func TestRunPreCanceledContextReturnsNilWithoutBinding(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.MetricsAPI.Enabled = true
+	cfg.MetricsAPI.ListenAddr = "invalid-address-never-bound"
+	cfg.MetricsAPI.AuthToken = "secret"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := Run(ctx, cfg, nil); err != nil {
+		t.Fatalf("expected nil on pre-canceled context, got %v", err)
+	}
+}
+
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
+
+type timeoutNetError struct{}
+
+func (timeoutNetError) Error() string   { return "i/o timeout" }
+func (timeoutNetError) Timeout() bool   { return true }
+func (timeoutNetError) Temporary() bool { return true }
+
+func TestFetchNormalizesNetAndBodyReadTimeouts(t *testing.T) {
+	t.Run("net timeout error", func(t *testing.T) {
+		client := NewClient(5*time.Second, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, timeoutNetError{}
+		}))
+		_, err := Fetch(context.Background(), client, "http://192.168.0.4:9109/metrics", "secret")
+		if err == nil || err.Error() != "metrics request timed out" {
+			t.Fatalf("expected timeout error, got %v", err)
+		}
+	})
+
+	t.Run("body read timeout", func(t *testing.T) {
+		client := NewClient(5*time.Second, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(errReader{err: context.DeadlineExceeded}),
+				Request:    req,
+			}, nil
+		}))
+		_, err := Fetch(context.Background(), client, "http://192.168.0.4:9109/metrics", "secret")
+		if err == nil || err.Error() != "metrics request timed out" {
+			t.Fatalf("expected timeout error on body read, got %v", err)
+		}
+	})
 }

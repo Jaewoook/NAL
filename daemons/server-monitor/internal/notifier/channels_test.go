@@ -1,11 +1,14 @@
 package notifier
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -800,5 +803,90 @@ func TestChannelsIncludeTemperatureOnResourceAlerts(t *testing.T) {
 	}
 	if !strings.Contains(emailBody, expectedTemp) {
 		t.Errorf("expected temperature %q in email body, got: %s", expectedTemp, emailBody)
+	}
+}
+
+func TestWebhookChannelsRedactSecretURLOnTransportError(t *testing.T) {
+	const slackSecret = "T000/B000/SECRET_SLACK_PATH"
+	sCh := NewSlackChannel("https://hooks.slack.com/services/" + slackSecret)
+	sCh.maxRetries = 0
+	sCh.SetTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("dial tcp timeout")
+	}))
+	err := sCh.Send(&models.Alert{Title: "Test"})
+	if err == nil {
+		t.Fatal("expected slack transport error")
+	}
+	if strings.Contains(err.Error(), slackSecret) {
+		t.Errorf("slack webhook secret leaked: %v", err)
+	}
+
+	const discordSecret = "999999/SECRET_DISCORD_TOKEN"
+	dCh := NewDiscordChannel("https://discord.com/api/webhooks/" + discordSecret)
+	dCh.maxRetries = 0
+	dCh.SetTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("dial tcp timeout")
+	}))
+	err = dCh.Send(&models.Alert{Title: "Test"})
+	if err == nil {
+		t.Fatal("expected discord transport error")
+	}
+	if strings.Contains(err.Error(), discordSecret) {
+		t.Errorf("discord webhook secret leaked: %v", err)
+	}
+}
+
+func TestEmailChannelRejectsPlaintextDowngradeWhenUseTLS(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+
+	serverDone := make(chan struct{})
+	defer func() {
+		_ = ln.Close()
+		<-serverDone
+	}()
+
+	// Minimal fake SMTP server that does NOT advertise STARTTLS.
+	go func() {
+		defer close(serverDone)
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(conn, "220 fake-smtp ESMTP\r\n")
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			line := scanner.Text()
+			switch {
+			case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "HELO"):
+				_, _ = io.WriteString(conn, "250-fake-smtp\r\n250 PIPELINING\r\n")
+			case strings.HasPrefix(line, "QUIT"):
+				_, _ = io.WriteString(conn, "221 bye\r\n")
+				return
+			}
+		}
+	}()
+
+	host, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ch := NewEmailChannel(EmailOptions{
+		SMTPHost: host,
+		SMTPPort: port,
+		UseTLS:   true,
+		ToEmail:  "ops@example.com",
+	})
+	err = ch.Send(&models.Alert{Title: "Test", Level: models.AlertLevelWarning})
+	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+		t.Fatalf("expected STARTTLS error when server lacks TLS, got: %v", err)
 	}
 }

@@ -1,9 +1,11 @@
 package heartbeat
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -310,5 +312,31 @@ func TestHeartbeatFailedTickRetriesSoonerThanInterval(t *testing.T) {
 	// After recovery, normal 60s interval resumes
 	if sender.Tick(t0.Add(45 * time.Second)) {
 		t.Fatalf("expected normal 60s interval after successful ping")
+	}
+}
+
+func TestHeartbeatRedactsSecretPingURLInErrorsAndLogs(t *testing.T) {
+	const secretUUID = "11111111-2222-3333-4444-555555555555"
+	var logBuf bytes.Buffer
+
+	sender := New("https://hc-ping.com/"+secretUUID, 60*time.Second)
+	sender.maxRetries = 0
+	sender.SetLogger(log.New(&logBuf, "", 0))
+	sender.SetTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("connection refused")
+	}))
+
+	sender.Tick(time.Now())
+	if sender.LastError() == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(sender.LastError().Error(), secretUUID) {
+		t.Errorf("heartbeat secret UUID leaked in LastError: %v", sender.LastError())
+	}
+	if strings.Contains(logBuf.String(), secretUUID) {
+		t.Errorf("heartbeat secret UUID leaked in log: %s", logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), "https://hc-ping.com/[redacted]") {
+		t.Errorf("expected redacted URL in log, got: %s", logBuf.String())
 	}
 }

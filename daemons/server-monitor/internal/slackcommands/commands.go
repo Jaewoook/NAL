@@ -179,7 +179,7 @@ func (h *Handler) Handle(ctx context.Context, inv Invocation, respond Responder)
 
 	kind, hostFilter, err := parseSubcommand(inv.Text)
 	if err != nil {
-		h.reply(ctx, inv, respond, usageText)
+		h.reply(ctx, inv, respond, h.usageText())
 		return
 	}
 
@@ -211,7 +211,13 @@ func containsFold(list []string, want string) bool {
 	return false
 }
 
-const usageText = "Usage: `/server-monitor ram|usage|temperature [axis|atlas]`"
+func (h *Handler) usageText() string {
+	cmd := h.commandName
+	if cmd == "" {
+		cmd = "/server-monitor"
+	}
+	return fmt.Sprintf("Usage: `%s ram|usage|temperature [axis|atlas]`", cmd)
+}
 
 var errInvalidSubcommand = errors.New("invalid status subcommand")
 
@@ -368,8 +374,12 @@ func formatHostSection(kind string, r hostResult) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "*%s*\n", escapeSlack(r.DisplayName))
 
-	if r.Err != nil && r.Metrics == nil {
-		fmt.Fprintf(&sb, "  • Error: %s\n", escapeSlack(r.Err.Error()))
+	if r.Metrics == nil {
+		msg := "metrics unavailable"
+		if r.Err != nil {
+			msg = r.Err.Error()
+		}
+		fmt.Fprintf(&sb, "  • Error: %s\n", escapeSlack(msg))
 		return sb.String()
 	}
 	m := r.Metrics

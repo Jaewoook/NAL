@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -61,7 +64,34 @@ func waitWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (p *httpPoster) postJSON(ctx context.Context, url string, payload any, headers map[string]string) (int, []byte, error) {
+func redactURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "[redacted-url]"
+	}
+	return u.Scheme + "://" + u.Host + "/[redacted]"
+}
+
+func sanitizeTransportError(err error, rawURL string) error {
+	if err == nil {
+		return nil
+	}
+	redacted := redactURL(rawURL)
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return &url.Error{
+			Op:  ue.Op,
+			URL: redacted,
+			Err: ue.Err,
+		}
+	}
+	if rawURL != "" && strings.Contains(err.Error(), rawURL) {
+		return errors.New(strings.ReplaceAll(err.Error(), rawURL, redacted))
+	}
+	return err
+}
+
+func (p *httpPoster) postJSON(ctx context.Context, targetURL string, payload any, headers map[string]string) (int, []byte, error) {
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to marshal payload: %w", err)
@@ -104,10 +134,10 @@ func (p *httpPoster) postJSON(ctx context.Context, url string, payload any, head
 		}
 
 		attemptCtx, attemptCancel := context.WithTimeout(ctx, attemptTimeout)
-		req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
 		if err != nil {
 			attemptCancel()
-			return 0, nil, fmt.Errorf("failed to create request: %w", err)
+			return 0, nil, fmt.Errorf("failed to create request: %w", sanitizeTransportError(err, targetURL))
 		}
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range headers {
@@ -117,12 +147,13 @@ func (p *httpPoster) postJSON(ctx context.Context, url string, payload any, head
 		resp, err := p.client.Do(req)
 		if err != nil {
 			attemptCancel()
-			lastErr = err
+			sanitized := sanitizeTransportError(err, targetURL)
+			lastErr = sanitized
 			lastStatus = 0
 			lastBody = nil
 			// Only stop retrying if the outer context itself is done.
 			if ctx.Err() != nil {
-				return 0, nil, err
+				return 0, nil, sanitized
 			}
 			continue
 		}

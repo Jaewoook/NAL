@@ -102,7 +102,7 @@ func (c *Collector) CollectContext(ctx context.Context) (*models.SystemMetrics, 
 	if cpuPercents, err := cpu.PercentWithContext(ctx, c.cpuSampleInterval, false); err != nil {
 		metrics.CPUFailed = true
 		errs = append(errs, fmt.Errorf("failed to collect cpu percent: %w", err))
-	} else if len(cpuPercents) == 0 {
+	} else if len(cpuPercents) == 0 || !isFinite(cpuPercents[0]) {
 		metrics.CPUFailed = true
 	} else {
 		metrics.CPUPercent = cpuPercents[0]
@@ -112,6 +112,8 @@ func (c *Collector) CollectContext(ctx context.Context) (*models.SystemMetrics, 
 	if vmem, err := mem.VirtualMemoryWithContext(ctx); err != nil {
 		metrics.MemoryFailed = true
 		errs = append(errs, fmt.Errorf("failed to collect virtual memory: %w", err))
+	} else if !isFinite(vmem.UsedPercent) {
+		metrics.MemoryFailed = true
 	} else {
 		metrics.MemoryPercent = vmem.UsedPercent
 		metrics.MemoryUsedBytes = vmem.Used
@@ -122,15 +124,23 @@ func (c *Collector) CollectContext(ctx context.Context) (*models.SystemMetrics, 
 	if diskUsage, err := disk.UsageWithContext(ctx, c.diskMount); err != nil {
 		metrics.DiskFailed = true
 		errs = append(errs, fmt.Errorf("failed to collect disk usage for %q: %w", c.diskMount, err))
+	} else if !isFinite(diskUsage.UsedPercent) {
+		metrics.DiskFailed = true
 	} else {
 		metrics.DiskPercent = diskUsage.UsedPercent
 	}
 
 	// 4. Load Averages (defensively handled if unsupported on platform)
 	if loadStat, err := load.AvgWithContext(ctx); err == nil && loadStat != nil {
-		metrics.Load1 = loadStat.Load1
-		metrics.Load5 = loadStat.Load5
-		metrics.Load15 = loadStat.Load15
+		if isFinite(loadStat.Load1) {
+			metrics.Load1 = loadStat.Load1
+		}
+		if isFinite(loadStat.Load5) {
+			metrics.Load5 = loadStat.Load5
+		}
+		if isFinite(loadStat.Load15) {
+			metrics.Load15 = loadStat.Load15
+		}
 	}
 
 	// 5. Host Uptime
@@ -252,6 +262,10 @@ func matchesSensor(name string, prefixes, substrings []string) bool {
 		}
 	}
 	return false
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 func meanFloat64(vals []float64) (float64, bool) {

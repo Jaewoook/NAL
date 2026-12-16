@@ -77,7 +77,9 @@ func runDaemon(args []string, stdout, stderr io.Writer, appCfg *appConfig) int {
 	// Opt-in Slack Socket Mode slash-command listener (Axis). It runs
 	// alongside the monitoring loop; outgoing webhook alerting is unaffected.
 	if cfg.Notifications.Commands.Enabled {
+		bgWG.Add(1)
 		go func() {
+			defer bgWG.Done()
 			if err := slackcommands.Run(ctx, cfg, appLogger); err != nil && ctx.Err() == nil {
 				appLogger.Printf("[slack-commands] listener stopped: %v", err)
 			}
