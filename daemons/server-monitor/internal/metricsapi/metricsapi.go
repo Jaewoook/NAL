@@ -245,8 +245,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownGrace)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
-		<-errCh
-		return nil
+		return <-errCh
 	case serveErr := <-errCh:
 		return serveErr
 	}
