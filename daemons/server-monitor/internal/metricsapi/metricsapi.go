@@ -1,0 +1,359 @@
+// Package metricsapi provides the shared read-only metrics JSON contract,
+// an opt-in authenticated HTTP /metrics server for peer hosts, and an
+// authenticated HTTP client used by the Slack status listener to poll peers.
+package metricsapi
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/jaewoook/server-monitor/internal/collector"
+	"github.com/jaewoook/server-monitor/internal/config"
+	"github.com/jaewoook/server-monitor/internal/models"
+)
+
+const (
+	// MetricsPath is the HTTP route serving point-in-time host metrics.
+	MetricsPath = "/metrics"
+	// DefaultListenAddr is the safe loopback default bind address.
+	DefaultListenAddr = "127.0.0.1:9109"
+	// MaxResponseBytes bounds the peer JSON response body size.
+	MaxResponseBytes = 256 * 1024
+
+	defaultCollectTimeout = 10 * time.Second
+	defaultShutdownGrace  = 5 * time.Second
+	serverReadHeaderTime  = 5 * time.Second
+	serverWriteTimeout    = 15 * time.Second
+	serverIdleTimeout     = 60 * time.Second
+)
+
+// Payload is the machine-readable contract shared by the `metrics` CLI
+// subcommand, the authenticated HTTP `/metrics` endpoint, and the Slack
+// status listener. Field names are stable API: peers may run different builds.
+type Payload struct {
+	Hostname         string  `json:"hostname"`
+	Timestamp        string  `json:"timestamp"`
+	CPUPercent       float64 `json:"cpu_percent"`
+	CPUFailed        bool    `json:"cpu_failed,omitempty"`
+	MemoryPercent    float64 `json:"memory_percent"`
+	MemoryUsedBytes  uint64  `json:"memory_used_bytes,omitempty"`
+	MemoryTotalBytes uint64  `json:"memory_total_bytes,omitempty"`
+	MemoryFailed     bool    `json:"memory_failed,omitempty"`
+	CPUTempCelsius   float64 `json:"cpu_temp_celsius,omitempty"`
+	HasCPUTemp       bool    `json:"has_cpu_temp"`
+	GPUTempCelsius   float64 `json:"gpu_temp_celsius,omitempty"`
+	HasGPUTemp       bool    `json:"has_gpu_temp"`
+	GPUPercent       float64 `json:"gpu_percent,omitempty"`
+	HasGPUUtil       bool    `json:"has_gpu_util"`
+	GPUFailed        bool    `json:"gpu_failed,omitempty"`
+	UptimeSeconds    uint64  `json:"uptime_seconds"`
+	Load1            float64 `json:"load_1"`
+	Load5            float64 `json:"load_5"`
+	Load15           float64 `json:"load_15"`
+}
+
+// FromSystemMetrics converts collected SystemMetrics into a JSON Payload.
+func FromSystemMetrics(hostname string, m *models.SystemMetrics) Payload {
+	return Payload{
+		Hostname:         hostname,
+		Timestamp:        m.Timestamp.Format(time.RFC3339),
+		CPUPercent:       m.CPUPercent,
+		CPUFailed:        m.CPUFailed,
+		MemoryPercent:    m.MemoryPercent,
+		MemoryUsedBytes:  m.MemoryUsedBytes,
+		MemoryTotalBytes: m.MemoryTotalBytes,
+		MemoryFailed:     m.MemoryFailed,
+		CPUTempCelsius:   m.CPUTempCelsius,
+		HasCPUTemp:       m.HasCPUTemp,
+		GPUTempCelsius:   m.GPUTempCelsius,
+		HasGPUTemp:       m.HasGPUTemp,
+		GPUPercent:       m.GPUPercent,
+		HasGPUUtil:       m.HasGPUUtil,
+		GPUFailed:        m.GPUFailed,
+		UptimeSeconds:    m.UptimeSeconds,
+		Load1:            m.Load1,
+		Load5:            m.Load5,
+		Load15:           m.Load15,
+	}
+}
+
+// CollectorFunc collects point-in-time status metrics for the local host.
+type CollectorFunc func(ctx context.Context) (*models.SystemMetrics, error)
+
+// HandlerOption customizes NewHandler construction (primarily for tests).
+type HandlerOption func(*handlerConfig)
+
+type handlerConfig struct {
+	collect        CollectorFunc
+	collectTimeout time.Duration
+	logger         *log.Logger
+}
+
+// WithCollector overrides the status metrics collector used by NewHandler.
+func WithCollector(fn CollectorFunc) HandlerOption {
+	return func(c *handlerConfig) { c.collect = fn }
+}
+
+// WithCollectTimeout overrides the per-request collection timeout.
+func WithCollectTimeout(d time.Duration) HandlerOption {
+	return func(c *handlerConfig) { c.collectTimeout = d }
+}
+
+// WithLogger routes operational warnings to l. Auth tokens are never logged.
+func WithLogger(l *log.Logger) HandlerOption {
+	return func(c *handlerConfig) { c.logger = l }
+}
+
+func defaultCollector(cfg *config.Config) CollectorFunc {
+	diskMount := "/"
+	if cfg != nil && cfg.Health.Disk.MountPoint != "" {
+		diskMount = cfg.Health.Disk.MountPoint
+	}
+	coll := collector.New(0, diskMount)
+	coll.SetCPUSampleInterval(200 * time.Millisecond)
+	return coll.CollectStatusContext
+}
+
+// NewHandler builds an http.Handler serving GET /metrics with constant-time
+// Bearer token authentication. It returns an error if authToken is blank.
+func NewHandler(hostname, authToken string, opts ...HandlerOption) (http.Handler, error) {
+	token := strings.TrimSpace(authToken)
+	if token == "" {
+		return nil, errors.New("metrics_api requires a non-empty auth_token")
+	}
+
+	hc := handlerConfig{
+		collect:        defaultCollector(nil),
+		collectTimeout: defaultCollectTimeout,
+	}
+	for _, opt := range opts {
+		opt(&hc)
+	}
+	if hc.collect == nil {
+		hc.collect = defaultCollector(nil)
+	}
+	if hc.collectTimeout <= 0 {
+		hc.collectTimeout = defaultCollectTimeout
+	}
+
+	logf := func(format string, args ...any) {
+		if hc.logger != nil {
+			hc.logger.Printf(format, args...)
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(MetricsPath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !authorizeBearer(r.Header.Get("Authorization"), token) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="server-monitor"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		cctx, cancel := context.WithTimeout(r.Context(), hc.collectTimeout)
+		defer cancel()
+
+		metrics, collectErr := hc.collect(cctx)
+		if collectErr != nil {
+			logf("[metrics-api] warning: partial metric collection: %v", collectErr)
+		}
+		if metrics == nil {
+			http.Error(w, "failed to collect metrics", http.StatusServiceUnavailable)
+			return
+		}
+
+		payload := FromSystemMetrics(hostname, metrics)
+		body, err := json.Marshal(payload)
+		if err != nil {
+			logf("[metrics-api] failed to encode metrics: %v", err)
+			http.Error(w, "failed to encode metrics", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+	})
+
+	return mux, nil
+}
+
+// Run starts the opt-in authenticated HTTP /metrics server and blocks until
+// ctx is canceled or the server exits with an error.
+func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...HandlerOption) error {
+	if cfg == nil || !cfg.MetricsAPI.Enabled {
+		return errors.New("metrics_api is not enabled")
+	}
+
+	allOpts := make([]HandlerOption, 0, len(opts)+2)
+	allOpts = append(allOpts, WithCollector(defaultCollector(cfg)), WithLogger(logger))
+	allOpts = append(allOpts, opts...)
+
+	handler, err := NewHandler(cfg.Server.Name, cfg.MetricsAPI.AuthToken, allOpts...)
+	if err != nil {
+		return err
+	}
+
+	listenAddr := strings.TrimSpace(cfg.MetricsAPI.ListenAddr)
+	if listenAddr == "" {
+		listenAddr = DefaultListenAddr
+	}
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return fmt.Errorf("metrics_api listen on %q failed: %w", listenAddr, err)
+	}
+
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: serverReadHeaderTime,
+		WriteTimeout:      serverWriteTimeout,
+		IdleTimeout:       serverIdleTimeout,
+	}
+
+	if logger != nil {
+		logger.Printf("[metrics-api] serving authenticated %s on %s", MetricsPath, ln.Addr().String())
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- serveErr
+			return
+		}
+		errCh <- nil
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownGrace)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+		return <-errCh
+	case serveErr := <-errCh:
+		return serveErr
+	}
+}
+
+func authorizeBearer(headerVal, expectedToken string) bool {
+	if expectedToken == "" {
+		return false
+	}
+	parts := strings.SplitN(strings.TrimSpace(headerVal), " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return false
+	}
+	provided := strings.TrimSpace(parts[1])
+	if len(provided) != len(expectedToken) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(expectedToken)) == 1
+}
+
+// noRedirect blocks HTTP redirects so Bearer credentials are never forwarded
+// to another destination.
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// NewClient builds an HTTP client suitable for polling authenticated peer
+// /metrics endpoints. Redirects are disabled to prevent token leakage.
+func NewClient(timeout time.Duration, transport http.RoundTripper) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     transport,
+		CheckRedirect: noRedirect,
+	}
+}
+
+// Fetch queries a peer's authenticated HTTP /metrics endpoint and decodes its
+// Payload. authToken is never included in returned errors.
+func Fetch(ctx context.Context, client *http.Client, rawURL, authToken string) (*Payload, error) {
+	trimmedURL := strings.TrimSpace(rawURL)
+	if trimmedURL == "" {
+		return nil, errors.New("peer metrics URL is not configured")
+	}
+	parsed, err := url.Parse(trimmedURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return nil, errors.New("invalid peer metrics URL (must be http:// or https:// without embedded credentials)")
+	}
+
+	token := strings.TrimSpace(authToken)
+	if token == "" {
+		return nil, errors.New("peer auth_token is not configured")
+	}
+
+	httpClient := NewClient(0, nil)
+	if client != nil {
+		cloned := *client
+		if cloned.CheckRedirect == nil {
+			cloned.CheckRedirect = noRedirect
+		}
+		httpClient = &cloned
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("could not build metrics request: %s", redactToken(err.Error(), token))
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.New("metrics request timed out")
+		}
+		return nil, fmt.Errorf("metrics request failed: %s", redactToken(err.Error(), token))
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		switch {
+		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+			return nil, fmt.Errorf("metrics endpoint rejected authentication (HTTP %d)", resp.StatusCode)
+		case resp.StatusCode >= 300 && resp.StatusCode < 400:
+			return nil, fmt.Errorf("metrics endpoint redirected unexpectedly (HTTP %d)", resp.StatusCode)
+		default:
+			return nil, fmt.Errorf("metrics endpoint returned HTTP %d", resp.StatusCode)
+		}
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read metrics response: %s", redactToken(err.Error(), token))
+	}
+	if len(body) > MaxResponseBytes {
+		return nil, errors.New("peer metrics output too large")
+	}
+
+	var payload Payload
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("peer returned invalid metrics JSON: %v", err)
+	}
+	return &payload, nil
+}
+
+func redactToken(msg, token string) string {
+	if token == "" || !strings.Contains(msg, token) {
+		return msg
+	}
+	return strings.ReplaceAll(msg, token, "[redacted]")
+}

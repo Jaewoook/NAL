@@ -3,13 +3,13 @@
 // private (ephemeral) replies from the host running the Socket Mode listener.
 //
 // Security model:
-//   - Slack text never becomes a shell command or SSH destination. Hosts are
-//     resolved only from operator-configured peer names; the only remote
-//     execution is the fixed, read-only metrics command over a configured SSH
-//     alias with BatchMode and strict host-key checking.
+//   - Slack text never becomes a shell command or HTTP destination. Hosts are
+//     resolved only from operator-configured peer names; remote peers are
+//     queried via authenticated read-only HTTP GET requests to operator-configured
+//     URLs with redirects disabled.
 //   - Replies are ephemeral and scoped to the configured workspace (team_id)
 //     and, when configured, allow-listed users and channels.
-//   - Slack credentials and response URLs are never logged.
+//   - Slack credentials, peer auth tokens, and response URLs are never logged.
 package slackcommands
 
 import (
@@ -21,13 +21,13 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jaewoook/server-monitor/internal/collector"
 	"github.com/jaewoook/server-monitor/internal/config"
+	"github.com/jaewoook/server-monitor/internal/metricsapi"
 	"github.com/jaewoook/server-monitor/internal/models"
 )
 
@@ -38,62 +38,34 @@ const (
 	defaultPeerTimeout = 15 * time.Second
 	// localCollectTimeout bounds the local metrics collection.
 	localCollectTimeout = 10 * time.Second
-	// maxPeerOutputBytes bounds remote JSON output we are willing to parse.
-	maxPeerOutputBytes = 256 * 1024
 )
-
-// Fixed, read-only metrics command executed on configured peer hosts. It is a
-// compile-time constant; Slack text is never interpolated into it.
-const fixedPeerMetricsCommand = `if [ -x "$HOME/repos/NAL/daemons/server-monitor/server-monitor" ]; then exec "$HOME/repos/NAL/daemons/server-monitor/server-monitor" metrics; fi; exec server-monitor metrics`
-
-// hostMetrics mirrors cmd/server-monitor's metricsPayload JSON contract.
-type hostMetrics struct {
-	Hostname         string  `json:"hostname"`
-	Timestamp        string  `json:"timestamp"`
-	CPUPercent       float64 `json:"cpu_percent"`
-	CPUFailed        bool    `json:"cpu_failed,omitempty"`
-	MemoryPercent    float64 `json:"memory_percent"`
-	MemoryUsedBytes  uint64  `json:"memory_used_bytes,omitempty"`
-	MemoryTotalBytes uint64  `json:"memory_total_bytes,omitempty"`
-	MemoryFailed     bool    `json:"memory_failed,omitempty"`
-	CPUTempCelsius   float64 `json:"cpu_temp_celsius,omitempty"`
-	HasCPUTemp       bool    `json:"has_cpu_temp"`
-	GPUTempCelsius   float64 `json:"gpu_temp_celsius,omitempty"`
-	HasGPUTemp       bool    `json:"has_gpu_temp"`
-	GPUPercent       float64 `json:"gpu_percent,omitempty"`
-	HasGPUUtil       bool    `json:"has_gpu_util"`
-	GPUFailed        bool    `json:"gpu_failed,omitempty"`
-	UptimeSeconds    uint64  `json:"uptime_seconds"`
-	Load1            float64 `json:"load_1"`
-	Load5            float64 `json:"load_5"`
-	Load15           float64 `json:"load_15"`
-}
 
 // hostResult is one host's outcome: exactly one of Metrics/Err is meaningful.
 type hostResult struct {
 	DisplayName string
-	Metrics     *hostMetrics
+	Metrics     *metricsapi.Payload
 	Err         error
 }
 
 // LocalMetricsFunc gathers this host's metrics.
-type LocalMetricsFunc func(ctx context.Context) (*hostMetrics, error)
+type LocalMetricsFunc func(ctx context.Context) (*metricsapi.Payload, error)
 
-// PeerFetcher fetches one peer's metrics over the trusted SSH path.
-type PeerFetcher func(ctx context.Context, sshHost string) (*hostMetrics, error)
+// PeerFetcher fetches one peer's metrics over the configured HTTP metrics endpoint.
+type PeerFetcher func(ctx context.Context, peer config.SlackSocketPeerConfig) (*metricsapi.Payload, error)
 
 // Responder delivers a private reply for a slash command invocation.
 type Responder func(ctx context.Context, channelID, userID, text string) error
 
 // Handler processes slash command invocations.
 type Handler struct {
-	localName    string
-	commandName  string
-	teamID       string
-	allowedUsers []string
-	allowedChans []string
-	peers        []config.SlackSocketPeerConfig
-	peerTimeout  time.Duration
+	localName     string
+	commandName   string
+	teamID        string
+	allowedUsers  []string
+	allowedChans  []string
+	peers         []config.SlackSocketPeerConfig
+	peerTimeout   time.Duration
+	httpTransport http.RoundTripper
 
 	collectLocal LocalMetricsFunc
 	fetchPeer    PeerFetcher
@@ -108,14 +80,20 @@ func WithLocalMetrics(fn LocalMetricsFunc) Option {
 	return func(h *Handler) { h.collectLocal = fn }
 }
 
-// WithPeerFetcher overrides the SSH peer fetcher (used in tests).
+// WithPeerFetcher overrides the peer metrics fetcher (used in tests).
 func WithPeerFetcher(fn PeerFetcher) Option {
 	return func(h *Handler) { h.fetchPeer = fn }
 }
 
+// WithHTTPTransport configures the HTTP transport used by the default peer
+// metrics fetcher (primarily for hermetic tests).
+func WithHTTPTransport(rt http.RoundTripper) Option {
+	return func(h *Handler) { h.httpTransport = rt }
+}
+
 // WithLogger routes operational diagnostics to logger. The logger receives
 // only host aliases, command kinds, and errors — never Slack credentials,
-// user IDs, or response URLs.
+// peer auth tokens, user IDs, or response URLs.
 func WithLogger(l *log.Logger) Option {
 	return func(h *Handler) { h.logger = l }
 }
@@ -123,7 +101,7 @@ func WithLogger(l *log.Logger) Option {
 // NewHandler builds a Handler from configuration.
 func NewHandler(cfg *config.Config, opts ...Option) *Handler {
 	sc := cfg.Notifications.Commands
-	peerTimeout := time.Duration(sc.SSHTimeoutSec) * time.Second
+	peerTimeout := time.Duration(sc.PeerTimeoutSec) * time.Second
 	if peerTimeout <= 0 {
 		peerTimeout = defaultPeerTimeout
 	}
@@ -136,10 +114,12 @@ func NewHandler(cfg *config.Config, opts ...Option) *Handler {
 		peers:        sc.Peers,
 		peerTimeout:  peerTimeout,
 		collectLocal: defaultLocalMetrics(cfg),
-		fetchPeer:    defaultPeerFetcher(peerTimeout),
 	}
 	for _, opt := range opts {
 		opt(h)
+	}
+	if h.fetchPeer == nil {
+		h.fetchPeer = defaultPeerFetcher(h.peerTimeout, h.httpTransport)
 	}
 	return h
 }
@@ -153,77 +133,29 @@ func (h *Handler) logf(format string, args ...any) {
 func defaultLocalMetrics(cfg *config.Config) LocalMetricsFunc {
 	coll := collector.New(0, cfg.Health.Disk.MountPoint)
 	coll.SetCPUSampleInterval(200 * time.Millisecond)
-	return func(ctx context.Context) (*hostMetrics, error) {
+	return func(ctx context.Context) (*metricsapi.Payload, error) {
 		m, err := coll.CollectStatusContext(ctx)
 		if m == nil {
 			return nil, errors.New("local metric collection produced no metrics")
 		}
-		payload := &hostMetrics{
-			Hostname:         cfg.Server.Name,
-			Timestamp:        m.Timestamp.Format(time.RFC3339),
-			CPUPercent:       m.CPUPercent,
-			CPUFailed:        m.CPUFailed,
-			MemoryPercent:    m.MemoryPercent,
-			MemoryUsedBytes:  m.MemoryUsedBytes,
-			MemoryTotalBytes: m.MemoryTotalBytes,
-			MemoryFailed:     m.MemoryFailed,
-			CPUTempCelsius:   m.CPUTempCelsius,
-			HasCPUTemp:       m.HasCPUTemp,
-			GPUTempCelsius:   m.GPUTempCelsius,
-			HasGPUTemp:       m.HasGPUTemp,
-			GPUPercent:       m.GPUPercent,
-			HasGPUUtil:       m.HasGPUUtil,
-			GPUFailed:        m.GPUFailed,
-			UptimeSeconds:    m.UptimeSeconds,
-			Load1:            m.Load1,
-			Load5:            m.Load5,
-			Load15:           m.Load15,
-		}
+		payload := metricsapi.FromSystemMetrics(cfg.Server.Name, m)
 		// Subsystem failures still yield partial metrics; only a fully nil
 		// result is a hard error. Surface joined errors for logging.
 		if err != nil {
-			return payload, fmt.Errorf("partial local metrics: %w", err)
+			return &payload, fmt.Errorf("partial local metrics: %w", err)
 		}
-		return payload, nil
+		return &payload, nil
 	}
 }
 
-// defaultPeerFetcher runs the fixed metrics command on a configured SSH host
-// alias: noninteractive (BatchMode), strict host-key checking, connect and
-// overall timeouts. sshHost always comes from operator YAML, never Slack.
-func defaultPeerFetcher(timeout time.Duration) PeerFetcher {
-	return func(ctx context.Context, sshHost string) (*hostMetrics, error) {
-		ctx, cancel := context.WithTimeout(ctx, timeout)
+// defaultPeerFetcher queries a peer's authenticated HTTP /metrics endpoint.
+// Peer URLs and auth tokens always come from operator YAML, never Slack.
+func defaultPeerFetcher(timeout time.Duration, transport http.RoundTripper) PeerFetcher {
+	client := metricsapi.NewClient(timeout, transport)
+	return func(ctx context.Context, peer config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+		pctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-
-		args := []string{
-			"-o", "BatchMode=yes",
-			"-o", "StrictHostKeyChecking=yes",
-			"-o", "ConnectTimeout=10",
-			"--",
-			sshHost,
-			fixedPeerMetricsCommand,
-		}
-		cmd := exec.CommandContext(ctx, "ssh", args...)
-		var stdout bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.WaitDelay = time.Second
-		runErr := cmd.Run()
-		if runErr != nil {
-			if ctx.Err() == context.DeadlineExceeded {
-				return nil, fmt.Errorf("ssh timed out after %v", timeout)
-			}
-			return nil, fmt.Errorf("ssh command failed: %v", runErr)
-		}
-		out := stdout.Bytes()
-		if len(out) > maxPeerOutputBytes {
-			return nil, errors.New("peer metrics output too large")
-		}
-		var payload hostMetrics
-		if err := json.Unmarshal(out, &payload); err != nil {
-			return nil, fmt.Errorf("peer returned invalid metrics JSON: %v", err)
-		}
-		return &payload, nil
+		return metricsapi.Fetch(pctx, client, peer.URL, peer.AuthToken)
 	}
 }
 
@@ -387,7 +319,7 @@ func (h *Handler) gather(ctx context.Context, hostFilter string) []hostResult {
 			defer wg.Done()
 			pctx, cancel := context.WithTimeout(ctx, h.peerTimeout)
 			defer cancel()
-			m, err := h.fetchPeer(pctx, peer.Host)
+			m, err := h.fetchPeer(pctx, peer)
 			results[idx].Metrics = m
 			results[idx].Err = err
 			if err != nil {
@@ -462,7 +394,7 @@ func formatHostSection(kind string, r hostResult) string {
 	return sb.String()
 }
 
-func formatRAM(m *hostMetrics) string {
+func formatRAM(m *metricsapi.Payload) string {
 	if m.MemoryFailed {
 		return "error (memory telemetry failed)"
 	}
@@ -488,14 +420,14 @@ func formatBytes(bytes uint64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }
 
-func formatCPU(m *hostMetrics) string {
+func formatCPU(m *metricsapi.Payload) string {
 	if m.CPUFailed {
 		return "error (CPU telemetry failed)"
 	}
 	return fmt.Sprintf("%.1f%%", m.CPUPercent)
 }
 
-func formatGPUUtil(m *hostMetrics) string {
+func formatGPUUtil(m *metricsapi.Payload) string {
 	if m.GPUFailed {
 		return "error (GPU telemetry read failed)"
 	}
@@ -505,14 +437,14 @@ func formatGPUUtil(m *hostMetrics) string {
 	return fmt.Sprintf("%.1f%%", m.GPUPercent)
 }
 
-func formatCPUTemp(m *hostMetrics) string {
+func formatCPUTemp(m *metricsapi.Payload) string {
 	if !m.HasCPUTemp {
 		return unavailableText
 	}
 	return fmt.Sprintf("%.1f°C", m.CPUTempCelsius)
 }
 
-func formatGPUTemp(m *hostMetrics) string {
+func formatGPUTemp(m *metricsapi.Payload) string {
 	if !m.HasGPUTemp {
 		return unavailableText
 	}
