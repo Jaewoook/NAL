@@ -56,6 +56,26 @@ func TestReadDarwinGPUUtilization(t *testing.T) {
 			want: -1,
 		},
 		{
+			name: "NaN utilization rejected",
+			out:  `{"PerformanceStatistics" = {"Device Utilization %"=NaN}}`,
+			want: -1,
+		},
+		{
+			name: "Inf utilization rejected",
+			out:  `{"PerformanceStatistics" = {"Device Utilization %"=+Inf}}`,
+			want: -1,
+		},
+		{
+			name: "escaped quote before utilization key",
+			out:  `{"PerformanceStatistics" = {"Label"="foo\"bar,baz","Device Utilization %"=27}}`,
+			want: 27,
+		},
+		{
+			name: "second accelerator provides utilization",
+			out:  `{"PerformanceStatistics" = {"Alloc system memory"=123}} {"PerformanceStatistics" = {"Device Utilization %"=64}}`,
+			want: 64,
+		},
+		{
 			name:    "command failure",
 			err:     errors.New("ioreg not found"),
 			wantErr: true,
@@ -122,5 +142,21 @@ func TestCollectGPUUtilizationUnavailableSemantics(t *testing.T) {
 	}
 	if metrics.HasGPUUtil && (metrics.GPUPercent < 0 || metrics.GPUPercent > 100) {
 		t.Errorf("GPU percent out of range: %v", metrics.GPUPercent)
+	}
+}
+
+func TestLimitedBufferEnforcesBound(t *testing.T) {
+	b := &limitedBuffer{limit: 8}
+	if _, err := b.Write([]byte("1234")); err != nil {
+		t.Fatalf("unexpected write error: %v", err)
+	}
+	if _, err := b.Write([]byte("56789")); !errors.Is(err, errGPUOutputTooLarge) {
+		t.Fatalf("expected errGPUOutputTooLarge, got %v", err)
+	}
+	if !b.exceeded {
+		t.Error("expected exceeded=true")
+	}
+	if b.buf.Len() != 4 {
+		t.Errorf("buffer length = %d, want 4", b.buf.Len())
 	}
 }

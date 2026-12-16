@@ -339,3 +339,23 @@ func TestTelegramChannelTemperatureUnit(t *testing.T) {
 		t.Errorf("expected Celsius units in telegram text, got: %s", capturedPayload.Text)
 	}
 }
+
+func TestTelegramChannelRedactsBotTokenOnTransportError(t *testing.T) {
+	const secretToken = "123456:SUPER_SECRET_BOT_TOKEN"
+	ch := NewTelegramChannel(secretToken, "987654")
+	ch.maxRetries = 0
+	ch.SetTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, io.ErrUnexpectedEOF
+	}))
+
+	err := ch.Send(&models.Alert{Title: "Alert", Level: models.AlertLevelCritical})
+	if err == nil {
+		t.Fatal("expected transport error")
+	}
+	if strings.Contains(err.Error(), secretToken) {
+		t.Errorf("bot token leaked in error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "api.telegram.org/[redacted]") {
+		t.Errorf("expected redacted host in error, got: %v", err)
+	}
+}

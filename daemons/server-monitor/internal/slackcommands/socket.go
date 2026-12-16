@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -25,6 +26,9 @@ const (
 	// invalidAuthBackoff is how long Run waits before retrying after Slack
 	// rejects the app-level token.
 	invalidAuthBackoff = 30 * time.Second
+	// maxConcurrentCommands bounds concurrent slash-command executions so a
+	// burst cannot spawn unbounded peer fetches.
+	maxConcurrentCommands = 8
 )
 
 // socketmodeAck acknowledges one Socket Mode request envelope. Tests override
@@ -72,6 +76,9 @@ var newListener = func(cfg *config.Config) listener {
 // ctx is canceled. It returns nil on clean cancellation and an error when
 // configuration is invalid or the connection fails fatally.
 func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sc := cfg.Notifications.Commands
 	if !sc.Enabled {
 		return errors.New("slack commands are not enabled")
@@ -89,6 +96,10 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 			logger.Printf(format, args...)
 		}
 	}
+
+	cmdSem := make(chan struct{}, maxConcurrentCommands)
+	var cmdWG sync.WaitGroup
+	defer cmdWG.Wait()
 
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
@@ -125,20 +136,32 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 				}
 			}
 
-			respond := ephemeralResponder(client, logf)
+			respond := ephemeralResponder(client)
 			if inv.ResponseURL != "" {
 				// The temporary command response URL works even where the bot
 				// cannot post (e.g. DMs) and keeps replies private.
-				respond = responseURLResponder(inv.ResponseURL, logf)
+				respond = responseURLResponder(inv.ResponseURL)
 			}
 
-			handler.Handle(ctx, Invocation{
+			req := Invocation{
 				TeamID:    inv.TeamID,
 				ChannelID: inv.ChannelID,
 				UserID:    inv.UserID,
 				Command:   inv.Command,
 				Text:      inv.Text,
-			}, respond)
+			}
+
+			select {
+			case cmdSem <- struct{}{}:
+				cmdWG.Add(1)
+				go func() {
+					defer cmdWG.Done()
+					defer func() { <-cmdSem }()
+					handler.Handle(ctx, req, respond)
+				}()
+			default:
+				logf("[slack-commands] dropping slash command: too many concurrent requests")
+			}
 		})
 		logf("[slack-commands] starting Slack Socket Mode listener for %q", sc.Command.Name)
 		_ = l.RunEventLoopContext(ctx)
@@ -151,15 +174,12 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 
 // ephemeralResponder posts a private message visible only to the invoking
 // user via chat.postEphemeral.
-func ephemeralResponder(client *socketmode.Client, logf func(string, ...any)) Responder {
+func ephemeralResponder(client *socketmode.Client) Responder {
 	return func(ctx context.Context, channelID, userID, text string) error {
 		if client == nil {
 			return errors.New("slack client unavailable")
 		}
 		_, err := client.PostEphemeralContext(ctx, channelID, userID, slack.MsgOptionText(text, false))
-		if err != nil {
-			logf("[slack-commands] postEphemeral failed: %v", stripTokenFromError(err))
-		}
 		return stripTokenFromError(err)
 	}
 }
@@ -167,7 +187,7 @@ func ephemeralResponder(client *socketmode.Client, logf func(string, ...any)) Re
 // responseURLResponder posts a private (ephemeral) response through the
 // command's temporary response URL. The URL itself is a short-lived
 // credential and is never logged.
-func responseURLResponder(responseURL string, logf func(string, ...any)) Responder {
+func responseURLResponder(responseURL string) Responder {
 	client := &http.Client{
 		Timeout:       8 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -182,31 +202,29 @@ func responseURLResponder(responseURL string, logf func(string, ...any)) Respond
 			"response_type": "ephemeral",
 			"text":          text,
 		}
-		if err := postJSON(ctx, client, endpoint.String(), payload); err != nil {
-			logf("[slack-commands] response_url delivery failed: %v", err)
-			return err
-		}
-		return nil
+		return postJSON(ctx, client, endpoint.String(), payload)
 	}
 }
 
 // stripTokenFromError defensively removes anything that looks like a Slack
-// token from an error string before it is logged.
+// token (xox* or xapp-*) from an error string before it is logged.
 func stripTokenFromError(err error) error {
 	if err == nil {
 		return nil
 	}
 	msg := err.Error()
-	for {
-		i := strings.Index(msg, "xox")
-		if i < 0 {
-			break
+	for _, prefix := range []string{"xox", "xapp-"} {
+		for {
+			i := strings.Index(msg, prefix)
+			if i < 0 {
+				break
+			}
+			end := i + len(prefix)
+			for end < len(msg) && msg[end] != ' ' && msg[end] != '"' && msg[end] != '\'' && msg[end] != '\n' {
+				end++
+			}
+			msg = msg[:i] + "[redacted]" + msg[end:]
 		}
-		end := i + len("xox")
-		for end < len(msg) && msg[end] != ' ' && msg[end] != '"' && msg[end] != '\'' && msg[end] != '\n' {
-			end++
-		}
-		msg = msg[:i] + "[redacted]" + msg[end:]
 	}
 	return errors.New(msg)
 }

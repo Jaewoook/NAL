@@ -7,6 +7,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -147,6 +149,33 @@ func (s *Sender) Reset() {
 	s.lastErr = nil
 }
 
+func redactURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "[redacted-url]"
+	}
+	return u.Scheme + "://" + u.Host + "/[redacted]"
+}
+
+func sanitizeTransportError(err error, rawURL string) error {
+	if err == nil {
+		return nil
+	}
+	redacted := redactURL(rawURL)
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return &url.Error{
+			Op:  ue.Op,
+			URL: redacted,
+			Err: ue.Err,
+		}
+	}
+	if rawURL != "" && strings.Contains(err.Error(), rawURL) {
+		return errors.New(strings.ReplaceAll(err.Error(), rawURL, redacted))
+	}
+	return err
+}
+
 // Ping sends an HTTP request to the configured heartbeat URL with bounded retries
 // on transient network errors, timeouts, HTTP 429, and 5xx responses.
 // Each attempt is bounded by attemptTimeout (default 5s) within an overall 15s budget
@@ -203,14 +232,14 @@ func (s *Sender) Ping(ctx context.Context) error {
 		req, err := http.NewRequestWithContext(attemptCtx, method, url, nil)
 		if err != nil {
 			attemptCancel()
-			return fmt.Errorf("failed to create heartbeat request: %w", err)
+			return fmt.Errorf("failed to create heartbeat request: %w", sanitizeTransportError(err, url))
 		}
 		req.Header.Set("User-Agent", models.UserAgent)
 
 		resp, err := client.Do(req)
 		if err != nil {
 			attemptCancel()
-			lastErr = fmt.Errorf("heartbeat ping failed: %w", err)
+			lastErr = fmt.Errorf("heartbeat ping failed: %w", sanitizeTransportError(err, url))
 			if ctx.Err() != nil {
 				return lastErr
 			}
@@ -281,7 +310,7 @@ func (s *Sender) TickContext(ctx context.Context, now time.Time) bool {
 	s.mu.Unlock()
 
 	if err != nil {
-		s.logf("[heartbeat] ping to %s failed: %v", url, err)
+		s.logf("[heartbeat] ping to %s failed: %v", redactURL(url), err)
 	}
 
 	return true

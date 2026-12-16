@@ -158,7 +158,10 @@ func buildEmailMessage(from, to string, alert *models.Alert) []byte {
 }
 
 func (e *EmailChannel) sendWithDialContext(ctx context.Context, addr string, auth smtp.Auth, from string, to []string, msg []byte) error {
-	tlsCfg := &tls.Config{ServerName: e.opts.SMTPHost}
+	tlsCfg := &tls.Config{
+		ServerName: e.opts.SMTPHost,
+		MinVersion: tls.VersionTLS12,
+	}
 
 	var (
 		conn net.Conn
@@ -187,10 +190,12 @@ func (e *EmailChannel) sendWithDialContext(ctx context.Context, addr string, aut
 	defer client.Close()
 
 	if e.opts.UseTLS && e.opts.SMTPPort != 465 {
-		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(tlsCfg); err != nil {
-				return err
-			}
+		ok, _ := client.Extension("STARTTLS")
+		if !ok {
+			return errors.New("smtp server does not support STARTTLS")
+		}
+		if err := client.StartTLS(tlsCfg); err != nil {
+			return err
 		}
 	}
 

@@ -5,6 +5,8 @@ package collector
 import (
 	"bytes"
 	"context"
+	"errors"
+	"math"
 	"os/exec"
 	"strconv"
 	"time"
@@ -21,6 +23,22 @@ const (
 	maxGPUOutputBytes = 1 << 20
 )
 
+var errGPUOutputTooLarge = errors.New("ioreg output exceeded maximum size")
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.limit {
+		b.exceeded = true
+		return 0, errGPUOutputTooLarge
+	}
+	return b.buf.Write(p)
+}
+
 // darwinGPUReader abstracts the fixed, read-only `ioreg -r -d 1 -w 0 -c
 // IOAccelerator` command so tests can inject canned output. The arguments are
 // hard-coded; nothing user-controlled is ever passed to the process.
@@ -30,16 +48,17 @@ var defaultDarwinGPUReader darwinGPUReader = func(ctx context.Context) ([]byte, 
 	ctx, cancel := context.WithTimeout(ctx, gpuSampleTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/sbin/ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator")
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	out := &limitedBuffer{limit: maxGPUOutputBytes}
+	cmd.Stdout = out
 	cmd.Stderr = nil
+	cmd.WaitDelay = time.Second
 	if err := cmd.Run(); err != nil {
+		if out.exceeded {
+			return nil, errGPUOutputTooLarge
+		}
 		return nil, err
 	}
-	if out.Len() > maxGPUOutputBytes {
-		return nil, context.DeadlineExceeded
-	}
-	return out.Bytes(), nil
+	return out.buf.Bytes(), nil
 }
 
 // collectGPUUtilization samples the Apple Silicon GPU's "Device Utilization %"
@@ -59,9 +78,10 @@ func (c *Collector) collectGPUUtilization(ctx context.Context, metrics *models.S
 	}
 }
 
-// readDarwinGPUUtilization runs the fixed ioreg reader and parses the first
-// accelerator PerformanceStatistics dictionary. It returns:
-//   - (percent, nil) when a valid 0-100 utilization reading is present;
+// readDarwinGPUUtilization runs the fixed ioreg reader and scans accelerator
+// PerformanceStatistics dictionaries for a valid "Device Utilization %" reading.
+// It returns:
+//   - (percent, nil) when a valid finite 0-100 utilization reading is present;
 //   - (-1, nil) when the output is well-formed but carries no usable reading
 //     (unavailable telemetry, not an error);
 //   - (0, err) when the command or output itself failed.
@@ -73,19 +93,18 @@ func readDarwinGPUUtilization(ctx context.Context, read darwinGPUReader) (float6
 	if err != nil {
 		return 0, err
 	}
-	stats := parseIOAccelPerformanceStats(out)
-	if stats == nil {
-		return -1, nil
+	for _, stats := range parseAllIOAccelPerformanceStats(out) {
+		raw, ok := stats["Device Utilization %"]
+		if !ok {
+			continue
+		}
+		val, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0 || val > 100 {
+			continue
+		}
+		return val, nil
 	}
-	raw, ok := stats["Device Utilization %"]
-	if !ok {
-		return -1, nil
-	}
-	val, err := strconv.ParseFloat(raw, 64)
-	if err != nil || val < 0 || val > 100 {
-		return -1, nil
-	}
-	return val, nil
+	return -1, nil
 }
 
 // parseIOAccelPerformanceStats extracts the top-level key/value pairs of the
@@ -94,27 +113,47 @@ func readDarwinGPUUtilization(ctx context.Context, read darwinGPUReader) (float6
 // as text so unknown keys never derail parsing. Returns nil when no dictionary
 // is present.
 func parseIOAccelPerformanceStats(out []byte) map[string]string {
+	all := parseAllIOAccelPerformanceStats(out)
+	if len(all) == 0 {
+		return nil
+	}
+	return all[0]
+}
+
+// parseAllIOAccelPerformanceStats extracts all valid `"PerformanceStatistics" = {...}`
+// dictionaries found in ioreg output in order.
+func parseAllIOAccelPerformanceStats(out []byte) []map[string]string {
 	marker := []byte(`"PerformanceStatistics"`)
-	idx := bytes.Index(out, marker)
-	if idx < 0 {
-		return nil
+	var results []map[string]string
+	rest := out
+	for len(rest) > 0 {
+		idx := bytes.Index(rest, marker)
+		if idx < 0 {
+			break
+		}
+		after := rest[idx+len(marker):]
+		open := bytes.IndexByte(after, '{')
+		if open < 0 {
+			break
+		}
+		// Only "=" may sit between the key and the opening brace.
+		if between := bytes.TrimSpace(after[:open]); string(between) != "=" {
+			rest = after
+			continue
+		}
+		pairs, consumed := parseFlatIORegDict(after[open+1:])
+		if pairs != nil {
+			results = append(results, pairs)
+		}
+		rest = after[open+1+consumed:]
 	}
-	rest := out[idx+len(marker):]
-	open := bytes.IndexByte(rest, '{')
-	if open < 0 {
-		return nil
-	}
-	// Only "=" may sit between the key and the opening brace.
-	if between := bytes.TrimSpace(rest[:open]); string(between) != "=" {
-		return nil
-	}
-	return parseFlatIORegDict(rest[open+1:])
+	return results
 }
 
 // parseFlatIORegDict parses pairs until the closing brace of the dictionary.
 // Keys are whole quoted strings; commas inside nested braces/parens or quotes
-// do not split pairs.
-func parseFlatIORegDict(body []byte) map[string]string {
+// (including escaped quotes) do not split pairs.
+func parseFlatIORegDict(body []byte) (map[string]string, int) {
 	pairs := map[string]string{}
 	depth, inQuote, start := 0, false, 0
 
@@ -132,24 +171,36 @@ func parseFlatIORegDict(body []byte) map[string]string {
 	}
 
 	for i := 0; i < len(body); i++ {
-		switch ch := body[i]; {
-		case ch == '"':
-			inQuote = !inQuote
-		case inQuote:
-		case ch == '{' || ch == '(':
+		ch := body[i]
+		if inQuote {
+			if ch == '\\' && i+1 < len(body) {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inQuote = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inQuote = true
+		case '{', '(':
 			depth++
-		case ch == '}' || ch == ')':
+		case '}', ')':
 			if depth > 0 {
 				depth--
 				continue
 			}
 			flush(i)
-			return pairs
-		case ch == ',' && depth == 0:
-			flush(i)
-			start = i + 1
+			return pairs, i + 1
+		case ',':
+			if depth == 0 {
+				flush(i)
+				start = i + 1
+			}
 		}
 	}
 	// Unterminated dictionary: treat as no usable statistics.
-	return nil
+	return nil, len(body)
 }

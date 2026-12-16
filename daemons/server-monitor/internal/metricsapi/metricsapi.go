@@ -31,10 +31,14 @@ const (
 	MaxResponseBytes = 256 * 1024
 
 	defaultCollectTimeout = 10 * time.Second
+	defaultFetchTimeout   = 15 * time.Second
 	defaultShutdownGrace  = 5 * time.Second
+	defaultMaxConcurrent  = 4
 	serverReadHeaderTime  = 5 * time.Second
+	serverReadTimeout     = 10 * time.Second
 	serverWriteTimeout    = 15 * time.Second
 	serverIdleTimeout     = 60 * time.Second
+	serverMaxHeaderBytes  = 64 * 1024
 )
 
 // Payload is the machine-readable contract shared by the `metrics` CLI
@@ -64,6 +68,9 @@ type Payload struct {
 
 // FromSystemMetrics converts collected SystemMetrics into a JSON Payload.
 func FromSystemMetrics(hostname string, m *models.SystemMetrics) Payload {
+	if m == nil {
+		return Payload{Hostname: hostname}
+	}
 	return Payload{
 		Hostname:         hostname,
 		Timestamp:        m.Timestamp.Format(time.RFC3339),
@@ -96,6 +103,7 @@ type HandlerOption func(*handlerConfig)
 type handlerConfig struct {
 	collect        CollectorFunc
 	collectTimeout time.Duration
+	maxConcurrent  int
 	logger         *log.Logger
 }
 
@@ -107,6 +115,11 @@ func WithCollector(fn CollectorFunc) HandlerOption {
 // WithCollectTimeout overrides the per-request collection timeout.
 func WithCollectTimeout(d time.Duration) HandlerOption {
 	return func(c *handlerConfig) { c.collectTimeout = d }
+}
+
+// WithMaxConcurrent overrides the maximum number of concurrent metric scrapes.
+func WithMaxConcurrent(n int) HandlerOption {
+	return func(c *handlerConfig) { c.maxConcurrent = n }
 }
 
 // WithLogger routes operational warnings to l. Auth tokens are never logged.
@@ -135,6 +148,7 @@ func NewHandler(hostname, authToken string, opts ...HandlerOption) (http.Handler
 	hc := handlerConfig{
 		collect:        defaultCollector(nil),
 		collectTimeout: defaultCollectTimeout,
+		maxConcurrent:  defaultMaxConcurrent,
 	}
 	for _, opt := range opts {
 		opt(&hc)
@@ -145,12 +159,17 @@ func NewHandler(hostname, authToken string, opts ...HandlerOption) (http.Handler
 	if hc.collectTimeout <= 0 {
 		hc.collectTimeout = defaultCollectTimeout
 	}
+	if hc.maxConcurrent <= 0 {
+		hc.maxConcurrent = defaultMaxConcurrent
+	}
 
 	logf := func(format string, args ...any) {
 		if hc.logger != nil {
 			hc.logger.Printf(format, args...)
 		}
 	}
+
+	sem := make(chan struct{}, hc.maxConcurrent)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(MetricsPath, func(w http.ResponseWriter, r *http.Request) {
@@ -162,6 +181,15 @@ func NewHandler(hostname, authToken string, opts ...HandlerOption) (http.Handler
 		if !authorizeBearer(r.Header.Get("Authorization"), token) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="server-monitor"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many concurrent metrics requests", http.StatusServiceUnavailable)
 			return
 		}
 
@@ -200,6 +228,9 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 	if cfg == nil || !cfg.MetricsAPI.Enabled {
 		return errors.New("metrics_api is not enabled")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	allOpts := make([]HandlerOption, 0, len(opts)+2)
 	allOpts = append(allOpts, WithCollector(defaultCollector(cfg)), WithLogger(logger))
@@ -208,6 +239,10 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 	handler, err := NewHandler(cfg.Server.Name, cfg.MetricsAPI.AuthToken, allOpts...)
 	if err != nil {
 		return err
+	}
+
+	if ctx.Err() != nil {
+		return nil
 	}
 
 	listenAddr := strings.TrimSpace(cfg.MetricsAPI.ListenAddr)
@@ -223,8 +258,10 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: serverReadHeaderTime,
+		ReadTimeout:       serverReadTimeout,
 		WriteTimeout:      serverWriteTimeout,
 		IdleTimeout:       serverIdleTimeout,
+		MaxHeaderBytes:    serverMaxHeaderBytes,
 	}
 
 	if logger != nil {
@@ -260,9 +297,6 @@ func authorizeBearer(headerVal, expectedToken string) bool {
 		return false
 	}
 	provided := strings.TrimSpace(parts[1])
-	if len(provided) != len(expectedToken) {
-		return false
-	}
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(expectedToken)) == 1
 }
 
@@ -285,6 +319,10 @@ func NewClient(timeout time.Duration, transport http.RoundTripper) *http.Client 
 // Fetch queries a peer's authenticated HTTP /metrics endpoint and decodes its
 // Payload. authToken is never included in returned errors.
 func Fetch(ctx context.Context, client *http.Client, rawURL, authToken string) (*Payload, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	trimmedURL := strings.TrimSpace(rawURL)
 	if trimmedURL == "" {
 		return nil, errors.New("peer metrics URL is not configured")
@@ -299,7 +337,7 @@ func Fetch(ctx context.Context, client *http.Client, rawURL, authToken string) (
 		return nil, errors.New("peer auth_token is not configured")
 	}
 
-	httpClient := NewClient(0, nil)
+	httpClient := NewClient(defaultFetchTimeout, nil)
 	if client != nil {
 		cloned := *client
 		if cloned.CheckRedirect == nil {
@@ -317,7 +355,7 @@ func Fetch(ctx context.Context, client *http.Client, rawURL, authToken string) (
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		if isTimeoutError(ctx, err) {
 			return nil, errors.New("metrics request timed out")
 		}
 		return nil, fmt.Errorf("metrics request failed: %s", redactToken(err.Error(), token))
@@ -338,6 +376,9 @@ func Fetch(ctx context.Context, client *http.Client, rawURL, authToken string) (
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {
+		if isTimeoutError(ctx, err) {
+			return nil, errors.New("metrics request timed out")
+		}
 		return nil, fmt.Errorf("failed to read metrics response: %s", redactToken(err.Error(), token))
 	}
 	if len(body) > MaxResponseBytes {
@@ -349,6 +390,14 @@ func Fetch(ctx context.Context, client *http.Client, rawURL, authToken string) (
 		return nil, fmt.Errorf("peer returned invalid metrics JSON: %v", err)
 	}
 	return &payload, nil
+}
+
+func isTimeoutError(ctx context.Context, err error) bool {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func redactToken(msg, token string) string {

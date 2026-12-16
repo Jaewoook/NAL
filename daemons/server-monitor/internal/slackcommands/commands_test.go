@@ -716,6 +716,33 @@ func TestRunBacksOffAfterFatalError(t *testing.T) {
 func TestStripTokenFromErrorVariants(t *testing.T) {
 	got := stripTokenFromError(errors.New(`failed with xoxe.xoxb-SECRET" in body`))
 	if strings.Contains(got.Error(), "SECRET") {
-		t.Errorf("token leaked: %v", got)
+		t.Errorf("xox token leaked: %v", got)
+	}
+	gotApp := stripTokenFromError(errors.New(`invalid_auth xapp-1-A123-SECRET-TOKEN`))
+	if strings.Contains(gotApp.Error(), "SECRET-TOKEN") {
+		t.Errorf("xapp token leaked: %v", gotApp)
+	}
+}
+
+func TestFormatHostSectionNilMetricsWithoutErrorDoesNotPanic(t *testing.T) {
+	got := formatHostSection("ram", hostResult{DisplayName: "atlas"})
+	if !strings.Contains(got, "Error: metrics unavailable") {
+		t.Errorf("expected explicit error for nil metrics, got:\n%s", got)
+	}
+}
+
+func TestHandlerUsageUsesConfiguredCommandName(t *testing.T) {
+	cfg := testConfig()
+	cfg.Notifications.Commands.Command.Name = "/nal-status"
+	h := NewHandler(cfg)
+	var got string
+	h.Handle(context.Background(),
+		Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/nal-status", Text: ""},
+		func(_ context.Context, _, _, text string) error {
+			got = text
+			return nil
+		})
+	if !strings.Contains(got, "/nal-status") {
+		t.Errorf("expected configured command name in usage reply, got: %q", got)
 	}
 }

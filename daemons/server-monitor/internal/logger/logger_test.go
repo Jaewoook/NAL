@@ -351,3 +351,17 @@ func TestRotatingFile_WriteAfterCloseReturnsErrClosed(t *testing.T) {
 		t.Errorf("expected no backup rotation after Close()")
 	}
 }
+
+func TestNewLogger_DisabledAndConsoleFalseDiscardsOutput(t *testing.T) {
+	var consoleBuf bytes.Buffer
+	l, closer, err := NewLogger(Options{Enabled: false, Console: false}, &consoleBuf)
+	if err != nil {
+		t.Fatalf("NewLogger failed: %v", err)
+	}
+	defer func() { _ = closer.Close() }()
+
+	l.Println("should be discarded")
+	if consoleBuf.Len() != 0 {
+		t.Errorf("expected empty console output when enabled=false and console=false, got: %q", consoleBuf.String())
+	}
+}
