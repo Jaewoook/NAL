@@ -220,6 +220,7 @@ type DockerScanner struct {
 	servicesDir      string
 	criticalServices map[string]bool
 	statefulVolumes  map[string]string
+	installedOnly    bool
 	runner           CommandRunner
 	registry         *RegistryClient
 }
@@ -236,6 +237,98 @@ func NewDockerScanner(servicesDir string, critical []string, stateful map[string
 		runner:           runner,
 		registry:         reg,
 	}
+}
+
+// SetInstalledOnly controls whether ScanDockerServices restricts scanning to
+// Compose services that have a container present on this host (`docker ps -a`).
+func (d *DockerScanner) SetInstalledOnly(v bool) {
+	d.installedOnly = v
+}
+
+type hostContainerIndex struct {
+	names          map[string]bool
+	composeTargets map[string]bool
+}
+
+func canonicalDirPaths(dir string) []string {
+	cleaned := filepath.Clean(dir)
+	var paths []string
+	add := func(p string) {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if p == "" || p == "." {
+			return
+		}
+		for _, existing := range paths {
+			if existing == p {
+				return
+			}
+		}
+		paths = append(paths, p)
+	}
+	add(cleaned)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		add(abs)
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			add(resolved)
+		}
+	}
+	return paths
+}
+
+func (idx *hostContainerIndex) hasRef(composeDir string, ref ComposeImageRef) bool {
+	if idx == nil {
+		return true
+	}
+	if ref.ContainerName != "" && idx.names[ref.ContainerName] {
+		return true
+	}
+	if ref.ServiceKey != "" {
+		for _, dir := range canonicalDirPaths(composeDir) {
+			if idx.composeTargets[dir+"\x00"+ref.ServiceKey] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *DockerScanner) listHostContainers(ctx context.Context) (*hostContainerIndex, error) {
+	if d.runner == nil {
+		return nil, nil
+	}
+	out, err := d.runner.Run(ctx, "docker", "ps", "-a", "--format", `{{.Names}}	{{.Label "com.docker.compose.project.working_dir"}}	{{.Label "com.docker.compose.service"}}`)
+	if err != nil {
+		return nil, fmt.Errorf("docker ps -a failed: %w", err)
+	}
+	idx := &hostContainerIndex{
+		names:          make(map[string]bool),
+		composeTargets: make(map[string]bool),
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) > 0 {
+			for _, rawName := range strings.Split(parts[0], ",") {
+				name := strings.TrimPrefix(strings.TrimSpace(rawName), "/")
+				if name != "" {
+					idx.names[name] = true
+				}
+			}
+		}
+		if len(parts) >= 3 {
+			workDir := strings.TrimSpace(parts[1])
+			svcKey := strings.TrimSpace(parts[2])
+			if workDir != "" && svcKey != "" {
+				for _, dir := range canonicalDirPaths(workDir) {
+					idx.composeTargets[dir+"\x00"+svcKey] = true
+				}
+			}
+		}
+	}
+	return idx, nil
 }
 
 func matchRepoDigest(digests []string, imageRef string) string {
@@ -387,7 +480,7 @@ func ResolveDockerReleaseNotesURL(imageRepo string, meta DockerImageMetadata) st
 		return "https://github.com/home-assistant/core/releases"
 	case "library/postgres":
 		return "https://www.postgresql.org/docs/release/"
-	case "portainer/portainer", "portainer/portainer-ee", "portainer/portainer-ce":
+	case "portainer/portainer", "portainer/portainer-ee", "portainer/portainer-ce", "portainer/agent":
 		return "https://github.com/portainer/portainer/releases"
 	case "jc21/nginx-proxy-manager":
 		return "https://github.com/NginxProxyManager/nginx-proxy-manager/releases"
@@ -433,6 +526,14 @@ func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.Manage
 			return nil, nil
 		}
 	}
+	var hostContainers *hostContainerIndex
+	if d.installedOnly && d.runner != nil {
+		idx, err := d.listHostContainers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		hostContainers = idx
+	}
 	entries, err := os.ReadDir(d.servicesDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -451,6 +552,9 @@ func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.Manage
 			continue
 		}
 		for _, ref := range refs {
+			if hostContainers != nil && !hostContainers.hasRef(dir, ref) {
+				continue
+			}
 			fullImage := ref.ImageRepo + ":" + ref.Tag
 			meta := d.InspectImageMetadata(ctx, ref.ContainerName, fullImage)
 			curDigest := meta.Digest

@@ -300,3 +300,69 @@ func TestRunOutputReportsSafeFailureReason(t *testing.T) {
 		})
 	}
 }
+
+func TestDockerScanner_InstalledOnlyFiltersByHostContainers(t *testing.T) {
+	servicesDir := t.TempDir()
+
+	writeCompose := func(name, content string) string {
+		dir := filepath.Join(servicesDir, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	writeCompose("portainer-agent", "services:\n  portainer-agent:\n    image: portainer/agent:2.43.0\n    container_name: portainer-agent\n")
+	tunnelDir := writeCompose("cloudflare-tunnel", "services:\n  cloudflare-tunnel:\n    image: cloudflare/cloudflared:latest\n")
+	writeCompose("auth", "services:\n  server:\n    image: ghcr.io/goauthentik/server:2025.2\n    container_name: authentik-server\n")
+
+	runner := &fakeRunner{
+		handler: func(name string, args ...string) ([]byte, error) {
+			if name == "docker" && len(args) == 1 && args[0] == "info" {
+				return []byte("ok"), nil
+			}
+			if name == "docker" && len(args) >= 3 && args[0] == "ps" && args[1] == "-a" {
+				// portainer-agent matched by container_name; cloudflare-tunnel matched by compose labels (even if stopped/auto-named).
+				return []byte("portainer-agent\t\t\ncloudflare-tunnel-cloudflare-tunnel-1\t" + tunnelDir + "\tcloudflare-tunnel\n"), nil
+			}
+			return nil, errors.New("not found")
+		},
+	}
+
+	// Default mode (installedOnly=false) scans all 3 compose directories.
+	allScanner := NewDockerScanner(servicesDir, nil, nil, runner, nil)
+	allItems, err := allScanner.ScanDockerServices(context.Background())
+	if err != nil {
+		t.Fatalf("ScanDockerServices (all) failed: %v", err)
+	}
+	if len(allItems) != 3 {
+		t.Fatalf("expected 3 items with installedOnly=false, got %d: %+v", len(allItems), allItems)
+	}
+
+	// installedOnly=true scans only containers present in `docker ps -a`.
+	filteredScanner := NewDockerScanner(servicesDir, nil, nil, runner, nil)
+	filteredScanner.SetInstalledOnly(true)
+	filteredItems, err := filteredScanner.ScanDockerServices(context.Background())
+	if err != nil {
+		t.Fatalf("ScanDockerServices (installedOnly) failed: %v", err)
+	}
+	if len(filteredItems) != 2 {
+		t.Fatalf("expected 2 items with installedOnly=true, got %d: %+v", len(filteredItems), filteredItems)
+	}
+	gotNames := map[string]string{}
+	for _, it := range filteredItems {
+		gotNames[it.Name] = it.ReleaseNotesURL
+	}
+	if gotNames["portainer-agent"] != "https://github.com/portainer/portainer/releases" {
+		t.Fatalf("expected portainer-agent release notes URL, got %q", gotNames["portainer-agent"])
+	}
+	if _, ok := gotNames["cloudflare-tunnel"]; !ok {
+		t.Fatalf("expected cloudflare-tunnel matched via compose labels, got %+v", gotNames)
+	}
+	if _, ok := gotNames["auth"]; ok {
+		t.Fatalf("expected non-installed service auth to be skipped, got %+v", gotNames)
+	}
+}

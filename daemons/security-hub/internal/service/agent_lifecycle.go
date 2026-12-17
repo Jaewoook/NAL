@@ -16,6 +16,14 @@ func systemdEnvPathForUnit(unitPath string) string {
 	if strings.Contains(unitPath, ".config/systemd/user") {
 		return filepath.Join(filepath.Dir(unitPath), "security-hub-agent.env")
 	}
+	dsmMarker := filepath.Join("usr", "local", "etc", "systemd", "system")
+	if idx := strings.Index(unitPath, dsmMarker); idx >= 0 {
+		prefix := unitPath[:idx]
+		if prefix == "" {
+			prefix = string(filepath.Separator)
+		}
+		return filepath.Join(prefix, "usr", "local", "etc", "security-hub", "agent.env")
+	}
 	return "/etc/security-hub/agent.env"
 }
 

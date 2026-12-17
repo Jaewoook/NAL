@@ -224,11 +224,14 @@ func (ds *DaemonScanner) systemdServiceStatus(ctx context.Context, unit string) 
 		userUnit = filepath.Join(ds.homeDir, ".config", "systemd", "user", unit)
 	}
 	for _, scope := range []struct {
-		user     bool
-		unitPath string
+		user      bool
+		unitPaths []string
 	}{
-		{false, filepath.Join(ds.systemRoot, "etc", "systemd", "system", unit)},
-		{true, userUnit},
+		{false, []string{
+			filepath.Join(ds.systemRoot, "etc", "systemd", "system", unit),
+			filepath.Join(ds.systemRoot, "usr", "local", "etc", "systemd", "system", unit),
+		}},
+		{true, []string{userUnit}},
 	} {
 		args := []string{"show", "--property=LoadState", "--property=ActiveState", unit}
 		if scope.user {
@@ -263,13 +266,19 @@ func (ds *DaemonScanner) systemdServiceStatus(ctx context.Context, unit string) 
 			default:
 				status = mergeServiceStatus(status, "unknown")
 			}
-		} else if scope.unitPath != "" {
-			if info, statErr := os.Stat(scope.unitPath); statErr == nil && info.Mode().IsRegular() {
-				observed := "unknown"
-				if loadState == "not-found" && activeState == "inactive" && ctx.Err() == nil {
-					observed = "stopped"
+		} else {
+			for _, unitPath := range scope.unitPaths {
+				if unitPath == "" {
+					continue
 				}
-				status = mergeServiceStatus(status, observed)
+				if info, statErr := os.Stat(unitPath); statErr == nil && info.Mode().IsRegular() {
+					observed := "unknown"
+					if loadState == "not-found" && activeState == "inactive" && ctx.Err() == nil {
+						observed = "stopped"
+					}
+					status = mergeServiceStatus(status, observed)
+					break
+				}
 			}
 		}
 	}

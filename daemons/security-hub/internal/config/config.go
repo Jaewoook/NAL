@@ -64,6 +64,7 @@ type ScannerConfig struct {
 	EoLWarningDays int    `yaml:"eol_warning_days"`
 	ServicesDir    string `yaml:"services_dir"`
 	DaemonsDir     string `yaml:"daemons_dir"`
+	InstalledOnly  bool   `yaml:"installed_only"`
 	OSVAPIURL      string `yaml:"osv_api_url"`
 	EoLAPIURL      string `yaml:"eol_api_url"`
 }
@@ -246,6 +247,7 @@ func ApplyEnvOverrides(cfg *Config) {
 	applyEnvString(&cfg.Database.DBUser, "SECURITY_HUB_DB_USER", "PG_USER")
 	applyEnvString(&cfg.Database.DBPass, "SECURITY_HUB_DB_PASS", "PG_PASS")
 	applyEnvString(&cfg.Database.DataDir, "SECURITY_HUB_DATA_DIR")
+	applyEnvBool(&cfg.Scanner.InstalledOnly, "SECURITY_HUB_SCANNER_INSTALLED_ONLY")
 
 	applyEnvString(&cfg.Notifications.Email.SMTPHost, "EMAIL_HOST", "SMTP_HOST")
 	applyEnvPositiveInt(&cfg.Notifications.Email.SMTPPort, "EMAIL_PORT", "SMTP_PORT")

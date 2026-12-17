@@ -1,8 +1,9 @@
 VERSION ?= $(shell date +%Y-%m-%d.%H.%M)
 AGENT_BINARY ?= security-hub
+AGENT_LINUX_AMD64_BINARY ?= build/security-hub-agent-linux-amd64
 LDFLAGS := -ldflags "-X github.com/jaewoook/security-hub/internal/version.BuildVersion=$(VERSION)"
 
-.PHONY: all build frontend daemon agent test
+.PHONY: all build frontend daemon agent agent-linux-amd64 test
 
 all: build
 
@@ -20,6 +21,10 @@ daemon:
 
 agent:
 	go build -tags agent $(LDFLAGS) -o "$(AGENT_BINARY)" ./cmd/security-hub
+
+agent-linux-amd64:
+	mkdir -p "$(dir $(AGENT_LINUX_AMD64_BINARY))"
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags agent $(LDFLAGS) -o "$(AGENT_LINUX_AMD64_BINARY)" ./cmd/security-hub
 
 test: frontend
 	go test -race -count=1 ./...

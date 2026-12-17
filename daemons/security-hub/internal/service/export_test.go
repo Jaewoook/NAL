@@ -17,3 +17,13 @@ func SetResolveAdvertiseURLForTest(fn func(*config.Config) string) func() {
 		resolveAdvertiseURLFn = prev
 	}
 }
+
+// DefaultAgentSystemdPathForRootForTest exposes DSM/Linux systemd path selection to external package tests.
+func DefaultAgentSystemdPathForRootForTest(root string, euid int) string {
+	return defaultAgentSystemdPathForRoot(root, euid)
+}
+
+// SystemdEnvPathForUnitForTest exposes systemd env path resolution to external package tests.
+func SystemdEnvPathForUnitForTest(unitPath string) string {
+	return systemdEnvPathForUnit(unitPath)
+}

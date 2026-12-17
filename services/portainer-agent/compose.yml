@@ -1,0 +1,10 @@
+services:
+  portainer-agent:
+    image: portainer/agent:2.43.0
+    container_name: portainer-agent
+    restart: unless-stopped
+    ports:
+      - "9001:9001"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${DOCKER_VOLUMES_PATH:-/volume2/@docker/volumes}:/var/lib/docker/volumes
