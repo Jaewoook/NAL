@@ -181,6 +181,11 @@ export const hubApi = {
     method: 'DELETE',
     params: { name },
   }),
-  taskStreamUrl: (taskId: string) => `/api/tasks/${encodeURIComponent(taskId)}/stream`,
+  taskStreamUrl: (taskId: string, afterSeq?: number) => {
+    const base = `/api/tasks/${encodeURIComponent(taskId)}/stream`;
+    return afterSeq && afterSeq > 0
+      ? `${base}?after_seq=${encodeURIComponent(String(afterSeq))}`
+      : base;
+  },
   taskDownloadUrl: (taskId: string) => `/api/tasks/${encodeURIComponent(taskId)}/download`,
 };

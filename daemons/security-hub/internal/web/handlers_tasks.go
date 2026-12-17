@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jaewoook/security-hub/internal/auth"
+	"github.com/jaewoook/security-hub/internal/models"
 )
 
 func (s *Server) handleTasksList(w http.ResponseWriter, r *http.Request) {
@@ -67,6 +69,28 @@ func (s *Server) handleTaskDetailOrStream(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func parseAfterSeq(r *http.Request) int {
+	for _, raw := range []string{r.URL.Query().Get("after_seq"), r.Header.Get("Last-Event-ID")} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if seq, err := strconv.Atoi(raw); err == nil && seq > 0 {
+			return seq
+		}
+	}
+	return 0
+}
+
+func writeSSELogLine(w http.ResponseWriter, line models.TaskLogLine) {
+	raw, _ := json.Marshal(line)
+	if line.Seq > 0 {
+		_, _ = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", line.Seq, string(raw))
+		return
+	}
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", string(raw))
+}
+
 func (s *Server) streamTaskLogsSSE(w http.ResponseWriter, r *http.Request, taskID string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -92,13 +116,18 @@ func (s *Server) streamTaskLogsSSE(w http.ResponseWriter, r *http.Request, taskI
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	lastSentSeq := 0
-	for _, line := range existingLogs {
-		raw, _ := json.Marshal(line)
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", string(raw))
+	lastSentSeq := parseAfterSeq(r)
+	send := func(line models.TaskLogLine) {
+		if line.Seq > 0 && line.Seq <= lastSentSeq {
+			return
+		}
+		writeSSELogLine(w, line)
 		if line.Seq > lastSentSeq {
 			lastSentSeq = line.Seq
 		}
+	}
+	for _, line := range existingLogs {
+		send(line)
 	}
 	flusher.Flush()
 
@@ -121,22 +150,30 @@ func (s *Server) streamTaskLogsSSE(w http.ResponseWriter, r *http.Request, taskI
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
 		case line, ok := <-ch:
-			if !ok {
-				curTask, _, _ := s.store.GetTaskWithLogs(r.Context(), taskID)
-				status := "succeeded"
-				if curTask != nil {
-					status = curTask.Status
+			// A full subscriber channel drops messages. Replay from the store
+			// before advancing past a gap, and drain the tail at completion.
+			if !ok || (line.Seq > lastSentSeq && line.Seq-lastSentSeq > 1) {
+				curTask, logs, err := s.store.GetTaskWithLogs(r.Context(), taskID)
+				if err != nil || curTask == nil {
+					if !ok {
+						// FinishTask closed the subscription. Refresh the dashboard
+						// without inventing a successful final status.
+						_, _ = fmt.Fprint(w, "event: done\ndata: \"unknown\"\n\n")
+						flusher.Flush()
+					}
+					return
 				}
-				_, _ = fmt.Fprintf(w, "event: done\ndata: %q\n\n", status)
-				flusher.Flush()
-				return
+				for _, pending := range logs {
+					send(pending)
+				}
+				if !ok {
+					_, _ = fmt.Fprintf(w, "event: done\ndata: %q\n\n", curTask.Status)
+					flusher.Flush()
+					return
+				}
 			}
-			if line.Seq <= lastSentSeq {
-				continue
-			}
-			lastSentSeq = line.Seq
-			raw, _ := json.Marshal(line)
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", string(raw))
+
+			send(line)
 			flusher.Flush()
 		}
 	}

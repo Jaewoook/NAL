@@ -83,7 +83,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ request, onConfirm, on
                 />
                 <span>
                   <strong>Run Pre-Update Volume Backup</strong> (
-                  <code>./batch/backup-volumes.sh</code>)
+                  <code>./batch/backup-volumes.sh</code> or local fallback)
                 </span>
               </label>
             </div>

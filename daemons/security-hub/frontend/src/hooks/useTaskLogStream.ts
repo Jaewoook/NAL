@@ -3,6 +3,9 @@ import { subscribeTaskSSE } from '../lib/sse';
 import type { RenderedLogEntry } from '../types';
 
 export const MAX_TASK_LOG_LINES = 2000;
+export const TASK_STREAM_MAX_RETRIES = 20;
+
+export type TaskStreamStatus = 'idle' | 'live' | 'reconnecting' | 'disconnected';
 
 function appendBoundedLogEntry(
   prev: RenderedLogEntry[],
@@ -30,7 +33,9 @@ export function useTaskLogStream({
 }: UseTaskLogStreamOptions) {
   const [activeTaskId, setActiveTaskId] = useState('');
   const [taskLogLines, setTaskLogLines] = useState<RenderedLogEntry[]>([]);
+  const [streamStatus, setStreamStatus] = useState<TaskStreamStatus>('idle');
   const activeTaskSubRef = useRef<{ close: () => void } | null>(null);
+  const cursor = useRef({ taskId: '', seq: 0 });
   const logSeqRef = useRef(0);
 
   const closeTaskStream = useCallback(() => {
@@ -42,8 +47,10 @@ export function useTaskLogStream({
 
   const resetTaskLogs = useCallback(() => {
     closeTaskStream();
+    cursor.current = { taskId: '', seq: 0 };
     setActiveTaskId('');
     setTaskLogLines([]);
+    setStreamStatus('idle');
   }, [closeTaskStream]);
 
   useEffect(() => closeTaskStream, [closeTaskStream]);
@@ -58,13 +65,30 @@ export function useTaskLogStream({
     (taskId: string) => {
       closeTaskStream();
       const epoch = authEpochRef.current;
-      setActiveTaskId(taskId);
-      setTaskLogLines([]);
+      const resume = cursor.current.taskId === taskId;
+      if (!resume) {
+        cursor.current = { taskId, seq: 0 };
+        setActiveTaskId(taskId);
+        setTaskLogLines([]);
+      }
+      setStreamStatus(resume ? 'reconnecting' : 'live');
 
       const sub = subscribeTaskSSE({
         taskId,
+        afterSeq: cursor.current.seq,
         isValidEpoch: () => epoch === authEpochRef.current,
-        onMessage: (event) => {
+        maxRetries: TASK_STREAM_MAX_RETRIES,
+        baseRetryDelayMs: 1000,
+        maxRetryDelayMs: 4000,
+        onOpen: () => {
+          setStreamStatus('live');
+        },
+        onReconnecting: () => {
+          setStreamStatus('reconnecting');
+        },
+        onMessage: (event, seq) => {
+          if (seq) cursor.current.seq = seq;
+          setStreamStatus('live');
           logSeqRef.current += 1;
           const entryKey = `${taskId}-${logSeqRef.current}`;
           if (event.kind === 'structured') {
@@ -86,12 +110,15 @@ export function useTaskLogStream({
           if (activeTaskSubRef.current === sub) {
             activeTaskSubRef.current = null;
           }
+          setStreamStatus('idle');
           void refreshDashboard();
         },
         onError: () => {
           if (activeTaskSubRef.current === sub) {
             activeTaskSubRef.current = null;
           }
+          setStreamStatus('disconnected');
+          void refreshDashboard();
         },
       });
       activeTaskSubRef.current = sub;
@@ -102,6 +129,7 @@ export function useTaskLogStream({
   return {
     activeTaskId,
     taskLogLines,
+    streamStatus,
     streamTaskLogs,
     resetTaskLogs,
   };

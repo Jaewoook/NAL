@@ -254,3 +254,49 @@ func TestDaemonScanner_ServerMonitorRootLaunchDaemonFallback(t *testing.T) {
 		t.Fatalf("expected user LaunchAgent fallback to detect running server-monitor 2026-11-27.16.25, got %+v", found)
 	}
 }
+
+func TestOSCommandRunner_WithCommandEnv(t *testing.T) {
+	t.Setenv("NAL_BACKUP_REMOTE", "inherited:default")
+	ctx := WithCommandEnv(context.Background(), map[string]string{
+		"NAL_BACKUP_REMOTE": "b2:test-bucket/nal",
+	})
+	runner := NewOSCommandRunner()
+	out, err := runner.Run(ctx, "/bin/sh", "-c", `printf "%s" "$NAL_BACKUP_REMOTE"`)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if string(out) != "b2:test-bucket/nal" {
+		t.Fatalf("expected NAL_BACKUP_REMOTE propagated to child command, got %q", string(out))
+	}
+
+	var streamed []string
+	_, err = runner.RunStreaming(ctx, func(stream, line string) {
+		streamed = append(streamed, stream+":"+line)
+	}, "/bin/sh", "-c", `printf "%s\n" "$NAL_BACKUP_REMOTE"`)
+	if err != nil {
+		t.Fatalf("RunStreaming failed: %v", err)
+	}
+	if len(streamed) != 1 || streamed[0] != "stdout:b2:test-bucket/nal" {
+		t.Fatalf("expected streamed output with NAL_BACKUP_REMOTE, got %v", streamed)
+	}
+}
+
+func TestOSCommandRunner_OutputSeparatesArchiveFromDiagnostics(t *testing.T) {
+	var out strings.Builder
+	err := NewOSCommandRunner().RunOutput(context.Background(), &out, "/bin/sh", "-c", `printf 'archive\000bytes'; printf 'diagnostic' >&2`)
+	if err != nil || out.String() != "archive\x00bytes" {
+		t.Fatalf("unexpected archive bytes %q, err %v", out.String(), err)
+	}
+}
+
+func TestRunOutputReportsSafeFailureReason(t *testing.T) {
+	for _, reason := range []string{"permission denied", "pull access denied", "required variable", "invalid YAML"} {
+		t.Run(reason, func(t *testing.T) {
+			var out strings.Builder
+			err := NewOSCommandRunner().RunOutput(context.Background(), &out, "/bin/sh", "-c", `printf 'binary'; printf '%10000s' 'noise' >&2; printf '%s: sensitive-fixture' "$1" >&2; exit 1`, "test", reason)
+			if err == nil || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "sensitive-fixture") || len(err.Error()) > 512 || out.String() != "binary" {
+				t.Fatalf("unsafe or missing diagnostic %v, stdout %q", err, out.String())
+			}
+		})
+	}
+}

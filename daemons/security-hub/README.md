@@ -97,6 +97,28 @@ Start with the [Hub template](./config.hub.example.yml) or [Agent template](./co
 | Session signing key | `SESSION_SECRET` / `NEXTAUTH_SECRET` |
 | PostgreSQL database, user, and password | `SECURITY_HUB_DB_NAME`, `SECURITY_HUB_DB_USER`, `SECURITY_HUB_DB_PASS` (aliases `PG_DB`, `PG_USER`, `PG_PASS`) |
 | Local data and log spool | `SECURITY_HUB_DATA_DIR` (default `data`) |
+| Pre-update volume backup destination | `SECURITY_HUB_BACKUP_REMOTE` / `NAL_BACKUP_REMOTE`, `SECURITY_HUB_BACKUP_EXCLUDE` / `NAL_BACKUP_EXCLUDE`, `SECURITY_HUB_BACKUP_LOCAL_DIR` |
+
+### Pre-update volume backups
+
+Configure the node running the update. `updater.stateful_volumes` maps a project directory to space-separated Docker volume names. An explicit list takes precedence over discovery. For existing nginx-proxy configurations, include both `nginx_proxy_data nginx_proxy_letsencrypt` to protect certificates as well as application data.
+
+Without an explicit list, Security Hub uses the selected service's named mounts from the resolved Compose project. Bind mounts and anonymous volumes are outside this backup. `updater.backup_exclude` removes exact, space-separated Docker volume names from both destinations. For a Compose key `data` resolved to `app_data`, exclude `app_data`. An empty selection skips backup. A failed lookup or backup of a required volume stops the update.
+
+Set `updater.backup_remote` to an rclone destination for off-host backups. A remote failure aborts the update. With no remote, the daemon saves private, verified archives under `updater.backup_local_dir` (default `<database.data_dir>/backups`). Use a dedicated directory owned by the daemon with mode `0700`. The local helper uses `alpine:3.23` with a five-minute limit per volume. Preload that tag on hosts without registry access. Backups reserve at least one third of the remaining task deadline for the update. These live filesystem archives do not guarantee database consistency or protect against loss of the host. Use application-specific backups where needed.
+
+**Restore a trusted local archive** into a fresh volume on the same Docker host. Substitute the exact archive path from the task log. Check the extracted data before switching the service to the recovered volume through its normal deployment procedure. The batch restore script expects an rclone destination.
+
+```sh
+archive=/absolute/path/to/backup.tar.gz
+gzip -t "$archive" &&
+  tar -tzf "$archive" >/dev/null &&
+  recovered=$(docker volume create) &&
+  printf 'Recovery volume %s\n' "$recovered" &&
+  docker run --rm -i -v "$recovered:/volume" alpine:3.23 tar xzf - -C /volume < "$archive"
+```
+
+**Retention** is manual. Monitor free space on the update node, keep a tested recovery copy off-host, and remove superseded archives only after verifying the replacements. Security Hub does not prune these files.
 
 ### Optional integrations
 
