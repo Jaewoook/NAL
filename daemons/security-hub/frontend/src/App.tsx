@@ -168,6 +168,7 @@ export const App: React.FC = () => {
                 tasks={dashboard.dashboardData?.recent_tasks || []}
                 activeTaskId={taskLogStream.activeTaskId}
                 logs={taskLogStream.taskLogLines}
+                streamStatus={taskLogStream.streamStatus}
                 onSelectTask={taskLogStream.streamTaskLogs}
               />
             ) : (

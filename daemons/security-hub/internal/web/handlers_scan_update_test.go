@@ -671,3 +671,135 @@ func TestServer_SingleNodeScanAndDashboardScanningNodes(t *testing.T) {
 		}
 	}
 }
+
+func TestServer_SSETaskStream_EmitsIDAndResumesAfterSeqOrLastEventID(t *testing.T) {
+	srv, sessionCookie, store, _ := setupTestHubServer(t)
+	ctx := context.Background()
+	h := srv.Handler()
+
+	task, err := store.CreateTask(ctx, &models.Task{
+		TaskType:   "docker_update",
+		TargetType: "docker",
+		TargetName: "nginx-proxy",
+		Status:     "running",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = store.AppendTaskLog(ctx, task.ID, "info", "line one")
+	_, _ = store.AppendTaskLog(ctx, task.ID, "stderr", "Container nginx-proxy Recreate")
+	_, _ = store.AppendTaskLog(ctx, task.ID, "info", "Service nginx-proxy updated and healthy")
+	_ = store.FinishTask(ctx, task.ID, "succeeded", "")
+
+	// 1. Full stream includes id: 1, id: 2, id: 3 and event: done
+	fullReq := httptest.NewRequest(http.MethodGet, "/api/tasks/"+task.ID+"/stream", nil)
+	fullReq.AddCookie(sessionCookie)
+	fullW := httptest.NewRecorder()
+	h.ServeHTTP(fullW, fullReq)
+	fullBody := fullW.Body.String()
+	for _, want := range []string{"id: 1\n", "id: 2\n", "id: 3\n", "line one", "Service nginx-proxy updated and healthy", "event: done"} {
+		if !strings.Contains(fullBody, want) {
+			t.Fatalf("expected full SSE stream to contain %q, got:\n%s", want, fullBody)
+		}
+	}
+
+	// 2. Resuming with ?after_seq=2 skips seq 1 & 2 and streams only seq 3 + done
+	resumeQueryReq := httptest.NewRequest(http.MethodGet, "/api/tasks/"+task.ID+"/stream?after_seq=2", nil)
+	resumeQueryReq.AddCookie(sessionCookie)
+	resumeQueryW := httptest.NewRecorder()
+	h.ServeHTTP(resumeQueryW, resumeQueryReq)
+	resumeQueryBody := resumeQueryW.Body.String()
+	if strings.Contains(resumeQueryBody, "line one") || strings.Contains(resumeQueryBody, "Container nginx-proxy Recreate") {
+		t.Fatalf("expected ?after_seq=2 to skip already-received lines, got:\n%s", resumeQueryBody)
+	}
+	if !strings.Contains(resumeQueryBody, "id: 3\n") || !strings.Contains(resumeQueryBody, "Service nginx-proxy updated and healthy") || !strings.Contains(resumeQueryBody, "event: done") {
+		t.Fatalf("expected ?after_seq=2 to include remaining line and done, got:\n%s", resumeQueryBody)
+	}
+
+	// 3. Resuming with Last-Event-ID header also skips earlier lines
+	resumeHeaderReq := httptest.NewRequest(http.MethodGet, "/api/tasks/"+task.ID+"/stream", nil)
+	resumeHeaderReq.AddCookie(sessionCookie)
+	resumeHeaderReq.Header.Set("Last-Event-ID", "2")
+	resumeHeaderW := httptest.NewRecorder()
+	h.ServeHTTP(resumeHeaderW, resumeHeaderReq)
+	resumeHeaderBody := resumeHeaderW.Body.String()
+	if strings.Contains(resumeHeaderBody, "line one") || strings.Contains(resumeHeaderBody, "Container nginx-proxy Recreate") {
+		t.Fatalf("expected Last-Event-ID: 2 to skip already-received lines, got:\n%s", resumeHeaderBody)
+	}
+	if !strings.Contains(resumeHeaderBody, "id: 3\n") || !strings.Contains(resumeHeaderBody, "Service nginx-proxy updated and healthy") {
+		t.Fatalf("expected Last-Event-ID: 2 to include line 3, got:\n%s", resumeHeaderBody)
+	}
+}
+
+type taskFlushRecorder struct {
+	*httptest.ResponseRecorder
+	onFlush func()
+}
+
+func (w *taskFlushRecorder) Flush() { w.ResponseRecorder.Flush(); w.onFlush() }
+
+func TestServer_SSETaskStream_BackfillsBeforeLaterLiveLine(t *testing.T) {
+	srv, _, store, _ := setupTestHubServer(t)
+	ctx := context.Background()
+	task, err := store.CreateTask(ctx, &models.Task{Status: "running", TaskType: "docker_update"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &taskFlushRecorder{ResponseRecorder: httptest.NewRecorder()}
+	flushes := 0
+	w.onFlush = func() {
+		flushes++
+		switch flushes {
+		case 1:
+			// Stall the reader long enough to overflow the 128-entry subscriber buffer.
+			for i := 0; i < 129; i++ {
+				if _, err := store.AppendTaskLog(ctx, task.ID, "info", "burst"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		case 2:
+			if _, err := store.AppendTaskLog(ctx, task.ID, "info", "after gap"); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.FinishTask(ctx, task.ID, "succeeded", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	srv.streamTaskLogsSSE(w, httptest.NewRequest("GET", "/stream?after_seq=0", nil), task.ID)
+	body := w.Body.String()
+	if strings.Count(body, "id: ") != 130 || !strings.Contains(body, "id: 129\n") || strings.Index(body, "id: 129\n") > strings.Index(body, "id: 130\n") || !strings.Contains(body, "event: done") {
+		t.Fatalf("missing or reordered events, delivered %d", strings.Count(body, "id: "))
+	}
+}
+
+type unreadableFinishedTaskStore struct{ db.Store }
+
+func (s unreadableFinishedTaskStore) GetTaskWithLogs(ctx context.Context, id string) (*models.Task, []models.TaskLogLine, error) {
+	task, logs, err := s.Store.GetTaskWithLogs(ctx, id)
+	if task != nil && task.Status != "running" {
+		return nil, nil, context.DeadlineExceeded
+	}
+	return task, logs, err
+}
+
+func TestServer_SSETaskStream_ClosedWithUnavailableStatus(t *testing.T) {
+	srv, _, store, _ := setupTestHubServer(t)
+	srv.store = unreadableFinishedTaskStore{store}
+	ctx := context.Background()
+	task, err := store.CreateTask(ctx, &models.Task{Status: "running", TaskType: "docker_update"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &taskFlushRecorder{ResponseRecorder: httptest.NewRecorder()}
+	w.onFlush = func() {
+		w.onFlush = func() {}
+		if err := store.FinishTask(ctx, task.ID, "failed", "failed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv.streamTaskLogsSSE(w, httptest.NewRequest("GET", "/stream", nil), task.ID)
+	if !strings.Contains(w.Body.String(), "event: done\ndata: \"unknown\"") {
+		t.Fatalf("incorrect completion event %q", w.Body.String())
+	}
+}

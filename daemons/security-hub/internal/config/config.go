@@ -78,6 +78,9 @@ type GitBotConfig struct {
 
 type UpdaterConfig struct {
 	BatchDir              string            `yaml:"batch_dir"`
+	BackupRemote          string            `yaml:"backup_remote"`
+	BackupExclude         string            `yaml:"backup_exclude"`
+	BackupLocalDir        string            `yaml:"backup_local_dir"`
 	DeadManTimeoutSeconds int               `yaml:"deadman_timeout_seconds"`
 	CriticalServices      []string          `yaml:"critical_services"`
 	StatefulVolumes       map[string]string `yaml:"stateful_volumes"`
@@ -159,7 +162,7 @@ func DefaultConfig() *Config {
 				"db":          "nal_main_db",
 				"dns":         "nal_dns_config",
 				"iot":         "nal_ha_config",
-				"nginx-proxy": "nginx_proxy_data",
+				"nginx-proxy": "nginx_proxy_data nginx_proxy_letsencrypt",
 			},
 			Git: GitBotConfig{
 				Enabled:  true,
@@ -253,6 +256,10 @@ func ApplyEnvOverrides(cfg *Config) {
 		cfg.Notifications.Email.Enabled = true
 	}
 	applyEnvBool(&cfg.Notifications.Email.Enabled, "EMAIL_ENABLED")
+
+	applyEnvString(&cfg.Updater.BackupRemote, "SECURITY_HUB_BACKUP_REMOTE", "NAL_BACKUP_REMOTE")
+	applyEnvString(&cfg.Updater.BackupExclude, "SECURITY_HUB_BACKUP_EXCLUDE", "NAL_BACKUP_EXCLUDE")
+	applyEnvString(&cfg.Updater.BackupLocalDir, "SECURITY_HUB_BACKUP_LOCAL_DIR")
 
 	applyEnvBool(&cfg.Updater.Git.Enabled, "SECURITY_HUB_GIT_COMMIT_ENABLED", "GIT_BOT_ENABLED")
 	applyEnvString(&cfg.Updater.Git.BotName, "SECURITY_HUB_GIT_BOT_NAME", "GIT_BOT_NAME")

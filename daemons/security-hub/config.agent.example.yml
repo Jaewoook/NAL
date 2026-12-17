@@ -21,4 +21,9 @@ scanner:
 
 updater:
   batch_dir: "../../batch"
+  backup_remote: ""
+  # Space-separated Docker volume names to omit from remote and local backups.
+  backup_exclude: ""
+  # Defaults to <database.data_dir>/backups. See README for manual restore and cleanup.
+  backup_local_dir: ""
   deadman_timeout_seconds: 60

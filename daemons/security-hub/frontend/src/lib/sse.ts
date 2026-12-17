@@ -35,48 +35,130 @@ export function parseTaskStreamMessage(raw: unknown): ParsedTaskStreamEvent {
 export interface SubscribeTaskSSEOptions {
   taskId: string;
   isValidEpoch: () => boolean;
-  onMessage: (event: ParsedTaskStreamEvent) => void;
+  afterSeq?: number;
+  onMessage: (event: ParsedTaskStreamEvent, seq?: number) => void;
+  onOpen?: () => void;
+  onReconnecting?: (attempt: number, maxAttempts: number) => void;
   onDone?: () => void;
   onError?: () => void;
+  maxRetries?: number;
+  baseRetryDelayMs?: number;
+  maxRetryDelayMs?: number;
+}
+
+function parsePositiveSeq(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+    return raw;
+  }
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+    const n = Number.parseInt(raw.trim(), 10);
+    if (Number.isSafeInteger(n) && n > 0) return n;
+  }
+  return 0;
 }
 
 /**
- * Opens a managed `EventSource` subscription for a task log stream and returns an idempotent close handle.
+ * Opens a managed `EventSource` subscription for a task log stream with optional
+ * resumable reconnection (`?after_seq=`) and returns an idempotent close handle.
  */
 export function subscribeTaskSSE({
   taskId,
   isValidEpoch,
   onMessage,
+  onOpen,
+  onReconnecting,
   onDone,
   onError,
+  afterSeq = 0,
+  maxRetries = 0,
+  baseRetryDelayMs = 1000,
+  maxRetryDelayMs = 4000,
 }: SubscribeTaskSSEOptions): { close: () => void } {
   let closed = false;
-  const es = new EventSource(hubApi.taskStreamUrl(taskId));
+  // A manual reconnect starts a fresh subscription and retry budget.
+  let retries = 0;
+  let lastSeq = parsePositiveSeq(afterSeq);
+  let currentEs: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearReconnectTimer = () => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  };
+
+  const closeCurrentEs = () => {
+    if (currentEs) {
+      currentEs.close();
+      currentEs = null;
+    }
+  };
 
   const close = () => {
     if (closed) return;
     closed = true;
-    es.close();
+    clearReconnectTimer();
+    closeCurrentEs();
   };
 
-  es.onmessage = (e: MessageEvent) => {
-    if (closed || !isValidEpoch()) return;
-    onMessage(parseTaskStreamMessage(e.data));
+  const openStream = () => {
+    if (closed || !isValidEpoch()) {
+      close();
+      return;
+    }
+    closeCurrentEs();
+    const es = new EventSource(hubApi.taskStreamUrl(taskId, lastSeq > 0 ? lastSeq : undefined));
+    currentEs = es;
+
+    es.onopen = () => {
+      if (closed || currentEs !== es || !isValidEpoch()) return;
+      onOpen?.();
+    };
+
+    es.onmessage = (e: MessageEvent) => {
+      if (closed || currentEs !== es || !isValidEpoch()) return;
+      const parsed = parseTaskStreamMessage(e.data);
+      const seq =
+        (parsed.kind === 'structured' ? parsePositiveSeq(parsed.payload.seq) : 0) ||
+        parsePositiveSeq(e.lastEventId);
+      if (seq > 0) {
+        if (seq <= lastSeq) return;
+        lastSeq = seq;
+      }
+      onMessage(parsed, seq);
+    };
+
+    es.addEventListener('done', () => {
+      if (closed || currentEs !== es) return;
+      close();
+      if (!isValidEpoch()) return;
+      onDone?.();
+    });
+
+    es.onerror = () => {
+      if (closed || currentEs !== es) return;
+      closeCurrentEs();
+      if (!isValidEpoch()) {
+        close();
+        return;
+      }
+      if (retries < maxRetries) {
+        retries += 1;
+        const delay = Math.min(baseRetryDelayMs * 2 ** (retries - 1), maxRetryDelayMs);
+        onReconnecting?.(retries, maxRetries);
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          openStream();
+        }, delay);
+        return;
+      }
+      close();
+      onError?.();
+    };
   };
 
-  es.addEventListener('done', () => {
-    if (closed) return;
-    close();
-    if (!isValidEpoch()) return;
-    onDone?.();
-  });
-
-  es.onerror = () => {
-    if (closed) return;
-    close();
-    if (!isValidEpoch()) return;
-    onError?.();
-  };
+  openStream();
 
   return { close };
 }

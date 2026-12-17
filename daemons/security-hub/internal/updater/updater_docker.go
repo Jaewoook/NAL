@@ -1,10 +1,17 @@
 package updater
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -93,7 +100,7 @@ func (m *Manager) runDockerUpdate(ctx context.Context, taskID string, req Update
 	m.logStep(ctx, taskID, "info", fmt.Sprintf("Snapshot saved: version=%s digest=%s", snap.PreviousVersion, snap.PreviousDigest))
 
 	// Step 2: Optional Pre-Update Volume Backup
-	if err := m.runPreUpdateBackup(ctx, taskID, req.RunBackup, batchDir, statefulVolumes[svcName]); err != nil {
+	if err := m.runPreUpdateBackup(ctx, taskID, req.RunBackup, batchDir, composeDir, ref.ServiceKey, statefulVolumes[svcName]); err != nil {
 		return err
 	}
 
@@ -157,21 +164,247 @@ func (m *Manager) runDockerUpdate(ctx context.Context, taskID string, req Update
 	return nil
 }
 
-func (m *Manager) runPreUpdateBackup(ctx context.Context, taskID string, runBackup bool, batchDir, volName string) error {
+var dockerVolumeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+// Use the same project as compose up. Only the target service's named mounts
+// are eligible. Never log the resolved Compose model, which can contain secrets.
+func (m *Manager) composeBackupVolumes(ctx context.Context, dir, service string) ([]string, error) {
+	runner, ok := m.runner.(scanner.OutputCommandRunner)
+	if !ok {
+		return nil, errors.New("runner cannot read Compose output")
+	}
+	var buf bytes.Buffer
+	if err := runner.RunOutput(ctx, &buf, "docker", "compose", "--project-directory", dir, "config", "--format", "json"); err != nil {
+		return nil, fmt.Errorf("resolve Compose volumes for %s: %w", service, err)
+	}
+	var project struct {
+		Services map[string]struct {
+			Volumes []struct{ Type, Source string }
+		}
+		Volumes map[string]struct{ Name string }
+	}
+	if err := json.Unmarshal(buf.Bytes(), &project); err != nil {
+		return nil, errors.New("invalid resolved Compose configuration")
+	}
+	svc, ok := project.Services[service]
+	if !ok {
+		return nil, fmt.Errorf("service %q missing from resolved Compose configuration", service)
+	}
+	var targets []string
+	for _, mount := range svc.Volumes {
+		if mount.Type != "volume" || mount.Source == "" {
+			continue
+		}
+		name := project.Volumes[mount.Source].Name
+		if name == "" {
+			return nil, fmt.Errorf("cannot resolve named volume %q", mount.Source)
+		}
+		targets = append(targets, name)
+	}
+	return targets, nil
+}
+
+func (m *Manager) resolveBackupVolumes(ctx context.Context, dir, service, configured, exclude string) ([]string, error) {
+	names := strings.Fields(configured)
+	if len(names) == 0 {
+		var err error
+		names, err = m.composeBackupVolumes(ctx, dir, service)
+		if err != nil {
+			return nil, err
+		}
+	}
+	skip := make(map[string]bool)
+	for _, v := range strings.Fields(exclude) {
+		skip[v] = true
+	}
+	var targets []string
+	for _, name := range names {
+		if !dockerVolumeName.MatchString(name) {
+			return nil, fmt.Errorf("invalid or unresolved volume name %q", name)
+		}
+		if !skip[name] {
+			targets = append(targets, name)
+			skip[name] = true
+		}
+	}
+	return targets, nil
+}
+
+func verifyGzipTarArchive(path string) (int64, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	if st.Size() == 0 {
+		return 0, errors.New("archive is empty")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return 0, fmt.Errorf("invalid gzip header: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	hasEntry := false
+	for {
+		_, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return 0, fmt.Errorf("corrupt tar entry: %w", err)
+		}
+		hasEntry = true
+		if _, err := io.Copy(io.Discard, tr); err != nil {
+			return 0, fmt.Errorf("corrupt tar payload: %w", err)
+		}
+	}
+	if !hasEntry {
+		return 0, errors.New("archive has no tar entries")
+	}
+	if _, err := io.Copy(io.Discard, gz); err != nil {
+		return 0, fmt.Errorf("corrupt gzip trailer: %w", err)
+	}
+	return st.Size(), nil
+}
+
+func (m *Manager) resolveBackupSettings() (remote, exclude, localDir string) {
+	if m.cfg != nil {
+		remote = strings.TrimSpace(m.cfg.Updater.BackupRemote)
+		exclude = strings.TrimSpace(m.cfg.Updater.BackupExclude)
+		localDir = strings.TrimSpace(m.cfg.Updater.BackupLocalDir)
+		if localDir == "" && strings.TrimSpace(m.cfg.Database.DataDir) != "" {
+			localDir = filepath.Join(strings.TrimSpace(m.cfg.Database.DataDir), "backups")
+		}
+	}
+	if remote == "" {
+		remote = strings.TrimSpace(os.Getenv("NAL_BACKUP_REMOTE"))
+	}
+	if exclude == "" {
+		exclude = strings.TrimSpace(os.Getenv("NAL_BACKUP_EXCLUDE"))
+	}
+	if localDir == "" {
+		localDir = filepath.Join("data", "backups")
+	}
+	return remote, exclude, localDir
+}
+
+func (m *Manager) runPreUpdateBackup(ctx context.Context, taskID string, runBackup bool, batchDir, composeDir, service, configured string) error {
 	if !runBackup {
 		m.logStep(ctx, taskID, "info", "STEP 2/6: Pre-update volume backup skipped.")
 		return nil
 	}
-	backupScript := filepath.Join(batchDir, "backup-volumes.sh")
-	var args []string
-	if volName != "" {
-		args = append(args, volName)
+
+	// Keep at least a third of the remaining task time for the pull, recreation
+	// and health check, even when backing up multiple volumes.
+	if deadline, ok := ctx.Deadline(); ok {
+		reserve := max(time.Minute, time.Until(deadline)/3)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
+		defer cancel()
+		if ctx.Err() != nil {
+			return m.failTask(ctx, taskID, "insufficient time remaining for pre-update backup")
+		}
 	}
-	m.logStep(ctx, taskID, "info", fmt.Sprintf("STEP 2/6: Running pre-update volume backup (%s %s)...", backupScript, volName))
-	_, bErr := m.runLoggedCommand(ctx, taskID, backupScript, args...)
-	if bErr != nil {
-		return m.failTask(ctx, taskID, "pre-update volume backup failed, aborting update: %v", bErr)
+	backupRemote, backupExclude, backupLocalDir := m.resolveBackupSettings()
+	targetVols, err := m.resolveBackupVolumes(ctx, composeDir, service, configured, backupExclude)
+	if err != nil {
+		return m.failTask(ctx, taskID, "pre-update volume backup failed, aborting update: %v", err)
 	}
+	// The batch script interprets an empty argument list as every volume on the host.
+	if len(targetVols) == 0 {
+		m.logStep(ctx, taskID, "info", fmt.Sprintf("STEP 2/6: No eligible named volumes for %s after exclusions. Skipping backup.", service))
+		return nil
+	}
+	if backupRemote != "" {
+		backupScript := filepath.Join(batchDir, "backup-volumes.sh")
+		extraEnv := map[string]string{
+			"NAL_BACKUP_REMOTE": backupRemote,
+		}
+		if backupExclude != "" {
+			extraEnv["NAL_BACKUP_EXCLUDE"] = backupExclude
+		}
+		backupCtx := scanner.WithCommandEnv(ctx, extraEnv)
+		m.logStep(ctx, taskID, "info", fmt.Sprintf("STEP 2/6: Running remote pre-update volume backup for %s...", strings.Join(targetVols, ", ")))
+		_, bErr := m.runLoggedCommand(backupCtx, taskID, backupScript, targetVols...)
+		if bErr != nil {
+			return m.failTask(ctx, taskID, "pre-update volume backup failed, aborting update: %v", bErr)
+		}
+		return nil
+	}
+
+	if err := os.MkdirAll(backupLocalDir, 0700); err != nil {
+		return m.failTask(ctx, taskID, "pre-update local volume backup failed to create directory %s: %v", backupLocalDir, err)
+	}
+	// Never chmod an operator-supplied directory that may be shared.
+	info, err := os.Stat(backupLocalDir)
+	if err != nil {
+		return m.failTask(ctx, taskID, "inspect backup directory: %v", err)
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return m.failTask(ctx, taskID, "backup directory %s must be private (0700)", backupLocalDir)
+	}
+	absDir, err := filepath.Abs(backupLocalDir)
+	if err != nil {
+		return m.failTask(ctx, taskID, "pre-update local volume backup failed to resolve directory %s: %v", backupLocalDir, err)
+	}
+	m.logStep(ctx, taskID, "warn", fmt.Sprintf("STEP 2/6: No backup remote configured. Saving local-only archives in %s. See Security Hub README for restore and cleanup.", absDir))
+	for _, vol := range targetVols {
+		if err := m.backupLocalVolume(ctx, taskID, absDir, vol); err != nil {
+			return m.failTask(ctx, taskID, "pre-update local volume backup failed for %s: %v", vol, err)
+		}
+	}
+	return nil
+}
+
+// Stream the archive into a private, daemon-owned file. The helper never
+// receives a writable mount of the host backup directory.
+func (m *Manager) backupLocalVolume(ctx context.Context, taskID, dir, vol string) error {
+	runner, ok := m.runner.(scanner.OutputCommandRunner)
+	if !ok {
+		return errors.New("runner cannot stream volume archives")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if _, err := m.runner.Run(ctx, "docker", "volume", "inspect", vol); err != nil {
+		return fmt.Errorf("inspect required volume: %w", err)
+	}
+	f, err := os.CreateTemp(dir, "."+vol+"_*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	args := []string{"run", "--rm", "-v", vol + ":/volume:ro", "alpine:3.23", "tar", "czf", "-", "-C", "/volume", "."}
+	m.logStep(ctx, taskID, "cmd", "$ docker "+strings.Join(args, " "))
+	runErr := runner.RunOutput(ctx, f, "docker", args...)
+	closeErr := f.Close()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if runErr != nil {
+		return fmt.Errorf("archive command: %w", runErr)
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	size, err := verifyGzipTarArchive(tmp)
+	if err != nil {
+		return fmt.Errorf("integrity check failed: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	finalPath := filepath.Join(dir, fmt.Sprintf("%s_%s.tar.gz", vol, time.Now().UTC().Format("20060102-150405.000000000")))
+	if err := os.Rename(tmp, finalPath); err != nil {
+		return err
+	}
+	m.logStep(ctx, taskID, "info", fmt.Sprintf("Verified local volume backup: %s (%d bytes)", finalPath, size))
 	return nil
 }
 

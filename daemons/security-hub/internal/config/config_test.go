@@ -203,3 +203,48 @@ func TestConfig_RPIDDerivedWithoutExplicitRPID(t *testing.T) {
 		t.Fatalf("expected RPID derived from SECURITY_HUB_PUBLIC_URL, got %q", cfgEnv.Auth.RPID)
 	}
 }
+
+func TestConfig_BackupSettingsAndEnvOverrides(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "config.yml")
+	yamlData := `updater:
+  backup_remote: "b2:my-bucket/nal"
+  backup_exclude: "cache_data tmp_data"
+  backup_local_dir: "/tmp/nal-backups"
+`
+	if err := os.WriteFile(tmp, []byte(yamlData), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SECURITY_HUB_BACKUP_REMOTE", "")
+	t.Setenv("NAL_BACKUP_REMOTE", "")
+	t.Setenv("SECURITY_HUB_BACKUP_EXCLUDE", "")
+	t.Setenv("NAL_BACKUP_EXCLUDE", "")
+	t.Setenv("SECURITY_HUB_BACKUP_LOCAL_DIR", "")
+
+	cfg, err := LoadConfig(tmp)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.Updater.BackupRemote != "b2:my-bucket/nal" {
+		t.Fatalf("expected BackupRemote 'b2:my-bucket/nal', got %q", cfg.Updater.BackupRemote)
+	}
+	if cfg.Updater.BackupExclude != "cache_data tmp_data" {
+		t.Fatalf("expected BackupExclude 'cache_data tmp_data', got %q", cfg.Updater.BackupExclude)
+	}
+	if cfg.Updater.BackupLocalDir != "/tmp/nal-backups" {
+		t.Fatalf("expected BackupLocalDir '/tmp/nal-backups', got %q", cfg.Updater.BackupLocalDir)
+	}
+
+	t.Setenv("NAL_BACKUP_REMOTE", "s3:env-bucket/nal")
+	t.Setenv("NAL_BACKUP_EXCLUDE", "ephemeral_vol")
+	t.Setenv("SECURITY_HUB_BACKUP_LOCAL_DIR", "/var/backups/nal")
+	envCfg := DefaultConfigWithEnv()
+	if envCfg.Updater.BackupRemote != "s3:env-bucket/nal" {
+		t.Fatalf("expected NAL_BACKUP_REMOTE override, got %q", envCfg.Updater.BackupRemote)
+	}
+	if envCfg.Updater.BackupExclude != "ephemeral_vol" {
+		t.Fatalf("expected NAL_BACKUP_EXCLUDE override, got %q", envCfg.Updater.BackupExclude)
+	}
+	if envCfg.Updater.BackupLocalDir != "/var/backups/nal" {
+		t.Fatalf("expected SECURITY_HUB_BACKUP_LOCAL_DIR override, got %q", envCfg.Updater.BackupLocalDir)
+	}
+}

@@ -1,8 +1,11 @@
 package updater
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +16,7 @@ import (
 	"github.com/jaewoook/security-hub/internal/config"
 	"github.com/jaewoook/security-hub/internal/db"
 	"github.com/jaewoook/security-hub/internal/notifier"
+	"github.com/jaewoook/security-hub/internal/scanner"
 )
 
 func TestManager_RunUpdateSync_DeadManRollbackOnFailure(t *testing.T) {
@@ -421,5 +425,377 @@ func TestManager_RunUpdateSync_GPGSigningFlagAndSkipsCommitOnUnhealthy(t *testin
 	}
 	if len(unhealthyGitCmds) != 0 {
 		t.Fatalf("expected zero git commands when container is unhealthy, got: %v", unhealthyGitCmds)
+	}
+}
+
+type backupTestRunner struct{ *funcRunner }
+
+func (r backupTestRunner) RunOutput(ctx context.Context, w io.Writer, name string, args ...string) error {
+	data, err := r.Run(ctx, name, args...)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(data)
+	return err
+}
+func writeValidTestTarGz(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	payload := []byte("hello volume backup\n")
+	if err := tw.WriteHeader(&tar.Header{
+		Name: "data.txt",
+		Mode: 0644,
+		Size: int64(len(payload)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManager_RunPreUpdateBackup_RemotePassesEnvAndMultiVolumes(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	servicesDir := filepath.Join(root, "services")
+	svcDir := filepath.Join(servicesDir, "nginx-proxy")
+	_ = os.MkdirAll(svcDir, 0755)
+	_ = os.WriteFile(filepath.Join(svcDir, "docker-compose.yml"), []byte(`services:
+  proxy:
+    image: jc21/nginx-proxy-manager:latest
+    container_name: nginx-proxy
+`), 0644)
+
+	store, err := db.NewSpoolStore(filepath.Join(root, "data"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Scanner.ServicesDir = servicesDir
+	cfg.Updater.BatchDir = filepath.Join(root, "batch")
+	cfg.Updater.BackupRemote = "b2:nal-backups/axis"
+	cfg.Updater.BackupExclude = "tmp_vol"
+	cfg.Updater.StatefulVolumes["nginx-proxy"] = "nginx_proxy_data nginx_proxy_letsencrypt"
+	cfg.Updater.Git.Enabled = false
+
+	var sawBackupScript string
+	var sawBackupArgs []string
+	var sawBackupEnv map[string]string
+	runner := &funcRunner{
+		run: func(cmdCtx context.Context, name string, args ...string) ([]byte, error) {
+			if strings.HasSuffix(name, "backup-volumes.sh") {
+				sawBackupScript = name
+				sawBackupArgs = append([]string(nil), args...)
+				sawBackupEnv = scanner.CommandEnvFromContext(cmdCtx)
+				return []byte("==> verified backup\n"), nil
+			}
+			if strings.Contains(strings.Join(args, " "), "{{json .State}}") {
+				return []byte(`{"Status":"running","Restarting":false}`), nil
+			}
+			return []byte("ok"), nil
+		},
+	}
+
+	mgr := NewManager(cfg, store, runner, nil)
+	req := UpdateRequest{
+		TargetType:    "docker",
+		TargetName:    "nginx-proxy",
+		TargetVersion: "2.17.1",
+		RunBackup:     true,
+		EnableDeadMan: true,
+		TriggeredBy:   "admin",
+	}
+	task, err := store.CreateTask(ctx, mgr.newTaskModel(req, "latest"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RunUpdateSync(ctx, task.ID, req); err != nil {
+		t.Fatalf("RunUpdateSync failed: %v", err)
+	}
+
+	wantScript := filepath.Join(cfg.Updater.BatchDir, "backup-volumes.sh")
+	if sawBackupScript != wantScript {
+		t.Fatalf("expected backup script %q, got %q", wantScript, sawBackupScript)
+	}
+	if got := strings.Join(sawBackupArgs, ","); got != "nginx_proxy_data,nginx_proxy_letsencrypt" {
+		t.Fatalf("expected split volume args, got %q", got)
+	}
+	if sawBackupEnv["NAL_BACKUP_REMOTE"] != "b2:nal-backups/axis" {
+		t.Fatalf("expected NAL_BACKUP_REMOTE in command env, got %v", sawBackupEnv)
+	}
+	if sawBackupEnv["NAL_BACKUP_EXCLUDE"] != "tmp_vol" {
+		t.Fatalf("expected NAL_BACKUP_EXCLUDE in command env, got %v", sawBackupEnv)
+	}
+}
+
+func TestManager_RunPreUpdateBackup_LocalFallbackCreatesVerifiedArchiveAndAbortsOnCorrupt(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("NAL_BACKUP_REMOTE", "")
+	t.Setenv("SECURITY_HUB_BACKUP_REMOTE", "")
+
+	root := t.TempDir()
+	servicesDir := filepath.Join(root, "services")
+	svcDir := filepath.Join(servicesDir, "nginx-proxy")
+	_ = os.MkdirAll(svcDir, 0755)
+	_ = os.WriteFile(filepath.Join(svcDir, "docker-compose.yml"), []byte(`volumes:
+  nginx_proxy_data:
+    external: true
+  nginx_proxy_letsencrypt:
+    external: true
+services:
+  proxy:
+    image: jc21/nginx-proxy-manager:latest
+    container_name: nginx-proxy
+`), 0644)
+
+	store, err := db.NewSpoolStore(filepath.Join(root, "data"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(root, "local-backups")
+	cfg := config.DefaultConfig()
+	cfg.Scanner.ServicesDir = servicesDir
+	cfg.Updater.BackupRemote = ""
+	cfg.Updater.BackupLocalDir = backupDir
+	cfg.Updater.StatefulVolumes = map[string]string{}
+	cfg.Updater.BackupExclude = "cache"
+	cfg.Updater.Git.Enabled = false
+
+	archive := filepath.Join(root, "test.tar.gz")
+	writeValidTestTarGz(t, archive)
+	corruptMode := false
+	var inspectedVols []string
+	runner := backupTestRunner{&funcRunner{
+		run: func(cmdCtx context.Context, name string, args ...string) ([]byte, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "config --format json") {
+				return []byte(`{"services":{"proxy":{"volumes":[{"type":"volume","source":"data"},{"type":"volume","source":"cert"},{"type":"volume","source":"cache"}]}},"volumes":{"data":{"name":"nginx_proxy_data"},"cert":{"name":"nginx_proxy_letsencrypt"},"cache":{"name":"cache"}}}`), nil
+			}
+			if name == "docker" && len(args) >= 3 && args[0] == "volume" && args[1] == "inspect" {
+				inspectedVols = append(inspectedVols, args[2])
+				return []byte("[]"), nil
+			}
+			if name == "docker" && len(args) >= 1 && args[0] == "run" {
+				if _, ok := cmdCtx.Deadline(); !ok || !strings.Contains(joined, ":/volume:ro alpine:") || !strings.Contains(joined, "tar czf - -C /volume .") || strings.Contains(joined, ":/backup") {
+					t.Fatalf("unsafe helper invocation %s", joined)
+				}
+				if corruptMode {
+					return []byte("bad gzip"), nil
+				}
+				return os.ReadFile(archive)
+			}
+			if strings.Contains(joined, "{{json .State}}") {
+				return []byte(`{"Status":"running","Restarting":false}`), nil
+			}
+			return []byte("ok"), nil
+		},
+	}}
+
+	mgr := NewManager(cfg, store, runner, nil)
+	req := UpdateRequest{
+		TargetType:    "docker",
+		TargetName:    "nginx-proxy",
+		TargetVersion: "2.17.1",
+		RunBackup:     true,
+		EnableDeadMan: true,
+		TriggeredBy:   "admin",
+	}
+	taskOK, err := store.CreateTask(ctx, mgr.newTaskModel(req, "latest"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RunUpdateSync(ctx, taskOK.ID, req); err != nil {
+		t.Fatalf("expected local fallback backup update to succeed, got: %v", err)
+	}
+	if got := strings.Join(inspectedVols, ","); got != "nginx_proxy_data,nginx_proxy_letsencrypt" {
+		t.Fatalf("expected discovered compose volumes backed up, got %q", got)
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 verified backup archives in %s, got %d", backupDir, len(entries))
+	}
+	for _, ent := range entries {
+		info, err := ent.Info()
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("expected private archive: %v %v", info, err)
+		}
+		if !strings.HasSuffix(ent.Name(), ".tar.gz") || strings.HasPrefix(ent.Name(), ".") {
+			t.Fatalf("unexpected backup file name: %s", ent.Name())
+		}
+	}
+
+	// Corrupt archive must fail integrity check, clean up temp file, and abort update
+	corruptMode = true
+	taskBad, err := store.CreateTask(ctx, mgr.newTaskModel(req, "2.17.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RunUpdateSync(ctx, taskBad.ID, req); err == nil || !strings.Contains(err.Error(), "integrity check failed") {
+		t.Fatalf("expected corrupt archive integrity check failure, got: %v", err)
+	}
+	afterEntries, _ := os.ReadDir(backupDir)
+	for _, ent := range afterEntries {
+		if strings.HasSuffix(ent.Name(), ".tmp") {
+			t.Fatalf("expected corrupt temp archive to be cleaned up, found %s", ent.Name())
+		}
+	}
+}
+
+func TestBackupDefaultsCoverNginxCertificates(t *testing.T) {
+	if got := config.DefaultConfig().Updater.StatefulVolumes["nginx-proxy"]; got != "nginx_proxy_data nginx_proxy_letsencrypt" {
+		t.Fatalf("missing nginx backup volume: %q", got)
+	}
+}
+
+func TestBackupSelection(t *testing.T) {
+	const project = `{"services":{"web":{"volumes":[{"type":"volume","source":"data"},{"type":"volume","source":"alias"},{"type":"bind","source":"/host"},{"type":"volume","source":"cache"},{"type":"volume","source":"data"}]},"other":{"volumes":[{"type":"volume","source":"absent"}]}},"volumes":{"data":{"name":"otherproj_data"},"alias":{"name":"real_vol"},"cache":{"name":"cache_data"},"absent":{"name":"unused"}}}`
+	for _, tc := range []struct {
+		name, configured, model, want string
+		fail                          bool
+	}{
+		{"only mounted named volumes", "", project, "otherproj_data real_vol", false},
+		{"configured names", "real_vol cache_data real_vol", "", "real_vol", false},
+		{"all excluded", "cache_data", "", "", false},
+		{"no named mounts", "", `{"services":{"web":{"volumes":[{"type":"bind","source":"/host"}]}}}`, "", false},
+		{"unresolved", "", `{"services":{"web":{"volumes":[{"type":"volume","source":"data"}]}},"volumes":{"data":{"name":"${DATA:-logs}"}}}`, "", true},
+		{"invalid target", "../bad", "", "", true},
+		{"missing service", "", `{"services":{}}`, "", true},
+		{"invalid model", "", "broken", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Updater.BackupRemote = "mock:backup"
+			cfg.Updater.BackupExclude = "cache_data"
+			var got string
+			r := backupTestRunner{&funcRunner{run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				cmd := name + " " + strings.Join(args, " ")
+				if strings.Contains(cmd, "config --format json") {
+					return []byte(tc.model), nil
+				}
+				if strings.HasPrefix(cmd, "batch/backup-volumes.sh") {
+					got = cmd
+					return nil, nil
+				}
+				t.Fatalf("unexpected command %s", cmd)
+				return nil, nil
+			}}}
+			m := NewManager(cfg, nil, r, nil)
+			err := m.runPreUpdateBackup(context.Background(), "test", true, "batch", "project", "web", tc.configured)
+			if (err != nil) != tc.fail {
+				t.Fatalf("unexpected result %v", err)
+			}
+			want := tc.want
+			if want != "" {
+				want = "batch/backup-volumes.sh " + want
+			}
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestBackupRejectsEmptyGzip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.tar.gz")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gzip.NewWriter(f).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyGzipTarArchive(path); err == nil {
+		t.Fatal("accepted an empty gzip stream without any tar header")
+	}
+}
+
+func TestBackupRequiredVolumeFailure(t *testing.T) {
+	t.Setenv("NAL_BACKUP_REMOTE", "")
+	for _, failure := range []string{"inspect", "run"} {
+		t.Run(failure, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Updater.BackupLocalDir = filepath.Join(t.TempDir(), "private")
+			runner := backupTestRunner{&funcRunner{run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name != "docker" {
+					t.Fatalf("unexpected command %s", name)
+				}
+				if args[0] == "volume" && failure == "run" {
+					return nil, nil
+				}
+				if args[0] == "run" && failure == "inspect" {
+					t.Fatal("archived after failed inspection")
+				}
+				return nil, errors.New("simulated " + failure + " failure")
+			}}}
+			err := NewManager(cfg, nil, runner, nil).runPreUpdateBackup(context.Background(), "test", true, "batch", "dir", "web", "data")
+			if err == nil || !strings.Contains(err.Error(), "simulated "+failure) {
+				t.Fatalf("expected failure, got %v", err)
+			}
+			files, err := os.ReadDir(cfg.Updater.BackupLocalDir)
+			if err != nil || len(files) != 0 {
+				t.Fatalf("unexpected leftover archives: %v %v", files, err)
+			}
+		})
+	}
+}
+
+func TestBackupRejectsSharedDirectoryWithoutChangingMode(t *testing.T) {
+	t.Setenv("NAL_BACKUP_REMOTE", "")
+	cfg := config.DefaultConfig()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Updater.BackupLocalDir = dir
+	runner := backupTestRunner{&funcRunner{run: func(context.Context, string, ...string) ([]byte, error) {
+		t.Fatal("started Docker before verifying destination")
+		return nil, nil
+	}}}
+	err := NewManager(cfg, nil, runner, nil).runPreUpdateBackup(context.Background(), "test", true, "batch", "dir", "web", "data")
+	if err == nil || !strings.Contains(err.Error(), "0700") {
+		t.Fatalf("expected private directory requirement, got %v", err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0755 {
+		t.Fatalf("shared directory was changed: %v", err)
+	}
+}
+
+func TestBackupReservesUpdateTime(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cfg := config.DefaultConfig()
+	cfg.Updater.BackupRemote = "mock:remote"
+	var remaining time.Duration
+	r := &funcRunner{run: func(backupCtx context.Context, _ string, _ ...string) ([]byte, error) {
+		taskDeadline, _ := ctx.Deadline()
+		backupDeadline, _ := backupCtx.Deadline()
+		remaining = taskDeadline.Sub(backupDeadline)
+		return nil, nil
+	}}
+	if err := NewManager(cfg, nil, r, nil).runPreUpdateBackup(ctx, "test", true, "batch", "dir", "web", "data"); err != nil {
+		t.Fatal(err)
+	}
+	if remaining < time.Minute {
+		t.Fatalf("only %s left for update and health checks", remaining)
 	}
 }

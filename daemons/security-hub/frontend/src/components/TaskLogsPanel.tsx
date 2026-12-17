@@ -1,20 +1,24 @@
 import type React from 'react';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import type { TaskStreamStatus } from '../hooks/useTaskLogStream';
 import { cn } from '../lib/cn';
 import { hubApi } from '../lib/http';
 import type { RenderedLogEntry, Task } from '../types';
-import { Badge, type BadgeTone } from './ui';
+import { Badge, type BadgeTone, Button } from './ui';
 
 interface TaskLogsPanelProps {
   tasks: Task[];
   activeTaskId: string;
   logs: RenderedLogEntry[];
+  streamStatus?: TaskStreamStatus;
   onSelectTask: (taskId: string) => void;
 }
 
 function getStreamClass(stream?: string): string {
   if (stream === 'cmd') return 'text-sky-400 font-semibold';
   if (stream === 'error' || stream === 'stderr') return 'text-red-400';
+  if (stream === 'warn') return 'text-amber-300';
   return 'text-slate-300';
 }
 
@@ -31,6 +35,31 @@ function formatTaskSubtitle(task: Task): string {
   return task.target_type ? `(${task.target_type})` : '';
 }
 
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Some embedded browsers expose the API but reject the write.
+    }
+  }
+  const focused = document.activeElement;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    if (!document.execCommand?.('copy')) throw new Error('Clipboard API unavailable');
+  } finally {
+    textarea.remove();
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+  }
+}
+
 /**
  * Displays recent task executions alongside an auto-scrolling live SSE log viewer.
  */
@@ -38,9 +67,13 @@ export const TaskLogsPanel: React.FC<TaskLogsPanelProps> = ({
   tasks,
   activeTaskId,
   logs,
+  streamStatus = 'idle',
   onSelectTask,
 }) => {
   const terminalRef = useRef<HTMLDivElement | null>(null);
+  const copyRequest = useRef(0);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copied, setCopied] = useState(false);
   const lastLogKey = logs[logs.length - 1]?.key;
 
   useEffect(() => {
@@ -48,6 +81,41 @@ export const TaskLogsPanel: React.FC<TaskLogsPanelProps> = ({
       terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
     }
   }, [lastLogKey]);
+
+  useEffect(() => {
+    setCopied(false);
+    if (!activeTaskId) return;
+    return () => {
+      copyRequest.current += 1;
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    };
+  }, [activeTaskId]);
+
+  const handleCopyOutput = useCallback(async () => {
+    const terminal = terminalRef.current;
+    if (!terminal?.childElementCount) return;
+    const request = ++copyRequest.current;
+    const text = Array.from(terminal.children, (row) => row.textContent).join('\n');
+    try {
+      await copyTextToClipboard(text);
+      if (request !== copyRequest.current) return;
+      setCopied(true);
+      toast.success('Copied execution output');
+      if (copyResetTimerRef.current !== null) clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = setTimeout(() => {
+        setCopied(false);
+        copyResetTimerRef.current = null;
+      }, 2000);
+    } catch {
+      if (request === copyRequest.current) {
+        setCopied(false);
+        toast.error('Failed to copy execution output');
+      }
+    }
+  }, []);
 
   return (
     <div id="panel-logs">
@@ -92,22 +160,54 @@ export const TaskLogsPanel: React.FC<TaskLogsPanelProps> = ({
         </div>
 
         <div>
-          <div className="bg-surface-bar border border-slate-700 border-b-0 rounded-t-[10px] px-4 py-2.5 flex justify-between items-center text-[12.5px]">
-            <div id="active-task-title">
-              {activeTaskId
-                ? `Task ${activeTaskId} — Execution Output`
-                : 'Select a task to view stdout/stderr logs'}
+          <div className="bg-surface-bar border border-slate-700 border-b-0 rounded-t-[10px] px-4 py-2.5 flex flex-wrap justify-between items-center gap-2 text-[12.5px]">
+            <div className="flex items-center gap-2" id="active-task-title">
+              <span>
+                {activeTaskId
+                  ? `Task ${activeTaskId} — Execution Output`
+                  : 'Select a task to view stdout/stderr logs'}
+              </span>
+              {activeTaskId && streamStatus === 'reconnecting' && (
+                <Badge tone="warn" id="task-stream-status">
+                  Reconnecting...
+                </Badge>
+              )}
+              {activeTaskId && streamStatus === 'disconnected' && (
+                <Badge tone="crit" id="task-stream-status">
+                  Disconnected
+                </Badge>
+              )}
             </div>
             {activeTaskId && (
-              <a
-                id="download-log-link"
-                className="btn btn-ghost inline-flex no-underline"
-                href={hubApi.taskDownloadUrl(activeTaskId)}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                ⬇ Download .log
-              </a>
+              <div className="flex items-center gap-2">
+                {streamStatus === 'disconnected' && (
+                  <Button
+                    id="reconnect-log-btn"
+                    variant="ghost"
+                    onClick={() => onSelectTask(activeTaskId)}
+                  >
+                    Reconnect
+                  </Button>
+                )}
+                <Button
+                  id="copy-log-btn"
+                  variant="ghost"
+                  disabled={logs.length === 0}
+                  onClick={() => void handleCopyOutput()}
+                  aria-label="Copy execution output"
+                >
+                  {copied ? 'Copied' : 'Copy'}
+                </Button>
+                <a
+                  id="download-log-link"
+                  className="btn btn-ghost inline-flex no-underline"
+                  href={hubApi.taskDownloadUrl(activeTaskId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  ⬇ Download .log
+                </a>
+              </div>
             )}
           </div>
           <div
