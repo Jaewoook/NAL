@@ -27,7 +27,8 @@ type ServiceOptions struct {
 var (
 	systemdTmpl = template.Must(template.New("systemd").Parse(`[Unit]
 Description={{ .Description }}
-After=network.target
+Wants=network-online.target
+After=network-online.target nss-lookup.target
 
 [Service]
 Type=simple
@@ -36,6 +37,7 @@ User={{ .User }}
 WorkingDirectory={{ .WorkingDir }}
 {{- end }}
 ExecStart={{ .BinaryPath }} run -config {{ .ConfigPath }}
+TimeoutStopSec=15s
 Restart=always
 RestartSec=5s
 
@@ -64,6 +66,8 @@ WantedBy=multi-user.target
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ExitTimeOut</key>
+    <integer>15</integer>
     <key>StandardErrorPath</key>
     <string>{{ .LogDir }}/{{ .ServiceName }}.err</string>
     <key>StandardOutPath</key>

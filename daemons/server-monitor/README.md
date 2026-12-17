@@ -280,7 +280,7 @@ health:
 alerting:
   notify_on_recovery: true      # Send "RESOLVED" alert when CPU/memory normalizes
   notify_on_startup: true       # Send alert when daemon starts up
-  notify_on_shutdown: true      # Send alert when daemon shuts down cleanly
+  notify_on_shutdown: true      # Enabled by default; sends alert on normal machine shutdown/reboot or clean daemon stop
 
 heartbeat:
   enabled: true
@@ -392,6 +392,8 @@ sudo ./server-monitor service install -path /etc/systemd/system/server-monitor.s
 sudo systemctl daemon-reload
 ./server-monitor service start
 ```
+
+> **Clean host shutdown delivery:** Generated `systemd` units order the daemon after `network-online.target` and `nss-lookup.target` with `TimeoutStopSec=15s` so alerts are sent before networking and DNS tear down (and classify normal host shutdown vs. reboot vs. manual daemon stop). Generated `launchd` plists set `ExitTimeOut` to `15` seconds. Existing hosts should re-run `service install` (and `systemctl daemon-reload` on Linux) after upgrading to pick up these settings.
 
 ---
 

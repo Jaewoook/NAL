@@ -351,6 +351,50 @@ logging:
 	}
 }
 
+func TestRunCommandSendsShutdownNotificationByDefault(t *testing.T) {
+	var receivedBody string
+	mockTransport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(r.Body)
+		receivedBody = string(body)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"status":"ok"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yml")
+	cfgContent := `
+server:
+  name: "shutdown-test-node"
+  check_interval_seconds: 1
+logging:
+  enabled: false
+  console: true
+notifications:
+  webhook:
+    enabled: true
+    url: "http://webhook.local/alerts"
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0644); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+	code := runApp([]string{"run", "-config", cfgPath}, &stdout, &stderr, WithContext(ctx), WithHTTPTransport(mockTransport))
+	if code != 0 {
+		t.Fatalf("expected exit code 0 for clean run shutdown, got %d (stderr: %s)", code, stderr.String())
+	}
+
+	if !strings.Contains(receivedBody, "Shutting Down") {
+		t.Errorf("expected webhook to receive shutdown notification by default, got: %s", receivedBody)
+	}
+}
+
 func TestMetricsCommandJSON(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfgPath := filepath.Join(tmpDir, "config.yml")

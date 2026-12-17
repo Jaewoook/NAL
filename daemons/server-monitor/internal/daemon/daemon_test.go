@@ -509,3 +509,94 @@ func TestDaemonResetsCooldownWhenAllChannelsFail(t *testing.T) {
 		t.Fatalf("expected alert to be retried and delivered after 60s backoff, got %d", len(ch.alerts))
 	}
 }
+
+func TestDaemonShutdownNotificationDistinguishesHostShutdownAndReboot(t *testing.T) {
+	tests := []struct {
+		name           string
+		reason         ShutdownReason
+		wantTitle      string
+		wantMessageSub string
+	}{
+		{
+			name:           "normal machine shutdown",
+			reason:         ShutdownReasonHostShutdown,
+			wantTitle:      "[prod-server] Machine Shutting Down",
+			wantMessageSub: "Host prod-server is shutting down normally",
+		},
+		{
+			name:           "normal machine reboot",
+			reason:         ShutdownReasonHostReboot,
+			wantTitle:      "[prod-server] Machine Rebooting",
+			wantMessageSub: "Host prod-server is rebooting normally",
+		},
+		{
+			name:           "manual daemon stop",
+			reason:         ShutdownReasonDaemonStop,
+			wantTitle:      "[prod-server] Server Monitor Shutting Down",
+			wantMessageSub: "Daemon received termination signal on prod-server",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Server.Name = "prod-server"
+			cfg.Server.CheckIntervalSeconds = 1
+
+			coll := &mockCollector{
+				metrics: &models.SystemMetrics{
+					Timestamp:     time.Now(),
+					CPUPercent:    18.5,
+					MemoryPercent: 42.0,
+					DiskPercent:   55.0,
+					UptimeSeconds: 3660,
+				},
+			}
+			ch := &mockChannel{name: "mock"}
+			d, err := New(cfg,
+				WithCollector(coll),
+				WithDispatcher(notifier.NewDispatcher(ch)),
+				WithShutdownDetector(ShutdownReasonDetectorFunc(func(context.Context) ShutdownReason {
+					return tt.reason
+				})),
+			)
+			if err != nil {
+				t.Fatalf("failed to create daemon: %v", err)
+			}
+			d.interval = time.Hour
+
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- d.Run(ctx) }()
+
+			time.Sleep(25 * time.Millisecond)
+			cancel()
+
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("expected clean exit, got: %v", err)
+				}
+			case <-time.After(500 * time.Millisecond):
+				t.Fatalf("daemon did not terminate within timeout")
+			}
+
+			if len(ch.alerts) != 1 {
+				t.Fatalf("expected 1 shutdown alert (enabled by default), got %d", len(ch.alerts))
+			}
+			got := ch.alerts[0]
+			if got.Title != tt.wantTitle {
+				t.Errorf("Title = %q, want %q", got.Title, tt.wantTitle)
+			}
+			if !strings.Contains(got.Message, tt.wantMessageSub) {
+				t.Errorf("Message = %q, want substring %q", got.Message, tt.wantMessageSub)
+			}
+			if !strings.Contains(got.Message, "Uptime: 1h 1m 0s") {
+				t.Errorf("expected cached metrics in shutdown message, got %q", got.Message)
+			}
+			if got.Level != models.AlertLevelWarning {
+				t.Errorf("Level = %q, want %q", got.Level, models.AlertLevelWarning)
+			}
+		})
+	}
+}

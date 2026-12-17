@@ -13,6 +13,7 @@ import (
 	"github.com/jaewoook/server-monitor/internal/daemon"
 	"github.com/jaewoook/server-monitor/internal/logger"
 	"github.com/jaewoook/server-monitor/internal/metricsapi"
+	"github.com/jaewoook/server-monitor/internal/notifier"
 	"github.com/jaewoook/server-monitor/internal/slackcommands"
 )
 
@@ -47,7 +48,13 @@ func runDaemon(args []string, stdout, stderr io.Writer, appCfg *appConfig) int {
 		}
 	}()
 
-	d, err := daemon.New(cfg, daemon.WithLogger(appLogger))
+	daemonOpts := []daemon.Option{daemon.WithLogger(appLogger)}
+	if appCfg != nil && appCfg.transport != nil {
+		disp := notifier.NewDispatcherFromConfig(&cfg.Notifications, notifier.WithTransport(appCfg.transport))
+		daemonOpts = append(daemonOpts, daemon.WithDispatcher(disp))
+	}
+
+	d, err := daemon.New(cfg, daemonOpts...)
 	if err != nil {
 		fmt.Fprintf(stderr, "failed to initialize daemon: %v\n", err)
 		return 1

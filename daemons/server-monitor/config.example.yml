@@ -70,7 +70,7 @@ alerting:
   notify_on_recovery: true
   # Send a notification when the monitoring daemon starts up
   notify_on_startup: true
-  # Send a notification when the monitoring daemon receives a termination signal
+  # Send a notification on normal machine shutdown/reboot or clean daemon termination (enabled by default)
   notify_on_shutdown: true
 
 # Outbound Dead-Man's-Switch Heartbeat (e.g. Healthchecks.io, BetterStack, Uptime Kuma)
