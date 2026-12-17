@@ -1,0 +1,39 @@
+services:
+  threat-herald:
+    image: threat-herald:latest
+    container_name: threat-herald
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      CONFIG_PATH: /app/config/threat-herald.yaml
+      DATABASE_URL: postgresql://${THREAT_HERALD_DB_USER}:${THREAT_HERALD_DB_PASS}@postgresql:5432/${THREAT_HERALD_DB_NAME}
+      LLM_BASE_URL: http://aigateway:4000/v1
+      SEARXNG_BASE_URL: http://searxng:8080
+    volumes:
+      - ./threat-herald.yaml:/app/config/threat-herald.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    healthcheck:
+      test: ["CMD", "threat-herald", "healthcheck"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - default
+      - db_network
+
+networks:
+  default:
+    external: true
+    name: nginx_network
+  db_network:
+    external: true
+    name: db_network

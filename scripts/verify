@@ -14,15 +14,16 @@ from pathlib import Path
 COMPONENT_DIRS = {"daemons", "nodes", "services", "tools"}
 DEPENDENTS = {
     "nodes/lib": {"nodes/axis", "nodes/aegis"},
-    "services/aigateway": {"services/llm"},
+    "services/aigateway": {"services/llm", "services/threat-herald"},
     "services/db": {
         "daemons/security-hub",
         "services/aigateway",
         "services/auth",
         "services/homebrew-nal",
         "services/remote",
+        "services/threat-herald",
     },
-    "services/websearch": {"services/llm"},
+    "services/websearch": {"services/llm", "services/threat-herald"},
 }
 SHARED_SCOPES = {
     "manage-daemon.sh": "daemons/",
