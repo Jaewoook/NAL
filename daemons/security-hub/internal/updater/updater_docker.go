@@ -230,7 +230,7 @@ func (m *Manager) resolveBackupVolumes(ctx context.Context, dir, service, config
 	return targets, nil
 }
 
-func verifyGzipTarArchive(path string) (int64, error) {
+func verifyGzipTarArchive(path string) (size int64, retErr error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return 0, err
@@ -248,7 +248,12 @@ func verifyGzipTarArchive(path string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("invalid gzip header: %w", err)
 	}
-	defer gz.Close()
+	defer func() {
+		if err := gz.Close(); err != nil {
+			size = 0
+			retErr = errors.Join(retErr, fmt.Errorf("close gzip reader: %w", err))
+		}
+	}()
 	tr := tar.NewReader(gz)
 	hasEntry := false
 	for {
@@ -364,7 +369,7 @@ func (m *Manager) runPreUpdateBackup(ctx context.Context, taskID string, runBack
 
 // Stream the archive into a private, daemon-owned file. The helper never
 // receives a writable mount of the host backup directory.
-func (m *Manager) backupLocalVolume(ctx context.Context, taskID, dir, vol string) error {
+func (m *Manager) backupLocalVolume(ctx context.Context, taskID, dir, vol string) (retErr error) {
 	runner, ok := m.runner.(scanner.OutputCommandRunner)
 	if !ok {
 		return errors.New("runner cannot stream volume archives")
@@ -379,7 +384,14 @@ func (m *Manager) backupLocalVolume(ctx context.Context, taskID, dir, vol string
 		return err
 	}
 	tmp := f.Name()
-	defer os.Remove(tmp)
+	defer func() {
+		if retErr == nil {
+			return // The verified archive has already been renamed.
+		}
+		if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			retErr = errors.Join(retErr, fmt.Errorf("remove unfinished archive: %w", err))
+		}
+	}()
 	args := []string{"run", "--rm", "-v", vol + ":/volume:ro", "alpine:3.23", "tar", "czf", "-", "-C", "/volume", "."}
 	m.logStep(ctx, taskID, "cmd", "$ docker "+strings.Join(args, " "))
 	runErr := runner.RunOutput(ctx, f, "docker", args...)
