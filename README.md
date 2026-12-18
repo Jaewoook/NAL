@@ -34,12 +34,12 @@ All infrastructure is running on the following hardwares.
 - Storage: 1TB SSD
 - Network: 2.5Gbps wired connection
 
-### Synology DS925+
+### Synology DS925+ (Arca)
 
-- Role: Central Persistence & Storage (NAS)
+- Role: Central Persistence, Storage & Auxiliary Docker Node ([`nodes/arca`](./nodes/arca))
 - Processor: AMD Ryzen V1500B
 - RAM: 8GB ECC
-- Storage: 32TB HDD (RAID 5)
+- Storage: 32TB HDD (RAID 5, `/volume2`)
 - Network: 2.5Gbps wired connection
 
 ### Raspberry Pi 3B+ (Aegis)
@@ -98,7 +98,7 @@ Start, stop, or restart one or more services with:
       <td>Tunnel</td>
       <td align="center">Service</td>
       <td align="center">N/A</td>
-      <td>Cloudflare Tunnel (<code>cloudflared</code>) zero-trust ingress agent (<a href="./services/cloudflare-tunnel"><code>services/cloudflare-tunnel</code></a>)</td>
+      <td>Cloudflare Tunnel (<code>cloudflared</code>) zero-trust ingress agent on Axis &amp; Arca (<a href="./services/cloudflare-tunnel"><code>services/cloudflare-tunnel</code></a>)</td>
       <td>Stable</td>
     </tr>
     <tr>
@@ -140,6 +140,13 @@ Start, stop, or restart one or more services with:
       <td>Stable</td>
     </tr>
     <tr>
+      <td>Portainer Agent</td>
+      <td align="center">Service</td>
+      <td align="center">N/A</td>
+      <td>Remote Docker host agent on Arca for Portainer (<a href="./services/portainer-agent"><code>services/portainer-agent</code></a>)</td>
+      <td>Experimental</td>
+    </tr>
+    <tr>
       <td>Remote Desktop</td>
       <td align="center">Service</td>
       <td align="center"><a href="https://remote.jaewook.dev">https://remote.jaewook.dev</a></td>
@@ -153,14 +160,14 @@ Start, stop, or restart one or more services with:
       <td>Security Hub</td>
       <td align="center">Daemon</td>
       <td align="center"><a href="https://securityhub.jaewook.dev">https://securityhub.jaewook.dev</a></td>
-      <td>Multi-node Hub (Axis) &amp; LAN Agent (Atlas) for Docker/Homebrew/daemon update checks, CVE &amp; LTS/EoL scanning, Authentik SSO/Passkey dashboard, and 60s Dead-Man's Rollback (<a href="./daemons/security-hub"><code>daemons/security-hub</code></a>)</td>
+      <td>Multi-node Hub (Axis) &amp; LAN Agents (Atlas &amp; Arca) for Docker/Homebrew/daemon update checks, CVE &amp; LTS/EoL scanning, Authentik SSO/Passkey dashboard, and 60s Dead-Man's Rollback (<a href="./daemons/security-hub"><code>daemons/security-hub</code></a>)</td>
       <td>Stable</td>
     </tr>
     <tr>
       <td>Server Monitor</td>
       <td align="center">Daemon</td>
       <td align="center">N/A</td>
-      <td>Real-time CPU spike &amp; plunge anomaly detection, host health telemetry (Axis &amp; M5 Max Atlas), dead-man's-switch heartbeat, and multi-channel alerting (<a href="./daemons/server-monitor"><code>daemons/server-monitor</code></a>)</td>
+      <td>Real-time CPU spike &amp; plunge anomaly detection, host health telemetry (Axis, M5 Max Atlas &amp; Arca), dead-man's-switch heartbeat, and multi-channel alerting (<a href="./daemons/server-monitor"><code>daemons/server-monitor</code></a>)</td>
       <td>Stable</td>
     </tr>
     <tr>
@@ -242,13 +249,13 @@ Start, stop, or restart one or more services with:
       <td>Storage</td>
       <td align="center">External</td>
       <td align="center"><a href="https://storage.jaewook.dev">https://storage.jaewook.dev</a></td>
-      <td>Synology DSM web console &amp; central NAS persistence</td>
+      <td>Synology DSM web console &amp; central NAS persistence on Arca</td>
       <td>Stable</td>
     </tr>
   </tbody>
 </table>
 
-**Host Daemons:** Entries marked `Daemon` run natively via macOS `launchd` on the physical hosts (**Axis** and **Atlas**) rather than inside Docker, enabling bare-metal Apple Silicon GPU acceleration, hardware telemetry, and multi-node security management.
+**Host Daemons:** Entries marked `Daemon` run natively via macOS `launchd` (**Axis** and **Atlas**) or Linux/DSM `systemd` (**Arca**) rather than inside Docker, enabling bare-metal Apple Silicon GPU acceleration, hardware telemetry, and multi-node security management.
 
 **Lab Services:** User-facing project services are served through the NAL ingress gateway (`cloudflare-tunnel` → `nginx-proxy`) as hosted workloads, separate from core system components.
 

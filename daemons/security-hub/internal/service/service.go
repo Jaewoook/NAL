@@ -43,15 +43,27 @@ func DefaultAgentPlistPath() string {
 	return filepath.Join(home, "Library", "LaunchAgents", AgentLaunchdLabel+".plist")
 }
 
-func DefaultAgentSystemdPath() string {
-	if os.Geteuid() == 0 {
-		return filepath.Join("/etc", "systemd", "system", AgentSystemdUnit)
+var systemRoot = string(filepath.Separator)
+
+func isSynologyDSMRoot(root string) bool {
+	info, err := os.Stat(filepath.Join(root, "etc", "synoinfo.conf"))
+	return err == nil && !info.IsDir()
+}
+
+func defaultAgentSystemdPathForRoot(root string, euid int) string {
+	systemDir := filepath.Join(root, "etc", "systemd", "system")
+	if isSynologyDSMRoot(root) {
+		systemDir = filepath.Join(root, "usr", "local", "etc", "systemd", "system")
 	}
-	if isDirWritable("/etc/systemd/system") {
-		return filepath.Join("/etc", "systemd", "system", AgentSystemdUnit)
+	if euid == 0 || isDirWritable(systemDir) {
+		return filepath.Join(systemDir, AgentSystemdUnit)
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "systemd", "user", AgentSystemdUnit)
+}
+
+func DefaultAgentSystemdPath() string {
+	return defaultAgentSystemdPathForRoot(systemRoot, os.Geteuid())
 }
 
 func isDirWritable(dir string) bool {

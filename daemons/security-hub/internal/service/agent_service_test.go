@@ -464,3 +464,32 @@ func TestService_LaunchdStopAndRestartHandlesExitStatus3(t *testing.T) {
 		t.Fatalf("expected StatusAgent() to match %q, got %q", service.AgentLaunchdLabel, agentStatus)
 	}
 }
+
+func TestAgentService_SynologyDSMSystemdAndEnvPaths(t *testing.T) {
+	linuxRoot := t.TempDir()
+	gotLinux := service.DefaultAgentSystemdPathForRootForTest(linuxRoot, 0)
+	wantLinux := filepath.Join(linuxRoot, "etc", "systemd", "system", service.AgentSystemdUnit)
+	if gotLinux != wantLinux {
+		t.Fatalf("standard linux unit path = %q, want %q", gotLinux, wantLinux)
+	}
+	if envPath := service.SystemdEnvPathForUnitForTest(gotLinux); envPath != "/etc/security-hub/agent.env" {
+		t.Fatalf("standard linux env path = %q, want /etc/security-hub/agent.env", envPath)
+	}
+
+	dsmRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dsmRoot, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dsmRoot, "etc", "synoinfo.conf"), []byte("unique=\"synology_v1000_925+\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotDSM := service.DefaultAgentSystemdPathForRootForTest(dsmRoot, 0)
+	wantDSM := filepath.Join(dsmRoot, "usr", "local", "etc", "systemd", "system", service.AgentSystemdUnit)
+	if gotDSM != wantDSM {
+		t.Fatalf("Synology DSM unit path = %q, want %q", gotDSM, wantDSM)
+	}
+	wantDSMEnv := filepath.Join(dsmRoot, "usr", "local", "etc", "security-hub", "agent.env")
+	if envPath := service.SystemdEnvPathForUnitForTest(gotDSM); envPath != wantDSMEnv {
+		t.Fatalf("Synology DSM env path = %q, want %q", envPath, wantDSMEnv)
+	}
+}

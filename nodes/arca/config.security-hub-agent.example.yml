@@ -1,0 +1,31 @@
+# ==============================================================================
+# NAL Security Hub - Arca (Synology DS925+) Agent Configuration Example
+# ==============================================================================
+# Copy to daemons/security-hub/config.agent.yml on Arca (inside your /volume2 checkout)
+# with owner-only permissions:
+#   install -m 600 nodes/arca/config.security-hub-agent.example.yml daemons/security-hub/config.agent.yml
+
+node_name: "arca"
+agent_token: "replace-with-shared-lan-agent-secret"
+
+# Central Security Hub URL on Axis (outbound HTTP long-polling; no listening port required)
+hub_url: "http://192.168.0.2:10311"
+
+database:
+  # Relative to daemons/security-hub inside your /volume2 checkout
+  data_dir: "data"
+
+scanner:
+  eol_warning_days: 30
+  services_dir: "../../services"
+  daemons_dir: ".."
+  # Restrict Docker scanning to containers present on Arca (`docker ps -a`)
+  # so Axis-only services under services/ are skipped.
+  installed_only: true
+
+updater:
+  batch_dir: "../../batch"
+  deadman_timeout_seconds: 60
+  git:
+    # Enable only if Git author/GPG signing is configured on Arca
+    enabled: false

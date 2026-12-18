@@ -3,19 +3,9 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: cloudflare-tunnel-daemon
     restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    networks:
-      - default
+    command: tunnel --no-autoupdate --config /home/nonroot/.cloudflared/config.yml run
     volumes:
-      - ./token:/home/nonroot/token
-      - ./data/hosts.yml:/home/nonroot/.cloudflared/config.yml
+      - ./token:/home/nonroot/token:ro
+      - ./data/hosts.yml:/home/nonroot/.cloudflared/config.yml:ro
     environment:
       - TUNNEL_TOKEN_FILE=/home/nonroot/token
-    # For host access
-    extra_hosts:
-      - 'host.docker.internal:host-gateway'
-
-networks:
-  default:
-    external: true
-    name: nginx_network

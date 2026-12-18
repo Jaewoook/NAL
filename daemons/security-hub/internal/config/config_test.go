@@ -49,6 +49,30 @@ func TestDefaultConfigAndEnvOverrides(t *testing.T) {
 	if loaded.NodeName == "" {
 		t.Fatalf("expected non-empty default NodeName from hostname, got %q", loaded.NodeName)
 	}
+	if loaded.Scanner.InstalledOnly {
+		t.Fatalf("expected default Scanner.InstalledOnly=false")
+	}
+
+	tmpInstalled := filepath.Join(t.TempDir(), "config-installed.yml")
+	if err := os.WriteFile(tmpInstalled, []byte("scanner:\n  installed_only: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loadedInstalled, err := LoadConfig(tmpInstalled)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if !loadedInstalled.Scanner.InstalledOnly {
+		t.Fatalf("expected Scanner.InstalledOnly=true from YAML")
+	}
+
+	t.Setenv("SECURITY_HUB_SCANNER_INSTALLED_ONLY", "false")
+	overridden, err := LoadConfig(tmpInstalled)
+	if err != nil {
+		t.Fatalf("LoadConfig with env override failed: %v", err)
+	}
+	if overridden.Scanner.InstalledOnly {
+		t.Fatalf("expected SECURITY_HUB_SCANNER_INSTALLED_ONLY=false to override YAML")
+	}
 }
 
 func TestGitBotConfigDefaultsAndEnvOverrides(t *testing.T) {

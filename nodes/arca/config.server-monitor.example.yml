@@ -1,0 +1,102 @@
+# ==============================================================================
+# NAL Server Monitor - Arca (Synology DS925+) Configuration Example
+# ==============================================================================
+# Copy to daemons/server-monitor/config.yml on Arca (inside your /volume2 checkout)
+# with owner-only permissions:
+#   install -m 600 nodes/arca/config.server-monitor.example.yml daemons/server-monitor/config.yml
+
+server:
+  name: "arca"
+  check_interval_seconds: 5
+
+cpu:
+  spike:
+    enabled: true
+    threshold_percent: 85.0
+    sustained_seconds: 15
+    cooldown_minutes: 30
+
+  plunge_drop:
+    enabled: true
+    delta_percent: 40.0
+    from_min_percent: 50.0
+    window_seconds: 15
+    cooldown_minutes: 15
+
+  floor_drop:
+    enabled: false
+    threshold_percent: 5.0
+    sustained_seconds: 30
+    cooldown_minutes: 30
+
+  top_processes_count: 5
+
+health:
+  memory:
+    enabled: true
+    threshold_percent: 90.0
+    sustained_seconds: 15
+    cooldown_minutes: 30
+
+  disk:
+    enabled: true
+    threshold_percent: 85.0
+    # Monitor Arca's primary storage pool rather than DSM's small root partition (/)
+    mount_point: "/volume2"
+    cooldown_minutes: 60
+
+  temperature:
+    enabled: true
+    cpu_threshold_celsius: 75.0
+    gpu_threshold_celsius: 75.0
+    sustained_seconds: 30
+    cooldown_minutes: 30
+
+alerting:
+  notify_on_recovery: true
+  notify_on_startup: true
+  notify_on_shutdown: true
+
+heartbeat:
+  enabled: false
+  url: "https://hc-ping.com/YOUR-UUID-HERE"
+  interval_seconds: 60
+
+digest:
+  enabled: false
+  interval_hours: 24
+
+logging:
+  enabled: true
+  file_path: "server-monitor.log"
+  max_size_mb: 10
+  max_backups: 3
+  console: true
+
+notifications:
+  telegram:
+    enabled: false
+    bot_token: ""
+    chat_id: ""
+
+  discord:
+    enabled: false
+    webhook_url: ""
+
+  slack:
+    enabled: false
+    webhook_url: ""
+
+  email:
+    enabled: false
+    smtp_host: "smtp.gmail.com"
+    smtp_port: 587
+    use_tls: true
+    username: ""
+    password: ""
+    from_email: ""
+    to_email: ""
+
+  webhook:
+    enabled: false
+    url: ""

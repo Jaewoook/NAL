@@ -18,6 +18,8 @@ scanner:
   eol_warning_days: 30
   services_dir: "../../services"
   daemons_dir: ".."
+  # When true, scan only Compose services whose container exists on this host (`docker ps -a`).
+  installed_only: false
 
 updater:
   batch_dir: "../../batch"

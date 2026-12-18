@@ -3,11 +3,35 @@ package service
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
 type systemdBackend struct {
-	run CommandRunner
+	run        CommandRunner
+	systemRoot string
+}
+
+func isSynologyDSMRoot(root string) bool {
+	info, err := os.Stat(filepath.Join(root, "etc", "synoinfo.conf"))
+	return err == nil && !info.IsDir()
+}
+
+func defaultSystemdUnitPathForRoot(root, serviceName string) string {
+	if root == "" {
+		root = string(filepath.Separator)
+	}
+	unitName := normalizeServiceName(serviceName) + ".service"
+	if isSynologyDSMRoot(root) {
+		return filepath.Join(root, "usr", "local", "etc", "systemd", "system", unitName)
+	}
+	return filepath.Join(root, "etc", "systemd", "system", unitName)
+}
+
+// DefaultSystemdUnitPath returns the default systemd unit path for the current Linux host,
+// preferring Synology DSM's upgrade-safe /usr/local/etc/systemd/system directory when present.
+func DefaultSystemdUnitPath(serviceName string) string {
+	return defaultSystemdUnitPathForRoot(string(filepath.Separator), serviceName)
 }
 
 func (b *systemdBackend) Start(serviceName, _ string) (string, error) {
@@ -44,7 +68,7 @@ func (b *systemdBackend) Uninstall(serviceName, targetPath string) (string, erro
 
 	unitPath := targetPath
 	if unitPath == "" {
-		unitPath = "/etc/systemd/system/" + unitName
+		unitPath = defaultSystemdUnitPathForRoot(b.systemRoot, serviceName)
 	}
 	if _, err := os.Stat(unitPath); err == nil {
 		if err := os.Remove(unitPath); err != nil {

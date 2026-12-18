@@ -185,6 +185,52 @@ func TestSystemdLifecycle(t *testing.T) {
 	}
 }
 
+func TestSystemdSynologyDSMDefaultUnitPathAndUninstall(t *testing.T) {
+	linuxRoot := t.TempDir()
+	gotLinux := defaultSystemdUnitPathForRoot(linuxRoot, "server-monitor")
+	wantLinux := filepath.Join(linuxRoot, "etc", "systemd", "system", "server-monitor.service")
+	if gotLinux != wantLinux {
+		t.Fatalf("standard linux unit path = %q, want %q", gotLinux, wantLinux)
+	}
+
+	dsmRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dsmRoot, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dsmRoot, "etc", "synoinfo.conf"), []byte("unique=\"synology_v1000_925+\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotDSM := defaultSystemdUnitPathForRoot(dsmRoot, "server-monitor")
+	wantDSM := filepath.Join(dsmRoot, "usr", "local", "etc", "systemd", "system", "server-monitor.service")
+	if gotDSM != wantDSM {
+		t.Fatalf("Synology DSM unit path = %q, want %q", gotDSM, wantDSM)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(wantDSM), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wantDSM, []byte("[Unit]\nDescription=test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	backend := &systemdBackend{
+		run: func(name string, args ...string) ([]byte, error) {
+			return []byte("ok"), nil
+		},
+		systemRoot: dsmRoot,
+	}
+	msg, err := backend.Uninstall("server-monitor", "")
+	if err != nil {
+		t.Fatalf("Uninstall on DSM failed: %v", err)
+	}
+	if !strings.Contains(msg, wantDSM) {
+		t.Fatalf("expected uninstall message to mention %q, got %q", wantDSM, msg)
+	}
+	if _, err := os.Stat(wantDSM); !os.IsNotExist(err) {
+		t.Fatalf("expected DSM unit file %q to be removed", wantDSM)
+	}
+}
+
 func TestQueryLaunchd_HeadlessUserFallback(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("skipping non-root user test as root")

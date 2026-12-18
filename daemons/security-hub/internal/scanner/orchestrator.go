@@ -51,11 +51,13 @@ func NewOrchestrator(cfg *config.Config, store db.Store, runner CommandRunner, h
 		httpClient = &http.Client{Timeout: 60 * time.Second}
 	}
 	reg := NewRegistryClient(httpClient)
+	dockerScanner := NewDockerScanner(cfg.Scanner.ServicesDir, cfg.Updater.CriticalServices, cfg.Updater.StatefulVolumes, runner, reg)
+	dockerScanner.SetInstalledOnly(cfg.Scanner.InstalledOnly)
 	return &Orchestrator{
 		cfg:           cfg,
 		store:         store,
 		httpClient:    httpClient,
-		dockerScanner: NewDockerScanner(cfg.Scanner.ServicesDir, cfg.Updater.CriticalServices, cfg.Updater.StatefulVolumes, runner, reg),
+		dockerScanner: dockerScanner,
 		brewScanner:   NewBrewScanner(runner),
 		aptScanner:    NewAptScanner(runner),
 		daemonScanner: NewDaemonScanner(cfg.Scanner.DaemonsDir, runner),

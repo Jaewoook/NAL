@@ -16,7 +16,11 @@ fi
 
 if [[ "$action" == install ]]; then
     if [[ "$(uname -s)" == Linux ]]; then
-        ./server-monitor service install -path /etc/systemd/system/server-monitor.service "$@"
+        unit_dir=/etc/systemd/system
+        if [[ -f /etc/synoinfo.conf ]]; then
+            unit_dir=/usr/local/etc/systemd/system
+        fi
+        ./server-monitor service install -path "$unit_dir/server-monitor.service" "$@"
         exec systemctl daemon-reload
     fi
     if (( EUID == 0 )); then
