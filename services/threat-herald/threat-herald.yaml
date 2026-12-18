@@ -1,0 +1,151 @@
+# Axis runtime configuration for Threat Herald (non-secret; secrets live in .env).
+
+agent:
+  language: ko
+  poll_interval_seconds: 2700 # 45 minutes
+  max_steps: 24
+  max_searches_per_run: 5
+  max_briefings_per_run: 5
+  min_severity: medium
+  cve_cooldown_hours: 72
+  lookback_hours: 24
+  run_timeout_seconds: 300
+  heartbeat_path: /tmp/threat-herald.heartbeat
+
+llm:
+  base_url: http://aigateway:4000/v1
+  model: "Qwen 4 35B A3B (4Bit)"
+  temperature: 0.4
+  max_tokens: 4096
+  timeout_seconds: 120
+  reasoning_effort: low
+
+searxng:
+  enabled: true
+  base_url: http://searxng:8080
+  timeout_seconds: 15
+  max_results: 6
+
+fetcher:
+  timeout_seconds: 15
+  max_bytes: 1048576
+  max_chars: 12000
+  user_agent: "ThreatHerald/0.1 (+NAL-Axis)"
+
+nvd:
+  enabled: true
+  base_url: https://services.nvd.nist.gov/rest/json/cves/2.0
+  timeout_seconds: 30
+
+tech_stack:
+  - macOS / Apple Silicon (Axis Mac Mini M2, Atlas Mac Studio M5 Max)
+  - Raspberry Pi / Linux ARM64 (Aegis)
+  - Docker / Docker Compose
+  - PostgreSQL 16
+  - Nginx / Nginx Proxy Manager
+  - Cloudflare Tunnel (cloudflared)
+  - Authentik (OIDC / Passkeys / LDAP)
+  - LiteLLM (AI Gateway) / Open WebUI / oMLX
+  - SearXNG
+  - Synology DSM (DS925+)
+  - Go / Python / Node.js / TypeScript
+
+feeds:
+  # Tier 1: Official advisories & actively exploited vulnerabilities
+  - id: cisa-kev
+    name: CISA Known Exploited Vulnerabilities
+    kind: cisa_kev
+    tier: 1
+    url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+    max_items: 15
+    enabled: true
+
+  - id: cisa-advisories
+    name: CISA Cybersecurity Advisories
+    kind: rss
+    tier: 1
+    url: https://www.cisa.gov/cybersecurity-advisories/all.xml
+    max_items: 10
+    enabled: true
+
+  - id: kisa-krcert
+    name: KISA 보호나라 보안공지
+    kind: rss
+    tier: 1
+    url: https://knvd.krcert.or.kr/rss/security/notice
+    max_items: 10
+    enabled: true
+
+  # Tier 2: Major infosec news outlets
+  - id: the-hacker-news
+    name: The Hacker News
+    kind: rss
+    tier: 2
+    url: https://feeds.feedburner.com/TheHackersNews
+    max_items: 10
+    enabled: true
+
+  - id: bleepingcomputer
+    name: BleepingComputer
+    kind: rss
+    tier: 2
+    url: https://www.bleepingcomputer.com/feed/
+    max_items: 10
+    enabled: true
+
+  - id: krebs-on-security
+    name: Krebs on Security
+    kind: rss
+    tier: 2
+    url: https://krebsonsecurity.com/feed/
+    max_items: 5
+    enabled: true
+
+  - id: the-record
+    name: The Record (Recorded Future)
+    kind: rss
+    tier: 2
+    url: https://therecord.media/feed
+    max_items: 8
+    enabled: true
+
+  # Tier 3: Deep technical & threat research
+  - id: google-project-zero
+    name: Google Project Zero
+    kind: rss
+    tier: 3
+    url: https://googleprojectzero.blogspot.com/feeds/posts/default
+    max_items: 5
+    enabled: true
+
+  - id: msrc
+    name: Microsoft Security Response Center
+    kind: rss
+    tier: 3
+    url: https://api.msrc.microsoft.com/update-guide/rss
+    max_items: 5
+    enabled: true
+
+  - id: cisco-talos
+    name: Cisco Talos Intelligence
+    kind: rss
+    tier: 3
+    url: https://blog.talosintelligence.com/rss/
+    max_items: 5
+    enabled: true
+
+  - id: unit42
+    name: Palo Alto Unit 42
+    kind: rss
+    tier: 3
+    url: https://unit42.paloaltonetworks.com/feed/
+    max_items: 5
+    enabled: true
+
+  - id: schneier
+    name: Schneier on Security
+    kind: rss
+    tier: 3
+    url: https://www.schneier.com/feed/atom/
+    max_items: 5
+    enabled: true

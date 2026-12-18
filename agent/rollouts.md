@@ -111,3 +111,56 @@ auth), take a verified backup and confirm the restore path with
 ```
 
 See [../batch/README.md](../batch/README.md) for setup and scheduling.
+
+## Threat Herald (Docker Compose on Axis)
+
+**Owner path**: `services/threat-herald/` managed by `./manage-service`
+(standalone image `threat-herald:latest` built from `~/repos/threat-herald`;
+outbound-only on `nginx_network` and `db_network`, backed by shared PostgreSQL
+`services/db`, AI Gateway `services/aigateway`, and SearXNG `services/websearch`).
+
+### Deploy
+
+```sh
+# 1. Offline: verify both repositories before live rollout
+~/repos/threat-herald/scripts/verify
+scripts/verify
+
+# 2. Tag previous image for quick rollback (if present) and build updated image
+docker image inspect threat-herald:latest >/dev/null 2>&1 \
+  && docker tag threat-herald:latest threat-herald:previous
+docker build -t threat-herald:latest ~/repos/threat-herald
+
+# 3. Provision DB role/database (idempotent) if first rollout
+./services/db/init/60-threat-herald.sh
+
+# 4. Dry-run verification without posting to live Slack
+docker compose --project-directory services/threat-herald run --rm threat-herald check-config
+docker compose --project-directory services/threat-herald run --rm threat-herald run-once --dry-run
+
+# 5. Start or restart the polling container
+./manage-service restart threat-herald
+```
+
+### Health check
+
+```sh
+# Container is up and healthy (heartbeat freshness checked by HEALTHCHECK)
+docker ps --filter name=threat-herald --format '{{.Status}}'
+
+# Inspect recent polling logs
+docker logs --tail 50 threat-herald
+
+# Verify Slack delivery (sends a test Block Kit message to the configured channel)
+docker exec threat-herald threat-herald test-slack
+```
+
+### Rollback
+
+```sh
+# Restore previous image tag and config files
+docker tag threat-herald:previous threat-herald:latest
+git -C ~/repos/NAL checkout <good> -- services/threat-herald/compose.yml services/threat-herald/threat-herald.yaml
+./manage-service restart threat-herald
+# Re-run the health check above.
+```

@@ -171,6 +171,13 @@ Start, stop, or restart one or more services with:
       <td>Stable</td>
     </tr>
     <tr>
+      <td>Threat Herald</td>
+      <td align="center">Service</td>
+      <td align="center">N/A</td>
+      <td>Autonomous AI security research &amp; Korean Slack briefing agent powered by AI Gateway, SearXNG, and shared PostgreSQL (<a href="./services/threat-herald"><code>services/threat-herald</code></a>)</td>
+      <td>Experimental</td>
+    </tr>
+    <tr>
       <th colspan="5">AI</th>
     </tr>
     <tr>
