@@ -4,6 +4,7 @@ agent:
   language: ko
   poll_interval_seconds: 2700 # 45 minutes
   max_steps: 24
+  max_searches_per_run: 5
   max_briefings_per_run: 5
   min_severity: medium
   cve_cooldown_hours: 72
