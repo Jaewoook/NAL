@@ -3,7 +3,7 @@
 agent:
   language: ko
   poll_interval_seconds: 2700 # 45 minutes
-  max_steps: 16
+  max_steps: 24
   max_briefings_per_run: 5
   min_severity: medium
   cve_cooldown_hours: 72
@@ -34,7 +34,7 @@ fetcher:
 nvd:
   enabled: true
   base_url: https://services.nvd.nist.gov/rest/json/cves/2.0
-  timeout_seconds: 15
+  timeout_seconds: 30
 
 tech_stack:
   - macOS / Apple Silicon (Axis Mac Mini M2, Atlas Mac Studio M5 Max)
@@ -71,7 +71,7 @@ feeds:
     name: KISA 보호나라 보안공지
     kind: rss
     tier: 1
-    url: https://knvd.krcert.or.kr/rss/securityNotice.do
+    url: https://knvd.krcert.or.kr/rss/security/notice
     max_items: 10
     enabled: true
 
@@ -121,7 +121,7 @@ feeds:
     name: Microsoft Security Response Center
     kind: rss
     tier: 3
-    url: https://msrc.microsoft.com/blog/feed
+    url: https://api.msrc.microsoft.com/update-guide/rss
     max_items: 5
     enabled: true
 
