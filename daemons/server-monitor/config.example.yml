@@ -14,7 +14,7 @@ cpu:
   spike:
     enabled: true
     threshold_percent: 85.0
-    sustained_seconds: 15
+    sustained_seconds: 60
     cooldown_minutes: 30
 
   # --- CPU Plunge Drop Detection (Crash / Sudden Termination) ---
@@ -82,7 +82,7 @@ heartbeat:
 
 # Periodic Health Digest (e.g., daily "All systems operational" status summary)
 digest:
-  enabled: false
+  enabled: true
   interval_hours: 24
 
 # Opt-in authenticated HTTP /metrics server (enable on peer hosts like Atlas
