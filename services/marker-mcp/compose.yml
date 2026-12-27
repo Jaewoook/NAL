@@ -1,0 +1,4 @@
+# Resolve storage paths from the NAL root, including via manage-services.sh.
+include:
+  - path: ./axis.yml
+    project_directory: ../..

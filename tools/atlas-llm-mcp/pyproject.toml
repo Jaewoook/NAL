@@ -24,7 +24,11 @@ atlas-llm-mcp = "local_server:main"
 marker-mcp-client = "marker_client:main"
 
 [tool.setuptools]
-py-modules = ["agent", "local_server", "marker_client"]
+py-modules = ["agent", "local_server", "marker_client", "marker_bundle"]
+packages = ["atlas_mcp_skills"]
+
+[tool.setuptools.package-data]
+atlas_mcp_skills = ["atlas-convert-pdf/SKILL.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

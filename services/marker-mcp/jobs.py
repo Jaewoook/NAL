@@ -1,0 +1,251 @@
+"""Single-process Axis queue. All job state transitions run on the ASGI event loop."""
+
+from dataclasses import asdict, dataclass
+from datetime import datetime
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+from time import time
+from typing import Literal, get_args
+from zipfile import ZipFile, ZIP_DEFLATED
+from zoneinfo import ZoneInfo
+
+Mode = Literal["quality", "balanced", "fast", "auto"]
+LEASE_SECONDS = 120
+MAX_ACTIVE = 12
+MAX_BUNDLE = 1024**3
+IMAGE = re.compile(r"images/[A-Za-z0-9_.-]+\.(?:png|jpe?g|webp|gif|tiff?)", re.I)
+
+
+@dataclass(frozen=True)
+class Settings:
+    root: Path
+    mode: str = "quality"
+    max_mib: int = 100
+    max_pages: int = 500
+    retries: int = 3
+    retention_hours: int = 24
+    cleanup_seconds: int = 300
+    timestamp: str = "%Y-%m-%d-%H-%M"
+    timezone: str = "Asia/Seoul"
+
+    @classmethod
+    def from_env(cls):
+        root = Path(os.getenv("MARKER_STORAGE_PATH", "data/pdf-convert")).expanduser()
+        if not root.is_absolute():
+            root = Path(__file__).resolve().parents[2] / root
+        return cls(
+            root.resolve(),
+            os.getenv("MARKER_DEFAULT_MODE", cls.mode),
+            int(os.getenv("MARKER_MAX_FILE_SIZE_MIB", cls.max_mib)),
+            int(os.getenv("MARKER_MAX_PAGES", cls.max_pages)),
+            int(os.getenv("MARKER_MAX_RETRIES", cls.retries)),
+            int(os.getenv("MARKER_RETENTION_HOURS", cls.retention_hours)),
+            int(os.getenv("MARKER_CLEANUP_INTERVAL_SECONDS", cls.cleanup_seconds)),
+            os.getenv("MARKER_TIMESTAMP_FORMAT", cls.timestamp),
+            os.getenv("MARKER_TIMEZONE", cls.timezone),
+        )
+
+    def __post_init__(self):
+        if self.mode not in get_args(Mode) or self.retries < 0:
+            raise ValueError("Invalid Marker default mode or retry count.")
+        if min(self.max_mib, self.max_pages, self.retention_hours, self.cleanup_seconds) < 1:
+            raise ValueError("Marker limits and timeouts must be positive.")
+        self.prefix()
+
+    def prefix(self):
+        value = datetime.now(ZoneInfo(self.timezone)).strftime(self.timestamp)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,45}", value):
+            raise ValueError("Use a filename-safe MARKER_TIMESTAMP_FORMAT.")
+        return value
+
+
+@dataclass
+class Job:
+    id: str
+    stem: str
+    folder: str
+    updated: float
+    status: str = "uploaded"
+    mode: str = ""
+    attempts: int = 0
+    lease: str = ""
+    error: str = ""
+
+
+def extract_result(archive: Path, dest: Path, job: Job):
+    """Accept only the fixed runner format. Never unpack user-supplied paths."""
+    seen = set()
+    total = 0
+    with ZipFile(archive) as bundle:
+        for entry in bundle.infolist():
+            name = entry.filename
+            total += entry.file_size
+            if total > MAX_BUNDLE or len(seen) >= 20000 or name.casefold() in seen:
+                raise ValueError("Invalid result size or duplicate entry.")
+            seen.add(name.casefold())
+            if name == "document.md":
+                target = dest / f"{job.stem}.md"
+            elif name == "metadata.json" or IMAGE.fullmatch(name):
+                target = dest / name
+            else:
+                raise ValueError("Unexpected file in result.")
+            target.parent.mkdir(exist_ok=True)
+            with bundle.open(entry) as source, target.open("xb") as output:
+                shutil.copyfileobj(source, output)
+    if "document.md" not in seen or "metadata.json" not in seen:
+        raise ValueError("Missing Markdown or metadata.")
+    if (dest / "metadata.json").stat().st_size > 1024**2:
+        raise ValueError("Oversized metadata.")
+    metadata = json.loads((dest / "metadata.json").read_text(encoding="utf-8"))
+    if not isinstance(metadata, dict) or not (dest / f"{job.stem}.md").stat().st_size:
+        raise ValueError("Missing output.")
+    metadata.update(document_id=job.id, mode=job.mode, filename=f"{job.stem}.pdf")
+    (dest / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def make_bundle(folder: Path, filename: str, output: Path):
+    with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=1) as bundle:
+        for name in (filename, "metadata.json"):
+            path = folder / name
+            if path.is_symlink():
+                raise ValueError("Invalid result file.")
+            bundle.write(path, path.relative_to(folder.parent))
+        images = folder / "images"
+        if images.is_dir() and not images.is_symlink():
+            for path in images.iterdir():
+                if IMAGE.fullmatch(f"images/{path.name}") and path.is_file() and not path.is_symlink():
+                    bundle.write(path, path.relative_to(folder.parent))
+
+
+class Queue:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.root = settings.root
+        self.state = self.root / ".jobs"
+        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.jobs: dict[str, Job] = {}
+        for path in self.state.glob("*.json"):
+            job = Job(**json.loads(path.read_text()))
+            if (path.stem != job.id or not re.fullmatch(r"[a-zA-Z0-9_-]{32}", job.id)
+                    or not job.folder or job.folder.startswith(".") or Path(job.folder).name != job.folder
+                    or Path(job.stem).name != job.stem):
+                raise ValueError("Invalid Marker queue record.")
+            self.jobs[job.id] = job
+            metadata = self.root / job.folder / "metadata.json"
+            if job.status == "running" and metadata.is_file():
+                # A crash after rename but before recording completion.
+                if json.loads(metadata.read_text()).get("document_id") == job.id:
+                    self.ready(job)
+            elif job.status in {"ready", "failed"}:
+                self.pdf(job).unlink(missing_ok=True)
+        for path in self.state.glob("*.pdf"):
+            if path.stem not in self.jobs:
+                path.unlink()
+        for path in self.state.glob(".tmp-*"):
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        self.expire()
+
+    def pdf(self, job: Job) -> Path:
+        return self.state / f"{job.id}.pdf"
+
+    def save(self, job: Job):
+        job.updated = time()
+        staged = self.state / f".tmp-{job.id}"
+        staged.write_text(json.dumps(asdict(job)), encoding="utf-8")
+        staged.replace(self.state / f"{job.id}.json")
+        self.jobs[job.id] = job
+
+    def add(self, filename: str, source: Path) -> Job:
+        name = Path(filename.replace("\\", "/")).stem
+        stem = re.sub(r"[^\w .()-]", "_", name).strip(" .") or "document"
+        stem = stem.encode()[:150].decode(errors="ignore").rstrip(" .")
+        base = f"{self.settings.prefix()}-{stem}"
+        folder = base
+        reserved = {job.folder.casefold() for job in self.jobs.values()}
+        number = 1
+        while folder.casefold() in reserved or (self.root / folder).exists():
+            number += 1
+            folder = f"{base}-{number}"
+        job = Job(secrets.token_urlsafe(24), stem, folder, time())
+        source.replace(self.pdf(job))
+        try:
+            self.save(job)
+        except OSError:
+            self.pdf(job).unlink(missing_ok=True)
+            raise
+        return job
+
+    def enqueue(self, job: Job, mode: Mode | None):
+        if job.status == "uploaded":
+            job.mode = mode or self.settings.mode
+            job.status = "queued"
+            self.save(job)
+
+    def claim(self) -> Job | None:
+        self.reap()
+        queued = (job for job in self.jobs.values() if job.status == "queued")
+        job = min(queued, key=lambda item: item.updated, default=None)
+        if job:
+            job.attempts += 1
+            job.status = "running"
+            job.lease = secrets.token_urlsafe(24)
+            self.save(job)
+        return job
+
+    def owns(self, job: Job, lease: str) -> bool:
+        return (job.status == "running" and secrets.compare_digest(job.lease, lease)
+                and time() - job.updated < LEASE_SECONDS)
+
+    def reap(self):
+        for job in self.jobs.values():
+            if job.status == "running" and time() - job.updated >= LEASE_SECONDS:
+                self.fail(job, "Atlas stopped responding.", True)
+
+    def fail(self, job: Job, message: str, retry: bool):
+        job.lease = ""
+        if retry and job.attempts <= self.settings.retries:
+            job.status = "queued"
+        else:
+            job.status = "failed"
+            job.error = message
+        self.save(job)
+        if job.status == "failed":
+            self.pdf(job).unlink(missing_ok=True)
+
+    def ready(self, job: Job):
+        job.status = "ready"
+        self.save(job)
+        self.pdf(job).unlink(missing_ok=True)
+
+    def remove(self, job: Job):
+        if job.status == "ready":
+            folder = self.root / job.folder
+            if folder.is_dir():
+                metadata = json.loads((folder / "metadata.json").read_text())
+                if metadata.get("document_id") != job.id:
+                    raise ValueError("Result ownership mismatch.")
+                shutil.rmtree(folder)
+        self.pdf(job).unlink(missing_ok=True)
+        (self.state / f"{job.id}.json").unlink(missing_ok=True)
+        del self.jobs[job.id]
+
+    def expire(self):
+        self.reap()
+        for job in list(self.jobs.values()):
+            age = time() - job.updated
+            if job.status == "running":
+                continue
+            ttl = self.settings.retention_hours * 3600 if job.status == "ready" else 3600
+            if age >= ttl:
+                try:
+                    self.remove(job)
+                except (OSError, ValueError):
+                    logging.exception("Could not remove expired Marker result %s", job.id)

@@ -24,7 +24,7 @@ Because `atlas-llm-mcp` runs locally on your machine, Atlas models can inspect, 
 - **Workspace File Tools** (strictly jailed to workspace root, ignoring external symlinks): `list_files`, `read_file`, `edit_file`, `write_file`, `grep_files`, `view_image` (PNG/JPEG/WebP/GIF up to 10 MB)
 - **Web Fetch** (SSRF guard validating every redirect hop before request, 512 KB stream cap): `fetch_url`
 - **Shell Execution** (opt-in via `allow_shell=True`, disabled by default): `run_command`
-- **PDF Conversion** (with a Marker token configured): `convert_pdf` sends workspace PDFs to [Marker MCP on Axis](../../services/marker-mcp) and returns Markdown in chunks.
+- **PDF Conversion** (with a Marker token configured): The `atlas-llm` MCP server exposes `convert_pdf` for saving workspace PDFs as Markdown. The Atlas agent loop can also use `convert_pdf` to read converted text in chunks. See [Marker setup](../../services/marker-mcp) for the endpoint and credentials.
 
 ---
 
@@ -171,6 +171,29 @@ Installed locations:
 - **Local (`--scope local --workspace <dir>`)**:
   - Antigravity & Codex: `<workspace>/.agents/skills/atlas-llm/SKILL.md`
   - Claude Code: `<workspace>/.claude/commands/atlas-llm.md` & `<workspace>/.claude/skills/atlas-llm/SKILL.md`
+
+### Convert a PDF
+
+Run `/atlas-convert-pdf` or `/atlas-convert-pdf --help` for local help. In Codex, use `$atlas-convert-pdf`. Quote paths containing spaces.
+
+```text
+/atlas-convert-pdf <pdf-path> [mode] [output-path]
+/atlas-convert-pdf reports/scan.pdf balanced
+/atlas-convert-pdf "papers/lab notes.pdf" quality ./notes/
+/atlas-convert-pdf report.pdf fast ./summary.md
+```
+
+The skill announces the mode, destination and relevant caveats once before uploading to Axis. It proceeds automatically and asks before switching an unavailable mode.
+
+| Mode | Best suited to |
+| --- | --- |
+| `quality` | Full-page vision OCR for difficult scans, equations and complex layouts. Usually the slowest option. |
+| `balanced`, `auto` | Mixed PDFs. Both select OCR by page content. |
+| `fast` | Simple digital PDFs where speed matters most. |
+
+The Axis default is normally `quality`. Marker 2.1.0 supports vision-assisted OCR through `balanced` and lacks full-page `quality` mode. Unlock encrypted PDFs first. The default limits are 100 MiB and 500 pages. Large jobs may take several minutes. Verify important numbers and equations against the original.
+
+The client extracts a ZIP containing Markdown, images and metadata into a timestamped directory beside the PDF. You can choose a new directory or an exact `.md` file inside the workspace. Its parent must exist. An explicit `summary.md` destination puts images and metadata in `summary.assets/`. Axis retains its copy for 24 hours by default. [Marker configuration](../../services/marker-mcp/README.md)
 
 ### Environment Variables
 

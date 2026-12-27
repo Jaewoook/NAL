@@ -1,0 +1,3 @@
+mlx-vlm==0.7.10
+# Surya's character-level tokenizer needs the pre-5.18 loader.
+transformers==5.17.0

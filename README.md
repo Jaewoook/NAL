@@ -202,11 +202,25 @@ Start, stop, or restart one or more services with:
       <td>Experimental</td>
     </tr>
     <tr>
+      <td>Marker MCP</td>
+      <td align="center">Service</td>
+      <td align="center"><code>127.0.0.1:8766/mcp</code> on Axis</td>
+      <td>PDF-to-Markdown MCP endpoint on Axis with the <a href="./daemons/marker-runner">outbound Atlas runner</a> (<a href="./services/marker-mcp"><code>services/marker-mcp</code></a>)</td>
+      <td>Experimental</td>
+    </tr>
+    <tr>
       <td>oMLX</td>
       <td align="center">Daemon</td>
       <td align="center"><a href="https://omlx.home.jaewook.me">https://omlx.home.jaewook.me</a></td>
       <td>Native bare-metal Apple Silicon MLX inference server &amp; dashboard on Atlas (M5 Max GPU, 128GB unified memory, continuous batching, prefix caching, <code>pfctl</code> restricted to Axis) (<a href="./daemons/omlx"><code>daemons/omlx</code></a>)</td>
       <td>Stable</td>
+    </tr>
+    <tr>
+      <td>Surya OCR</td>
+      <td align="center">Daemon</td>
+      <td align="center"><code>127.0.0.1:8768/v1</code> on Atlas</td>
+      <td>On-demand MLX vision inference for the Marker runner (<a href="./daemons/surya"><code>daemons/surya</code></a>)</td>
+      <td>Experimental</td>
     </tr>
     <tr>
       <td>Web Search</td>
@@ -280,7 +294,7 @@ Use `manage-daemon.sh` on the host that runs the service. Security Hub commands 
 ./manage-daemon.sh uninstall security-hub-agent
 ```
 
-Use `security-hub` for the hub, `security-hub-agent` for the agent, `server-monitor` for Server Monitor, `omlx` for oMLX, or `opencode-server` for OpenCode Server. Reinstall an existing agent service if you want it to switch to the dedicated agent binary. Install the external oMLX and OpenCode binaries using their daemon guides before managing their services. For Server Monitor on Linux, run `install` with permission to write the systemd unit and reload systemd.
+Use `security-hub` for the hub, `security-hub-agent` for the agent, `server-monitor` for Server Monitor, `omlx` for oMLX, `surya` for Surya OCR, `marker-runner` for the Atlas PDF queue consumer, or `opencode-server` for OpenCode Server. Reinstall an existing agent service if you want it to switch to the dedicated agent binary. Install the external oMLX and OpenCode binaries using their daemon guides before managing their services. For Server Monitor on Linux, run `install` with permission to write the systemd unit and reload systemd.
 
 New daemon directories are picked up automatically. Add an executable `daemons/<name>/service.sh` for lifecycle commands, including `restart` if supported. A `Makefile` with a `build` target adds support for `manage-daemon.sh build <name>`. For custom commands or service flags, provide an executable `manage.sh` that accepts `<target> <action> [flags]`. It runs from its daemon directory. An optional `daemon-targets` file declares one target per line, followed by any supported service platforms, such as `my-daemon Darwin Linux`. Without that file, the directory name is the target and service commands are available on all platforms.
 

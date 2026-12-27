@@ -6,8 +6,8 @@ import asyncio
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any
-from urllib.parse import urlsplit
+from typing import Annotated, Any, Literal
+from urllib.parse import quote, urlsplit
 
 import httpx
 from mcp import ClientSession
@@ -15,7 +15,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-MAX_PDF_BYTES = 20 * 1024 * 1024
+Mode = Literal["quality", "balanced", "fast", "auto"]
 
 
 @dataclass(frozen=True)
@@ -52,6 +52,7 @@ class MarkerClient:
         document_id: str = "",
         offset: int = 0,
         max_chars: int = 6000,
+        mode: Mode | None = None,
     ) -> dict[str, Any]:
         if (pdf_path is None) == (not document_id):
             raise ValueError("Provide either a PDF path for a new conversion or an existing document_id.")
@@ -62,11 +63,13 @@ class MarkerClient:
             headers={"Authorization": f"Bearer {self.token}"}, timeout=30, trust_env=False
         ) as client:
             if pdf_path is not None:
-                pdf = await asyncio.to_thread(_read_pdf, pdf_path)
+                if pdf_path.suffix.lower() != ".pdf" or not pdf_path.is_file():
+                    raise ValueError("Select an existing .pdf file.")
                 response = await client.post(
                     self.url.removesuffix("/mcp") + "/documents",
-                    content=pdf,
-                    headers={"Content-Type": "application/pdf"},
+                    content=_pdf_chunks(pdf_path),
+                    headers={"Content-Type": "application/pdf", "X-PDF-Name": quote(pdf_path.name)},
+                    timeout=300,
                 )
                 if response.status_code in {413, 415, 422, 429}:
                     raise ValueError(response.json()["error"])
@@ -78,6 +81,8 @@ class MarkerClient:
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         arguments = {"document_id": document_id, "offset": offset, "max_chars": max_chars}
+                        if mode is not None:
+                            arguments["mode"] = mode
                         deadline = asyncio.get_running_loop().time() + 10
                         while True:
                             result = await session.call_tool("convert_pdf", arguments)
@@ -92,15 +97,35 @@ class MarkerClient:
             except Exception as exc:
                 raise ValueError(f"Marker MCP request failed. Retry with document_id {document_id}.") from exc
 
+    async def download_bundle(self, document_id: str, archive: Path) -> None:
+        url = self.url.removesuffix("/mcp") + f"/documents/{document_id}/bundle"
+        async with httpx.AsyncClient(trust_env=False, timeout=300) as client:
+            async with client.stream("GET", url, headers={"Authorization": f"Bearer {self.token}"}) as response:
+                response.raise_for_status()
+                with archive.open("xb") as output:
+                    async for chunk in response.aiter_bytes(256 * 1024):
+                        if output.tell() + len(chunk) > 2 * 1024**3:
+                            raise ValueError("Conversion archive exceeds the download limit.")
+                        output.write(chunk)
 
-def _read_pdf(path: Path) -> bytes:
-    if path.suffix.lower() != ".pdf" or not path.is_file():
-        raise ValueError("Select an existing .pdf file.")
+    async def download_markdown(self, document_id: str) -> str:
+        url = self.url.removesuffix("/mcp") + f"/documents/{document_id}/markdown"
+        async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+            response = await client.get(url, headers={"Authorization": f"Bearer {self.token}"})
+            response.raise_for_status()
+            return response.text
+
+    async def delete_document(self, document_id: str) -> None:
+        url = self.url.removesuffix("/mcp") + f"/documents/{document_id}"
+        async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+            response = await client.delete(url, headers={"Authorization": f"Bearer {self.token}"})
+            response.raise_for_status()
+
+
+async def _pdf_chunks(path: Path):
     with path.open("rb") as source:
-        pdf = source.read(MAX_PDF_BYTES + 1)
-    if len(pdf) > MAX_PDF_BYTES:
-        raise ValueError("PDF exceeds 20 MiB.")
-    return pdf
+        while chunk := await asyncio.to_thread(source.read, 256 * 1024):
+            yield chunk
 
 
 mcp = FastMCP("marker-client")
@@ -112,8 +137,9 @@ async def convert_pdf(
     document_id: str = "",
     offset: Annotated[int, Field(ge=0)] = 0,
     max_chars: Annotated[int, Field(ge=1, le=12000)] = 6000,
+    mode: Mode | None = None,
 ) -> dict[str, Any]:
-    """Convert a user-selected local PDF to Markdown using Marker on Axis.
+    """Convert a user-selected local PDF to Markdown through Marker MCP on Axis.
 
     Give the absolute PDF path on the first call. If queued or running, call
     again with its document_id. For more Markdown, pass next_offset as offset.
@@ -122,7 +148,7 @@ async def convert_pdf(
     if client is None:
         raise ValueError("Set MARKER_MCP_TOKEN or install the Marker token in ~/.config/marker-mcp/token.")
     path = Path(pdf_path).expanduser().resolve() if pdf_path else None
-    return await client.convert_pdf(pdf_path=path, document_id=document_id, offset=offset, max_chars=max_chars)
+    return await client.convert_pdf(pdf_path=path, document_id=document_id, offset=offset, max_chars=max_chars, mode=mode)
 
 
 def main():

@@ -9,6 +9,7 @@ The AI Gateway (`aigateway`, powered by LiteLLM Proxy) provides a unified, centr
 - **SSO & RBAC**: Strict Authentik Generic OIDC SSO enforcement for the AI Gateway Admin UI with automatic redirection and all password/environment logins disabled.
 - **Database Persistence**: Stores keys, team permissions, model metadata, and usage tracking in PostgreSQL (`services/db`).
 - **Local Isolation**: Port `4000` is bound locally to `127.0.0.1` and exposed to the internal Docker network `nginx_network` at `172.22.0.14`.
+- **PDF workflows**: `atlas-llm-mcp` can send converted Markdown to LiteLLM for analysis. The [Marker MCP service](../marker-mcp/README.md) on Axis queues PDF conversions for the [Atlas runner](../../daemons/marker-runner).
 
 ---
 

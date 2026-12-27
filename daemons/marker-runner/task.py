@@ -1,0 +1,66 @@
+"""Short-lived helper run by the Python interpreter that owns marker_single."""
+
+from importlib.metadata import version
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from zipfile import ZipFile, ZIP_DEFLATED
+
+CLI = Path(os.environ["MARKER_CLI"])
+PDF = Path("document.pdf")
+IMAGE = re.compile(r"[A-Za-z0-9_.-]+\.(?:png|jpe?g|webp|gif|tiff?)", re.I)
+
+
+def check(mode: str, limit: int):
+    from pypdfium2 import PdfDocument, PdfiumError
+
+    try:
+        with PdfDocument(PDF) as pdf:
+            if not 1 <= len(pdf) <= limit:
+                raise SystemExit(10)
+    except PdfiumError:
+        raise SystemExit(10)
+    if mode == "vllm":
+        help_text = subprocess.check_output([CLI, "--help"], text=True)
+        if not re.search(r"--mode\s+\[[^\]]*\bvllm\b", help_text, re.I):
+            raise SystemExit(11)
+
+
+def package(markdown: Path, mode: str):
+    text = markdown.read_text(encoding="utf-8")
+    metadata = {"marker_version": version("marker-pdf"), "marker_mode": mode}
+    with ZipFile("result.zip", "w", compression=ZIP_DEFLATED, compresslevel=1) as bundle:
+        for image in markdown.parent.iterdir():
+            if image.is_symlink() or not image.is_file() or not IMAGE.fullmatch(image.name):
+                continue
+            # Marker emits sibling image filenames in Markdown and HTML tables.
+            dest = f"images/{image.name}"
+            pattern = r"""(?P<prefix>\]\(|src=["'])(?:\./)?""" + re.escape(image.name) + r"""(?=[)"'\s])"""
+            text = re.sub(pattern, lambda match: match["prefix"] + dest, text)
+            bundle.write(image, dest)
+        bundle.writestr("document.md", text)
+        bundle.writestr("metadata.json", json.dumps(metadata))
+
+
+def main():
+    action, mode = sys.argv[1:3]
+    if mode not in {"vllm", "balanced", "fast"}:
+        raise ValueError("Unknown mode")
+    if action == "check":
+        check(mode, int(sys.argv[3]))
+    elif action == "convert":
+        subprocess.run([CLI, PDF, "--output_dir", "out", "--output_format", "markdown", "--mode", mode],
+                       check=True)
+        outputs = list(Path("out").rglob("document.md"))
+        if len(outputs) != 1 or outputs[0].is_symlink():
+            raise SystemExit(12)
+        package(outputs[0], mode)
+    else:
+        raise ValueError("Unknown task")
+
+
+if __name__ == "__main__":
+    main()

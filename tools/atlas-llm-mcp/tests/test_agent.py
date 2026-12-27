@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -120,7 +120,7 @@ class AgentToolsTest(unittest.TestCase):
                 agent.execute_tool("convert_pdf", {"path": "report.pdf"}, workspace, set(), marker=marker)
             )
             self.assertEqual(json.loads(converted), result)
-            convert.assert_awaited_once_with(pdf_path=workspace / "report.pdf", document_id="", offset=0)
+            convert.assert_awaited_once_with(pdf_path=workspace / "report.pdf", document_id="", offset=0, mode=None)
 
     def test_shell_tool_gating(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -298,8 +298,9 @@ class AgentToolsTest(unittest.TestCase):
 
     def test_local_mcp_tools_prompt_and_skill_installer(self) -> None:
         tools = set(local_server.mcp._tool_manager._tools.keys())
-        self.assertEqual(tools, {"list_models", "chat_completion", "multi_turn_chat", "run_agent_task"})
+        self.assertEqual(tools, {"list_models", "chat_completion", "multi_turn_chat", "run_agent_task", "convert_pdf"})
         self.assertIn("atlas-llm", local_server.mcp._prompt_manager._prompts)
+        self.assertIn("atlas-convert-pdf", local_server.mcp._prompt_manager._prompts)
 
         with tempfile.TemporaryDirectory() as tmp:
             fake_home = Path(tmp)
@@ -320,6 +321,13 @@ class AgentToolsTest(unittest.TestCase):
             )
             for p in installed:
                 self.assertIn("name: atlas-llm", p.read_text(encoding="utf-8"))
+            pdf_skills = local_server.install_pdf_skill(fake_home, "global", None)
+            self.assertEqual(len(pdf_skills), 3)
+            for p in pdf_skills:
+                installed_pdf = p.read_text(encoding="utf-8")
+                self.assertIn("name: atlas-convert-pdf", installed_pdf)
+                self.assertIn("--help", installed_pdf)
+                self.assertIn(local_server.atlas_convert_pdf_prompt().split("## Usage", 1)[1], installed_pdf)
 
             # Local workspace scope
             project = Path(tmp) / "my-project"
@@ -343,6 +351,59 @@ class AgentToolsTest(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 local_server.install_slash_command(home=fake_home, scope="invalid")
+
+    def test_pdf_prompt_help_is_local_and_contains_no_conversion_request(self) -> None:
+        with patch.object(local_server.MarkerClient, "from_environment") as client:
+            help_text = local_server.atlas_convert_pdf_prompt()
+            for args in ({"pdf_path": "  "}, {"pdf_path": "--help"}, {"pdf_path": "report.pdf", "mode": "--help"}):
+                self.assertEqual(local_server.atlas_convert_pdf_prompt(**args), help_text)
+            client.assert_not_called()
+        self.assertIn("/atlas-convert-pdf <pdf-path> [mode] [output-path]", help_text)
+        for mode in get_args(local_server.Mode):
+            self.assertIn(f"`{mode}`", help_text)
+        for detail in ("100 MiB", "500 pages", "24 hours", "ZIP", "2.1.0"):
+            self.assertIn(detail, help_text)
+        self.assertNotIn("document_id", help_text)
+
+    def test_pdf_prompt_preserves_request_and_validates_mode(self) -> None:
+        request = {"pdf_path": "papers/연구 paper.pdf", "mode": "balanced", "output_path": "notes/new folder"}
+        prompt = local_server.atlas_convert_pdf_prompt(**request)
+        self.assertEqual(json.loads(prompt.splitlines()[-1]), request)
+        self.assertIn("Before uploading", prompt)
+        self.assertIn("ask before", prompt)
+        default_request = local_server.atlas_convert_pdf_prompt("report.pdf")
+        self.assertEqual(json.loads(default_request.splitlines()[-1]), {"pdf_path": "report.pdf"})
+        invalid = local_server.atlas_convert_pdf_prompt("report.pdf", mode="typo")
+        self.assertIn("Unknown mode", invalid)
+        self.assertNotIn("document_id", invalid)
+
+    def test_convert_pdf_resumes_and_saves_full_markdown_inside_workspace(self) -> None:
+        document_id = "a" * 32
+        client = AsyncMock()
+        client.convert_pdf.side_effect = [
+            {"status": "queued", "document_id": document_id},
+            {"status": "ready", "document_id": document_id, "markdown": "#"},
+        ]
+        client.download_markdown.return_value = "# Complete Markdown\n"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            local_server.MarkerClient, "from_environment", return_value=client
+        ):
+            workspace = Path(tmp).resolve()
+            with self.assertRaisesRegex(ValueError, "escapes workspace"):
+                asyncio.run(local_server.convert_pdf("scan.pdf", "../outside.md", str(workspace)))
+            client.convert_pdf.assert_not_called()
+
+            queued = asyncio.run(local_server.convert_pdf("scan.pdf", workspace=str(workspace)))
+            self.assertEqual(queued["status"], "queued")
+            self.assertFalse((workspace / "scan.md").exists())
+            saved = asyncio.run(local_server.convert_pdf(
+                output_path=queued["output_path"], workspace=str(workspace), document_id=document_id
+            ))
+            self.assertEqual(saved["status"], "ready")
+            self.assertEqual((workspace / "scan.md").read_text(), "# Complete Markdown\n")
+            client.delete_document.assert_awaited_once_with(document_id)
+            with self.assertRaisesRegex(ValueError, "Output already exists"):
+                asyncio.run(local_server.convert_pdf("scan.pdf", "scan.md", workspace=str(workspace)))
 
     def test_image_encoding_validation_and_build_user_content(self) -> None:
         tiny_png = (
