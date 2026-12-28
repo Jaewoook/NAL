@@ -4,8 +4,9 @@ Coding agents (Codex, Antigravity, OpenCode) share one policy engine,
 `scripts/agent-guard`, wired into each client's tool boundary:
 
 - **deny** reads/writes of secret material: `.env*` files (except the
-  committed `.env.test` fixture), `secrets/`, `credentials*`, `id_rsa*`,
-  `*.pem`, `*.key`, `.netrc` — including shell commands that name them;
+  committed `.env.test` fixture and `.env.example` templates), `secrets/`,
+  `credentials*`, `id_rsa*`, `*.pem`, `*.key`, `.netrc` — including shell
+  commands that name them;
 - **ask** before live-infrastructure or destructive commands:
   `manage-service`, deploy scripts, `gh release`, `kubectl`/`helm`/`ansible`,
   cloud CLIs (`aws`, `gcloud`, `az`, `terraform`, …), `git push --force`,
