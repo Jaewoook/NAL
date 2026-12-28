@@ -27,7 +27,7 @@ Axis Docker Compose configuration for the standalone **`threat-herald`** autonom
 3. **Create private environment config**:
 
    ```sh
-   cp services/threat-herald/env.example services/threat-herald/.env
+   cp services/threat-herald/.env.example services/threat-herald/.env
    chmod 600 services/threat-herald/.env
    # Fill in THREAT_HERALD_DB_PASS, LLM_API_KEY, SLACK_BOT_TOKEN, SLACK_CHANNEL_ID
    ```

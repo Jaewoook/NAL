@@ -17,7 +17,8 @@ Input contract (normalised by the per-client adapter in scripts/agent-hooks):
 
 Rules:
   * deny reads or writes of secret material (.env files except .env.test
-    fixtures, secrets/, credentials*, id_rsa*, *.pem, *.key, .netrc);
+    fixtures and .env.example templates, secrets/, credentials*, id_rsa*,
+    *.pem, *.key, .netrc);
   * ask on live-infrastructure commands (deploy scripts, manage-service,
   * gh release, kubectl/helm/ansible, cloud CLIs, git push --force,
     git reset --hard, sudo, rm -rf);
@@ -40,7 +41,7 @@ SECRET_NAME_RE = re.compile(
     r"|id_rsa(?:\.pub)?|.*\.pem|.*\.key|\.netrc$)",
     re.IGNORECASE,
 )
-FIXTURE_NAMES = {".env.test", "env.test"}
+FIXTURE_NAMES = {".env.test", "env.test", ".env.example", "env.example"}
 
 # A path-looking token inside a command or apply_patch text: at least one
 # path separator or a leading dot, so bare words are not treated as paths.
@@ -84,8 +85,8 @@ def decide(payload: dict) -> dict:
             return {
                 "decision": "deny",
                 "reason": (
-                    f"{text} is secret material. Use the committed .env.test "
-                    "fixture instead, or ask the user to share the value."
+                    f"{text} is secret material. Use the committed .env.test or "
+                    ".env.example template instead, or ask the user to share the value."
                 ),
             }
     if tool == "command" and text:
@@ -98,7 +99,7 @@ def decide(payload: dict) -> dict:
                     "decision": "deny",
                     "reason": (
                         f"command references {candidate}, which is secret material. "
-                        "Use the committed .env.test fixture instead."
+                        "Use the committed .env.test or .env.example template instead."
                     ),
                 }
         for pattern, why in LIVE_COMMAND_PATTERNS:

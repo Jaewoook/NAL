@@ -52,9 +52,15 @@ class AgentGuardPolicyTest(unittest.TestCase):
                     self.assertIn("secret", verdict["reason"])
 
     def test_env_test_fixture_is_allowed(self):
-        for path in ("services/llm/.env.test", "sub/env.test"):
-            with self.subTest(path=path):
-                self.assertEqual(guard({"tool": "read", "text": path})["decision"], "allow")
+        for tool in ("read", "write"):
+            for path in (
+                "services/llm/.env.test",
+                "sub/env.test",
+                "services/threat-herald/.env.example",
+                "sub/env.example",
+            ):
+                with self.subTest(tool=tool, path=path):
+                    self.assertEqual(guard({"tool": tool, "text": path})["decision"], "allow")
 
     def test_benign_paths_are_allowed(self):
         for path in ("services/llm/docker-compose.yml", "web/index.ts", "README.md"):
@@ -94,8 +100,12 @@ class AgentGuardPolicyTest(unittest.TestCase):
                 self.assertEqual(guard({"tool": "command", "text": command})["decision"], "deny")
 
     def test_env_test_in_command_is_allowed(self):
-        verdict = guard({"tool": "command", "text": "bash test-websearch-env.sh services/llm/.env.test"})
-        self.assertEqual(verdict["decision"], "allow")
+        for command in (
+            "bash test-websearch-env.sh services/llm/.env.test",
+            "git add services/threat-herald/.env.example",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(guard({"tool": "command", "text": command})["decision"], "allow")
 
     def test_benign_commands_are_allowed(self):
         for command in (
