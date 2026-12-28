@@ -355,7 +355,7 @@ func updateCandidates(versions []parsedVer, current parsedVer, pinned, stableOnl
 		if stableOnly && v.suffix != "" && !strings.EqualFold(v.suffix, "stable") {
 			continue
 		}
-		if pinned && v.suffix != current.suffix && !(prerelease && v.suffix == "") {
+		if pinned && v.suffix != current.suffix && (!prerelease || v.suffix != "") {
 			continue
 		}
 		candidates = append(candidates, v)
