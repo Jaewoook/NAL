@@ -3,6 +3,7 @@ package digest
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -90,20 +91,23 @@ func (e *Engine) BuildDigest(now time.Time, m *models.SystemMetrics) (*models.Al
 		tempLines += fmt.Sprintf("• GPU Temp: %.1f°C\n", m.GPUTempCelsius)
 	}
 
+	diskLines := formatDigestDiskLines(m)
+
 	msg := fmt.Sprintf(
 		"Periodic System Health Digest\n"+
 			"• Version: %s\n"+
 			"• CPU: %.1f%%\n"+
-			tempLines+
+			"%s"+
 			"• Memory: %.1f%%\n"+
-			"• Disk: %.1f%%\n"+
+			"%s"+
 			"• Load Averages: %.2f (1m), %.2f (5m), %.2f (15m)\n"+
 			"• Uptime: %s\n"+
 			"• Status: All systems operational",
 		version.Current(),
 		m.CPUPercent,
+		tempLines,
 		m.MemoryPercent,
-		m.DiskPercent,
+		diskLines,
 		m.Load1,
 		m.Load5,
 		m.Load15,
@@ -122,6 +126,18 @@ func (e *Engine) BuildDigest(now time.Time, m *models.SystemMetrics) (*models.Al
 	}
 
 	return alert, nil
+}
+
+// IsDue reports whether the digest interval has elapsed at now without
+// advancing lastTick. Callers can use this to lazily collect expensive
+// diagnostics (such as multi-mount disk scans) only when a digest will emit.
+func (e *Engine) IsDue(now time.Time) bool {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastTick.IsZero() || now.Sub(e.lastTick) >= e.interval
 }
 
 // Tick evaluates whether the digest interval has elapsed.
@@ -144,4 +160,57 @@ func (e *Engine) Tick(now time.Time, m *models.SystemMetrics) (*models.Alert, er
 	e.mu.Unlock()
 
 	return e.BuildDigest(now, m)
+}
+
+func formatDigestDiskLines(m *models.SystemMetrics) string {
+	var sb strings.Builder
+	if m.DiskFailed {
+		if m.DiskMountPoint != "" {
+			fmt.Fprintf(&sb, "• Disk (%s): unavailable (collection failed)\n", m.DiskMountPoint)
+		} else {
+			fmt.Fprintln(&sb, "• Disk: unavailable (collection failed)")
+		}
+		for _, d := range m.Disks {
+			fmt.Fprintf(&sb, "  - %s: %.1f%% (%s / %s, %s free)\n",
+				d.MountPoint, d.UsedPercent,
+				models.FormatBytes(d.UsedBytes),
+				models.FormatBytes(d.TotalBytes),
+				models.FormatBytes(d.AvailableBytes))
+		}
+		return sb.String()
+	}
+
+	primaryIdx := models.PrimaryDiskIndex(m.Disks, m.DiskMountPoint, m.DiskTotalBytes)
+	if m.DiskTotalBytes > 0 {
+		if m.DiskMountPoint != "" {
+			fmt.Fprintf(&sb, "• Disk: %.1f%% (%s: %s / %s, %s free)\n",
+				m.DiskPercent, m.DiskMountPoint,
+				models.FormatBytes(m.DiskUsedBytes),
+				models.FormatBytes(m.DiskTotalBytes),
+				models.FormatBytes(m.DiskAvailableBytes))
+		} else {
+			fmt.Fprintf(&sb, "• Disk: %.1f%% (%s / %s, %s free)\n",
+				m.DiskPercent,
+				models.FormatBytes(m.DiskUsedBytes),
+				models.FormatBytes(m.DiskTotalBytes),
+				models.FormatBytes(m.DiskAvailableBytes))
+		}
+	} else {
+		fmt.Fprintf(&sb, "• Disk: %.1f%%\n", m.DiskPercent)
+	}
+
+	for i, d := range m.Disks {
+		if m.DiskTotalBytes > 0 && i == primaryIdx {
+			continue
+		}
+		if len(m.Disks) == 1 && m.DiskTotalBytes > 0 && m.DiskMountPoint == "" {
+			continue
+		}
+		fmt.Fprintf(&sb, "  - %s: %.1f%% (%s / %s, %s free)\n",
+			d.MountPoint, d.UsedPercent,
+			models.FormatBytes(d.UsedBytes),
+			models.FormatBytes(d.TotalBytes),
+			models.FormatBytes(d.AvailableBytes))
+	}
+	return sb.String()
 }

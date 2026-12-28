@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jaewoook/server-monitor/internal/config"
 	"github.com/jaewoook/server-monitor/internal/metricsapi"
+	"github.com/jaewoook/server-monitor/internal/models"
 	"github.com/jaewoook/server-monitor/internal/service"
 )
 
@@ -65,6 +67,7 @@ func TestCheckCommand(t *testing.T) {
 		"CPU Utilization",
 		"Memory Utilization",
 		"Disk Utilization",
+		"free",
 		"Load Averages",
 	}
 	for _, frag := range expectedFragments {
@@ -431,6 +434,12 @@ server:
 	if payload.MemoryFailed || payload.MemoryPercent <= 0 {
 		t.Errorf("memory telemetry missing: %+v", payload)
 	}
+	if payload.DiskFailed || payload.DiskPercent <= 0 || payload.DiskTotalBytes == 0 {
+		t.Errorf("disk telemetry missing: %+v", payload)
+	}
+	if len(payload.Disks) == 0 || payload.Disks[0].TotalBytes == 0 {
+		t.Errorf("disk mounts missing: %+v", payload.Disks)
+	}
 }
 
 func TestMetricsCommandInvalidConfig(t *testing.T) {
@@ -538,5 +547,150 @@ metrics_api:
 	combined := stdout.String() + stderr.String()
 	if strings.Contains(combined, "metrics-api-secret-token") {
 		t.Errorf("metrics_api auth_token leaked into output:\n%s", combined)
+	}
+}
+
+func TestPrintHealthReportDiskFormatting(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Name = "arca"
+	cfg.Health.Disk.MountPoint = "/volume2"
+
+	t.Run("single mount avoids duplicate disk section", func(t *testing.T) {
+		var buf bytes.Buffer
+		m := &models.SystemMetrics{
+			Timestamp:          time.Now(),
+			DiskPercent:        25.0,
+			DiskMountPoint:     "/volume2",
+			DiskUsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+			DiskTotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+			DiskAvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+			Disks: []models.DiskUsage{
+				{
+					MountPoint:     "/volume2",
+					Fstype:         "btrfs",
+					UsedPercent:    25.0,
+					UsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+					TotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+					AvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+				},
+			},
+		}
+		printHealthReport(&buf, cfg, m, nil)
+		out := buf.String()
+		if !strings.Contains(out, "Disk Utilization:   25.0% (/volume2: 2.0 TiB / 8.0 TiB, 6.0 TiB free)") {
+			t.Errorf("missing primary disk line:\n%s", out)
+		}
+		if strings.Contains(out, "[Disk Space Usage]") {
+			t.Errorf("should not duplicate single mount in separate section:\n%s", out)
+		}
+	})
+
+	t.Run("multi mount aligns long paths", func(t *testing.T) {
+		var buf bytes.Buffer
+		m := &models.SystemMetrics{
+			Timestamp:          time.Now(),
+			DiskPercent:        25.0,
+			DiskMountPoint:     "/volume2",
+			DiskUsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+			DiskTotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+			DiskAvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+			Disks: []models.DiskUsage{
+				{
+					MountPoint:     "/volume2",
+					Fstype:         "btrfs",
+					UsedPercent:    25.0,
+					UsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+					TotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+					AvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+				},
+				{
+					MountPoint:     "/Volumes/ExternalBackupDrive",
+					Fstype:         "apfs",
+					UsedPercent:    50.0,
+					UsedBytes:      1 * 1024 * 1024 * 1024 * 1024,
+					TotalBytes:     2 * 1024 * 1024 * 1024 * 1024,
+					AvailableBytes: 1 * 1024 * 1024 * 1024 * 1024,
+				},
+			},
+		}
+		printHealthReport(&buf, cfg, m, nil)
+		out := buf.String()
+		if !strings.Contains(out, "[Disk Space Usage]") || !strings.Contains(out, "/Volumes/ExternalBackupDrive  ") {
+			t.Errorf("expected aligned multi-mount section:\n%s", out)
+		}
+	})
+
+	t.Run("disk failure prints explicit error", func(t *testing.T) {
+		var buf bytes.Buffer
+		m := &models.SystemMetrics{
+			Timestamp:      time.Now(),
+			DiskFailed:     true,
+			DiskMountPoint: "/volume2",
+		}
+		printHealthReport(&buf, cfg, m, nil)
+		out := buf.String()
+		if !strings.Contains(out, "Disk Utilization:   error (collection failed) (/volume2)") {
+			t.Errorf("expected explicit disk failure line:\n%s", out)
+		}
+	})
+
+	t.Run("subdir primary on single-mount host avoids duplicate disk section", func(t *testing.T) {
+		var buf bytes.Buffer
+		m := &models.SystemMetrics{
+			Timestamp:          time.Now(),
+			DiskPercent:        25.0,
+			DiskMountPoint:     "/volume2/docker",
+			DiskUsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+			DiskTotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+			DiskAvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+			Disks: []models.DiskUsage{
+				{
+					MountPoint:     "/volume2",
+					Fstype:         "btrfs",
+					UsedPercent:    25.0,
+					UsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+					TotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+					AvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+				},
+			},
+		}
+		printHealthReport(&buf, cfg, m, nil)
+		out := buf.String()
+		if strings.Contains(out, "[Disk Space Usage]") {
+			t.Errorf("subdir primary should not duplicate covering single mount:\n%s", out)
+		}
+	})
+}
+
+func TestCheckCommandPartialDiskFailurePrintsReportAndReturnsNonZero(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yml")
+	cfgContent := `
+server:
+  name: "partial-check-node"
+health:
+  disk:
+    mount_point: "/nonexistent_disk_mount_xyz_98765"
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0644); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runApp([]string{"check", "-config", cfgPath}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit code on partial disk failure, got 0")
+	}
+	if !strings.Contains(stderr.String(), "partial metric collection") {
+		t.Errorf("expected partial warning on stderr, got: %s", stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"Disk Utilization:   error (collection failed) (/nonexistent_disk_mount_xyz_98765)",
+		"[Disk Space Usage]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected partial report on stdout to contain %q, got:\n%s", want, out)
+		}
 	}
 }

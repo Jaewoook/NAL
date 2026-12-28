@@ -24,6 +24,54 @@ func FormatUptime(seconds uint64) string {
 	return fmt.Sprintf("%ds", secs)
 }
 
+// FormatBytes formats a byte count using binary IEC units (KiB, MiB, GiB, TiB, ...).
+func FormatBytes(bytes uint64) string {
+	const unit = 1024
+	if bytes < unit {
+		return fmt.Sprintf("%d B", bytes)
+	}
+	div, exp := uint64(unit), 0
+	for n := bytes / unit; n >= unit && exp < 5; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
+}
+
+// PrimaryDiskIndex returns the index in disks matching mount (exact match
+// first, otherwise the longest ancestor mount whose TotalBytes equals total).
+// Returns -1 when no entry matches.
+func PrimaryDiskIndex(disks []DiskUsage, mount string, total uint64) int {
+	if mount == "" {
+		return -1
+	}
+	for i, d := range disks {
+		if d.MountPoint == mount {
+			return i
+		}
+	}
+	if total == 0 {
+		return -1
+	}
+	bestIdx := -1
+	bestLen := -1
+	for i, d := range disks {
+		if d.MountPoint == "" {
+			continue
+		}
+		isAncestor := (d.MountPoint == "/" && strings.HasPrefix(mount, "/")) ||
+			strings.HasPrefix(mount, d.MountPoint+"/")
+		if isAncestor && len(d.MountPoint) > bestLen {
+			bestIdx = i
+			bestLen = len(d.MountPoint)
+		}
+	}
+	if bestIdx >= 0 && disks[bestIdx].TotalBytes == total {
+		return bestIdx
+	}
+	return -1
+}
+
 // FormatProcessesTable formats top processes into an aligned, rune-safe plaintext table.
 func FormatProcessesTable(processes []ProcessInfo) string {
 	if len(processes) == 0 {

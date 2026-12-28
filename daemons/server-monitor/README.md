@@ -17,7 +17,7 @@ Alerts are dispatched across multiple channels including **Telegram**, **Discord
   - Detects abrupt plunges in CPU load ($\ge 40\%$ drop within a 15-second window from an active baseline $\ge 50\%$), catching sudden process crashes or pipeline failures.
   - One-shot incident alert with cooldown—no false recovery alarms when your server naturally idles.
 - **Server Health & Resource Monitoring:**
-  - Real-time telemetry: aggregate CPU %, per-mount disk usage %, RAM usage & available MB, system load averages (1m, 5m, 15m), and system uptime.
+  - Real-time telemetry: aggregate CPU %, local mounted filesystem disk space usage (total, used, available, and usage %), RAM usage & capacity, system load averages (1m, 5m, 15m), and system uptime.
   - **Thermal & Hardware Temperature:** Real-time CPU and GPU average temperature sensing with anomaly detection and high-temperature alerts (default threshold: 75.0°C).
   - **Process Attribution:** Automatically inspects and attaches the top CPU-consuming processes (PID, Name, CPU%, Memory%) to alert notifications.
 - **Server Aliveness & Outbound Dead-Man's Switch:**
@@ -99,7 +99,7 @@ Uptime:    33d 2h 15m 10s
   CPU Utilization:    7.4%
   CPU Temperature:    42.0°C
   Memory Utilization: 66.8%
-  Disk Utilization:   82.9% (/)
+  Disk Utilization:   82.9% (/: 768.2 GiB / 926.4 GiB, 158.2 GiB free)
   Load Averages:      2.10 (1m), 2.05 (5m), 1.98 (15m)
 
 [Top Processes by CPU]
@@ -178,7 +178,8 @@ status from Slack:
 ```text
 /server-monitor ram             # RAM usage on both hosts
 /server-monitor ram atlas       # RAM usage on Atlas only
-/server-monitor usage [axis|atlas]        # CPU, RAM, GPU utilization, uptime
+/server-monitor disk [axis|atlas]         # Local mounted disk space usage
+/server-monitor usage [axis|atlas]        # CPU, RAM, disk, GPU utilization, uptime
 /server-monitor temperature [axis|atlas]  # CPU and GPU temperatures
 ```
 
@@ -212,10 +213,11 @@ Setup:
 
    `GET /metrics` (and the local `server-monitor metrics` CLI command) returns
    one JSON object with current CPU, RAM (percentage plus capacity when
-   available), CPU/GPU temperature, GPU utilization (macOS accelerator
-   telemetry), load, and uptime. Nothing from Slack is ever interpolated into a
-   URL or shell command, and redirects are disabled so bearer tokens cannot
-   leak.
+   available), disk space usage (primary mount capacity plus all local mounted
+   filesystems in `disks`), CPU/GPU temperature, GPU utilization (macOS
+   accelerator telemetry), load, and uptime. Nothing from Slack is ever
+   interpolated into a URL or shell command, and redirects are disabled so
+   bearer tokens cannot leak.
 5. Restart the daemon on Axis (`./server-monitor service restart`). The
    listener starts with `run` and reconnects with backoff on failures.
 

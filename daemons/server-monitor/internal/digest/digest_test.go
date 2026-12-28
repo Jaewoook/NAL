@@ -271,3 +271,122 @@ func TestDigestWithTemperature(t *testing.T) {
 		t.Errorf("expected GPU Temp in message, got:\n%s", alert.Message)
 	}
 }
+
+func TestDigestWithDiskCapacityAndMounts(t *testing.T) {
+	engine := New("disk-host", 24*time.Hour)
+	m := sampleMetrics()
+	m.DiskMountPoint = "/volume2"
+	m.DiskPercent = 25.0
+	m.DiskUsedBytes = 2 * 1024 * 1024 * 1024 * 1024
+	m.DiskTotalBytes = 8 * 1024 * 1024 * 1024 * 1024
+	m.DiskAvailableBytes = 6 * 1024 * 1024 * 1024 * 1024
+	m.Disks = []models.DiskUsage{
+		{
+			MountPoint:     "/volume2",
+			UsedPercent:    25.0,
+			UsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+			TotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+			AvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+		},
+		{
+			MountPoint:     "/",
+			UsedPercent:    40.0,
+			UsedBytes:      40 * 1024 * 1024 * 1024,
+			TotalBytes:     100 * 1024 * 1024 * 1024,
+			AvailableBytes: 60 * 1024 * 1024 * 1024,
+		},
+	}
+
+	alert, err := engine.BuildDigest(time.Now(), m)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, want := range []string{
+		"• Disk: 25.0% (/volume2: 2.0 TiB / 8.0 TiB, 6.0 TiB free)",
+		"  - /: 40.0% (40.0 GiB / 100.0 GiB, 60.0 GiB free)",
+	} {
+		if !strings.Contains(alert.Message, want) {
+			t.Errorf("digest message missing %q:\n%s", want, alert.Message)
+		}
+	}
+	if strings.Contains(alert.Message, "  - /volume2:") {
+		t.Errorf("digest duplicated primary mount /volume2:\n%s", alert.Message)
+	}
+}
+
+func TestDigestDiskFailedAndIsDue(t *testing.T) {
+	engine := New("disk-host", 24*time.Hour)
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if !engine.IsDue(t0) {
+		t.Error("expected IsDue true on fresh engine")
+	}
+	engine.SetLastTick(t0)
+	if engine.IsDue(t0.Add(time.Hour)) {
+		t.Error("expected IsDue false before interval")
+	}
+	if !engine.IsDue(t0.Add(24 * time.Hour)) {
+		t.Error("expected IsDue true after interval")
+	}
+
+	m := sampleMetrics()
+	m.DiskFailed = true
+	m.DiskMountPoint = "/volume2"
+	m.DiskPercent = 0
+	m.Disks = []models.DiskUsage{
+		{
+			MountPoint:     "/",
+			UsedPercent:    40.0,
+			UsedBytes:      40 * 1024 * 1024 * 1024,
+			TotalBytes:     100 * 1024 * 1024 * 1024,
+			AvailableBytes: 60 * 1024 * 1024 * 1024,
+		},
+	}
+
+	alert, err := engine.BuildDigest(t0, m)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(alert.Message, "• Disk (/volume2): unavailable (collection failed)") {
+		t.Errorf("expected explicit disk failure line, got:\n%s", alert.Message)
+	}
+	if strings.Contains(alert.Message, "Disk: 0.0%") {
+		t.Errorf("fabricated 0.0%% on DiskFailed:\n%s", alert.Message)
+	}
+	if !strings.Contains(alert.Message, "  - /: 40.0% (40.0 GiB / 100.0 GiB, 60.0 GiB free)") {
+		t.Errorf("expected healthy secondary mount to still appear:\n%s", alert.Message)
+	}
+
+	// Subdirectory mount_point covering /volume2 must not duplicate /volume2.
+	sub := sampleMetrics()
+	sub.DiskMountPoint = "/volume2/docker"
+	sub.DiskPercent = 25.0
+	sub.DiskTotalBytes = 8 * 1024 * 1024 * 1024 * 1024
+	sub.DiskUsedBytes = 2 * 1024 * 1024 * 1024 * 1024
+	sub.DiskAvailableBytes = 6 * 1024 * 1024 * 1024 * 1024
+	sub.Disks = []models.DiskUsage{
+		{
+			MountPoint:     "/volume2",
+			UsedPercent:    25.0,
+			TotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+			UsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+			AvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+		},
+		{
+			MountPoint:     "/",
+			UsedPercent:    40.0,
+			TotalBytes:     100 * 1024 * 1024 * 1024,
+			UsedBytes:      40 * 1024 * 1024 * 1024,
+			AvailableBytes: 60 * 1024 * 1024 * 1024,
+		},
+	}
+	subAlert, err := engine.BuildDigest(t0, sub)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(subAlert.Message, "  - /volume2:") {
+		t.Errorf("subdir primary mount duplicated ancestor /volume2:\n%s", subAlert.Message)
+	}
+	if !strings.Contains(subAlert.Message, "  - /: 40.0%") {
+		t.Errorf("expected secondary / mount in digest:\n%s", subAlert.Message)
+	}
+}

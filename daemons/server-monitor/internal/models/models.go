@@ -25,6 +25,17 @@ type ProcessInfo struct {
 	MemoryPercent float32 `json:"memory_percent" yaml:"memory_percent"`
 }
 
+// DiskUsage captures capacity and utilization for a single mounted filesystem.
+type DiskUsage struct {
+	MountPoint     string  `json:"mount_point" yaml:"mount_point"`
+	Device         string  `json:"device,omitempty" yaml:"device,omitempty"`
+	Fstype         string  `json:"fstype,omitempty" yaml:"fstype,omitempty"`
+	TotalBytes     uint64  `json:"total_bytes" yaml:"total_bytes"`
+	UsedBytes      uint64  `json:"used_bytes" yaml:"used_bytes"`
+	AvailableBytes uint64  `json:"available_bytes" yaml:"available_bytes"`
+	UsedPercent    float64 `json:"used_percent" yaml:"used_percent"`
+}
+
 // SystemMetrics captures point-in-time system resource utilization and telemetry.
 type SystemMetrics struct {
 	Timestamp      time.Time     `json:"timestamp" yaml:"timestamp"`
@@ -48,6 +59,14 @@ type SystemMetrics struct {
 	// percentage when the platform exposes it. Zero means unavailable.
 	MemoryUsedBytes  uint64 `json:"memory_used_bytes,omitempty" yaml:"memory_used_bytes,omitempty"`
 	MemoryTotalBytes uint64 `json:"memory_total_bytes,omitempty" yaml:"memory_total_bytes,omitempty"`
+
+	// Disk capacity for the configured primary mount point and all local
+	// mounted filesystems. Zero capacity fields mean unavailable.
+	DiskMountPoint     string      `json:"disk_mount_point,omitempty" yaml:"disk_mount_point,omitempty"`
+	DiskUsedBytes      uint64      `json:"disk_used_bytes,omitempty" yaml:"disk_used_bytes,omitempty"`
+	DiskTotalBytes     uint64      `json:"disk_total_bytes,omitempty" yaml:"disk_total_bytes,omitempty"`
+	DiskAvailableBytes uint64      `json:"disk_available_bytes,omitempty" yaml:"disk_available_bytes,omitempty"`
+	Disks              []DiskUsage `json:"disks,omitempty" yaml:"disks,omitempty"`
 
 	// GPU utilization (macOS accelerator telemetry). GPUFailed marks an
 	// attempted-but-failed read so on-demand status can report an explicit
