@@ -81,7 +81,15 @@ func cleanUpstreamVersion(raw string) string {
 }
 
 func mapItemToOSVPackage(item models.ManagedItem) (eco, pkgName, cleanVer string, ok bool) {
-	cleanVer = cleanUpstreamVersion(item.CurrentVersion)
+	version := effectiveScanVersion(item)
+	cleanVer = cleanUpstreamVersion(version)
+	// A prerelease is a distinct upstream version, unlike an image flavor.
+	if item.TargetType == models.TargetDocker {
+		withoutBuild, _, _ := strings.Cut(version, "+")
+		if v, parsed := parseVersionTag(withoutBuild); parsed && isPrereleaseSuffix(v.suffix) {
+			cleanVer = strings.TrimPrefix(withoutBuild, "v")
+		}
+	}
 	if cleanVer == "" || IsFloatingTag(cleanVer) {
 		return "", "", "", false
 	}
@@ -93,10 +101,10 @@ func mapItemToOSVPackage(item models.ManagedItem) (eco, pkgName, cleanVer string
 		return "Go", "github.com/cloudflare/cloudflared", cleanVer, true
 	case strings.Contains(ref, "authentik") || baseName == "auth":
 		return "PyPI", "authentik", cleanVer, true
-	case strings.Contains(ref, "home-assistant") || strings.Contains(ref, "homeassistant"):
-		return "PyPI", "homeassistant", cleanVer, true
 	case strings.Contains(ref, "matter-hub"):
 		return "npm", "home-assistant-matter-hub", cleanVer, true
+	case strings.Contains(ref, "home-assistant") || strings.Contains(ref, "homeassistant"):
+		return "PyPI", "homeassistant", cleanVer, true
 	case strings.Contains(ref, "open-webui"):
 		return "PyPI", "open-webui", cleanVer, true
 	case strings.Contains(ref, "portainer"):

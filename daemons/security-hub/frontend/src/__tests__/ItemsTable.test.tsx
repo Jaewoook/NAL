@@ -335,4 +335,110 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
     expect(within(supportedRow).getByText('Supported')).toBeInTheDocument();
     expect(within(supportedRow).getByText('Supported until 2029-11-14')).toBeInTheDocument();
   });
+
+  it.each(['docker.io/library/postgres', 'quay.io/org/app'])(
+    'keeps the recommended target and allows prereleases for %s',
+    (imageRef) => {
+      const onSelectVersion = vi.fn();
+      const item = {
+        ...baseDockerItem,
+        name: 'database',
+        image_ref: imageRef,
+        current_version: '16.4-alpine',
+        latest_version: '16.6-alpine',
+        available_tags: ['17.0-rc.1', '16.6-alpine', '16.6', 'dev', 'nightly'],
+      };
+      render(
+        <ItemsTable
+          items={[item]}
+          hubNode="Axis"
+          selectedVersions={{}}
+          onSelectVersion={onSelectVersion}
+          onOpenBrokenLinkage={vi.fn()}
+          onOpenUpdateModal={vi.fn()}
+          onSkipItem={vi.fn()}
+          onUnskipItem={vi.fn()}
+          onRollbackService={vi.fn()}
+        />
+      );
+      const select = screen.getByLabelText('Target version for database');
+      expect(select).toHaveValue('16.6-alpine');
+      for (const tag of ['17.0-rc.1', '16.6', 'dev', 'nightly']) {
+        fireEvent.change(select, { target: { value: tag } });
+        expect(onSelectVersion).toHaveBeenLastCalledWith('Axis:docker:database', tag);
+      }
+    }
+  );
+
+  it('displays resolved image version for floating GHCR tags without duplicating matching pinned tags', () => {
+    const floatingGhcrItem: ManagedItem = {
+      ...baseDockerItem,
+      name: 'llm',
+      image_ref: 'ghcr.io/open-webui/open-webui:main',
+      current_version: 'main',
+      resolved_version: 'v0.6.15',
+      current_digest: 'sha256:abcdef1234567890',
+      latest_version: 'v0.6.16',
+      available_tags: ['main', 'v0.6.17-rc.1', 'v0.6.16', 'v0.6.15', 'dev'],
+      outdated: true,
+      has_rollback: false,
+      release_notes_url: 'https://github.com/open-webui/open-webui/releases',
+    };
+    const pinnedGhcrItem: ManagedItem = {
+      ...baseDockerItem,
+      name: 'matter-hub',
+      image_ref: 'ghcr.io/riddix/home-assistant-matter-hub:2.0.57',
+      current_version: '2.0.57',
+      resolved_version: 'v2.0.57',
+      latest_version: '2.0.58',
+      available_tags: ['2.0.58', '2.0.57'],
+      outdated: true,
+      has_rollback: false,
+      release_notes_url: 'https://github.com/riddix/home-assistant-matter-hub/releases',
+    };
+
+    const onSelectVersion = vi.fn();
+    render(
+      <ItemsTable
+        items={[floatingGhcrItem, pinnedGhcrItem]}
+        hubNode="Axis"
+        selectedVersions={{}}
+        onSelectVersion={onSelectVersion}
+        onOpenBrokenLinkage={vi.fn()}
+        onOpenUpdateModal={vi.fn()}
+        onSkipItem={vi.fn()}
+        onUnskipItem={vi.fn()}
+        onRollbackService={vi.fn()}
+      />
+    );
+
+    const floatingRow = screen.getByText('llm').closest('tr');
+    if (!floatingRow) throw new Error('expected llm table row');
+    expect(within(floatingRow).getByText('main')).toBeInTheDocument();
+    expect(within(floatingRow).getByTitle('Resolved image version: v0.6.15')).toHaveTextContent(
+      'v0.6.15'
+    );
+    const digest = within(floatingRow).getByRole('button', { name: 'Digest' });
+    expect(digest).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(digest);
+    expect(within(floatingRow).getByText('sha256:abcdef1234567890')).toBeInTheDocument();
+    expect(within(floatingRow).getByText('v0.6.15', { selector: 'span' })).toBeInTheDocument();
+
+    const select = within(floatingRow).getByLabelText(
+      'Target version for llm'
+    ) as HTMLSelectElement;
+    expect(select.value).toBe('main');
+    expect(within(select).getByRole('option', { name: 'v0.6.16' })).toHaveValue('v0.6.16');
+
+    for (const tag of ['v0.6.17-rc.1', 'dev']) {
+      expect(within(select).getByRole('option', { name: tag })).toHaveValue(tag);
+      fireEvent.change(select, { target: { value: tag } });
+      expect(onSelectVersion).toHaveBeenLastCalledWith(expect.any(String), tag);
+    }
+
+    const pinnedRow = screen.getByText('matter-hub').closest('tr');
+    if (!pinnedRow) throw new Error('expected matter-hub table row');
+    expect(within(pinnedRow).getByText('2.0.57')).toBeInTheDocument();
+    expect(within(pinnedRow).queryByTitle(/Resolved image version:/i)).not.toBeInTheDocument();
+  });
 });

@@ -78,13 +78,35 @@ export function getItemKey(item: ManagedItem, hubNode: string): string {
   return `${nodeName}:${item.target_type}:${item.name}`;
 }
 
-const FLOATING_DOCKER_TAGS = new Set(['latest', 'main', 'master', 'edge', 'stable', 'nightly']);
+const FLOATING_DOCKER_TAGS = new Set(['latest', 'main', 'master', 'edge', 'stable']);
+const PRERELEASE_CHANNELS = new Set([
+  'nightly',
+  'rc',
+  'dev',
+  'develop',
+  'alpha',
+  'beta',
+  'pre',
+  'preview',
+  'canary',
+  'snapshot',
+  'experimental',
+]);
 
 export function isFloatingDockerTag(tag?: string): boolean {
   const lower = String(tag || '')
     .trim()
     .toLowerCase();
-  return FLOATING_DOCKER_TAGS.has(lower) || lower.endsWith('-latest');
+  return (
+    FLOATING_DOCKER_TAGS.has(lower) || PRERELEASE_CHANNELS.has(lower) || lower.endsWith('-latest')
+  );
+}
+
+// Keep the configured tag as the update target. The resolved version is display-only.
+export function getDisplayResolvedVersion(item: ManagedItem): string | null {
+  if (item.target_type !== 'docker' || !isFloatingDockerTag(item.current_version)) return null;
+  const resolved = item.resolved_version?.trim();
+  return resolved && !isFloatingDockerTag(resolved) ? resolved : null;
 }
 
 /**
@@ -161,6 +183,7 @@ export function getVersionReleaseUrl(item: ManagedItem, selectedVersion: string)
   if (ghMatch) {
     const repoPath = ghMatch[1];
     const repoLower = repoPath.toLowerCase();
+    if (PRERELEASE_CHANNELS.has(rawTag.toLowerCase())) return baseUrl;
     if (isFloating) {
       return `https://github.com/${repoPath}/releases/latest`;
     }

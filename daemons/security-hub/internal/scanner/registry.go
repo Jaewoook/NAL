@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const ghcrHost = "https://ghcr.io"
+
 type RegistryClient struct {
 	httpClient *http.Client
 }
@@ -40,7 +42,7 @@ func isPrereleaseSuffix(s string) bool {
 	if lower == "" {
 		return false
 	}
-	for _, p := range []string{"rc", "alpha", "beta", "dev", "pre", "preview", "canary"} {
+	for _, p := range []string{"rc", "alpha", "beta", "dev", "pre", "canary", "nightly", "snapshot", "experimental"} {
 		if strings.HasPrefix(lower, p) {
 			return true
 		}
@@ -99,7 +101,8 @@ func parseRegistryHostAndRepo(imageRepo string) (host, repo, tokenURL string) {
 	domain, path := NormalizeDockerRepo(imageRepo)
 	switch domain {
 	case "ghcr.io":
-		return "https://ghcr.io", path, fmt.Sprintf("https://ghcr.io/token?service=ghcr.io&scope=repository:%s:pull", path)
+		path = strings.ToLower(path)
+		return ghcrHost, path, fmt.Sprintf(ghcrHost+"/token?service=ghcr.io&scope=%s", url.QueryEscape("repository:"+path+":pull"))
 	case "lscr.io":
 		return "https://lscr.io", path, fmt.Sprintf("https://lscr.io/token?scope=repository:%s:pull", path)
 	case "docker.io":
@@ -225,12 +228,15 @@ func (r *RegistryClient) fetchTagsList(ctx context.Context, host, repo, token st
 	if r.httpClient == nil {
 		return nil, token, fmt.Errorf("http client is nil")
 	}
-	nextURL := fmt.Sprintf("%s/v2/%s/tags/list?n=200", host, repo)
+	// Large registries may list thousands of build tags before a versioned release.
+	const pageSize, maxPages = 1000, 100
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	nextURL := fmt.Sprintf("%s/v2/%s/tags/list?n=%d", host, repo, pageSize)
 	var allTags []string
 	seenURLs := make(map[string]bool)
 	discoveredChallenge := false
 
-	const maxPages = 5
 	for page := 0; page < maxPages && nextURL != ""; page++ {
 		if seenURLs[nextURL] {
 			break
@@ -239,19 +245,16 @@ func (r *RegistryClient) fetchTagsList(ctx context.Context, host, repo, token st
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL, nil)
 		if err != nil {
-			return nil, token, err
+			return allTags, token, err
 		}
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		resp, err := r.httpClient.Do(req)
 		if err != nil {
-			if len(allTags) > 0 {
-				return allTags, token, nil
-			}
-			return nil, token, err
+			return allTags, token, err
 		}
-		if resp.StatusCode == http.StatusUnauthorized && token == "" && !discoveredChallenge {
+		if resp.StatusCode == http.StatusUnauthorized && !discoveredChallenge && (token == "" || host == ghcrHost) {
 			discoveredChallenge = true
 			wwwAuth := resp.Header.Get("WWW-Authenticate")
 			resp.Body.Close()
@@ -263,30 +266,27 @@ func (r *RegistryClient) fetchTagsList(ctx context.Context, host, repo, token st
 					continue
 				}
 			}
-			return nil, token, fmt.Errorf("registry returned HTTP 401")
+			return allTags, token, fmt.Errorf("registry returned HTTP 401")
 		}
 		if resp.StatusCode != http.StatusOK {
 			status := resp.StatusCode
 			resp.Body.Close()
-			if len(allTags) > 0 {
-				return allTags, token, nil
-			}
-			return nil, token, fmt.Errorf("registry returned HTTP %d", status)
+			return allTags, token, fmt.Errorf("registry returned HTTP %d", status)
 		}
 		var payload struct {
 			Tags []string `json:"tags"`
 		}
 		decErr := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload)
-		linkHdr := resp.Header.Get("Link")
+		linkHdr := strings.Join(resp.Header.Values("Link"), ", ")
 		resp.Body.Close()
 		if decErr != nil {
-			if len(allTags) > 0 {
-				return allTags, token, nil
-			}
-			return nil, token, decErr
+			return allTags, token, decErr
 		}
 		allTags = append(allTags, payload.Tags...)
 		nextURL = parseNextLinkURL(nextURL, linkHdr)
+	}
+	if nextURL != "" {
+		return allTags, token, fmt.Errorf("incomplete registry tag pagination")
 	}
 	return allTags, token, nil
 }
@@ -294,7 +294,7 @@ func (r *RegistryClient) fetchTagsList(ctx context.Context, host, repo, token st
 func (r *RegistryClient) resolveDigestAndToken(ctx context.Context, host, repo, currentTag, tokenURL string) (string, string) {
 	token := r.fetchToken(ctx, tokenURL)
 	remoteDigest, wwwAuth := r.fetchRemoteDigest(ctx, host, repo, currentTag, token)
-	if remoteDigest == "" && token == "" && wwwAuth != "" {
+	if remoteDigest == "" && (token == "" || host == ghcrHost) && wwwAuth != "" {
 		if bearerURL := parseWWWAuthenticateBearer(wwwAuth, repo); bearerURL != "" {
 			if tok := r.fetchToken(ctx, bearerURL); tok != "" {
 				token = tok
@@ -318,34 +318,55 @@ func parseCurrentTagSemver(currentTag string) (parsedVer, bool) {
 	return parsedVer{}, false
 }
 
-func filterAndSortCandidateTags(rawTags []string, curParsed parsedVer, curIsSemver bool) []parsedVer {
-	curPrerelease := curIsSemver && isPrereleaseSuffix(curParsed.suffix)
-	var candidates []parsedVer
-	for _, t := range rawTags {
-		pv, ok := parseVersionTag(t)
-		if !ok {
+var registryTagRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+
+// Keep every valid tag for manual selection, including channels and build variants.
+func splitRegistryTags(rawTags []string) (versions []parsedVer, aliases []string) {
+	seen := make(map[string]bool, len(rawTags))
+	for _, tag := range rawTags {
+		if seen[tag] || !registryTagRE.MatchString(tag) {
 			continue
 		}
-		if curIsSemver && curParsed.suffix != pv.suffix {
-			if !curPrerelease || pv.suffix != "" {
-				continue
-			}
+		seen[tag] = true
+		if v, ok := parseVersionTag(tag); ok {
+			versions = append(versions, v)
+		} else {
+			aliases = append(aliases, tag)
 		}
-		candidates = append(candidates, pv)
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		return compareParsedVer(candidates[i], candidates[j]) > 0
+	sort.SliceStable(versions, func(i, j int) bool {
+		a, b := versions[i], versions[j]
+		if cmp := compareParsedVer(a, b); cmp != 0 {
+			return cmp > 0
+		}
+		return a.suffix == "" && b.suffix != ""
 	})
+	return versions, aliases
+}
+
+// Apply release and flavor policy only to the recommended update.
+func updateCandidates(versions []parsedVer, current parsedVer, pinned, stableOnly bool) []parsedVer {
+	if !pinned && !stableOnly {
+		return versions
+	}
+	var candidates []parsedVer
+	prerelease := isPrereleaseSuffix(current.suffix)
+	for _, v := range versions {
+		if stableOnly && v.suffix != "" && !strings.EqualFold(v.suffix, "stable") {
+			continue
+		}
+		if pinned && v.suffix != current.suffix && (!prerelease || v.suffix != "") {
+			continue
+		}
+		candidates = append(candidates, v)
+	}
 	return candidates
 }
 
 func topCandidateTags(candidates []parsedVer, limit int) []string {
-	var tags []string
-	for _, c := range candidates {
-		tags = append(tags, c.raw)
-		if len(tags) >= limit {
-			break
-		}
+	tags := make([]string, min(len(candidates), limit))
+	for i := range tags {
+		tags[i] = candidates[i].raw
 	}
 	return tags
 }
@@ -383,59 +404,118 @@ func ensureTargetTagsIncluded(availableTags []string, currentTag, latestVersion 
 	return availableTags
 }
 
-func selectImageUpdateTarget(currentTag, currentDigest, remoteDigest string, curParsed parsedVer, curIsSemver bool, candidates []parsedVer, includeLatest bool) (latestVersion string, availableTags []string, outdated bool) {
-	availableTags = topCandidateTags(candidates, 12)
-
+func selectImageUpdateTarget(currentTag, currentDigest, remoteDigest string, curParsed parsedVer, curIsSemver bool, candidates []parsedVer) (string, bool) {
 	if IsFloatingTag(currentTag) {
-		if !containsTag(availableTags, currentTag) {
-			availableTags = append([]string{currentTag}, availableTags...)
-		}
-		if includeLatest && !containsTag(availableTags, "latest") {
-			availableTags = append([]string{"latest"}, availableTags...)
-		}
-		latestVersion = currentTag
+		latest := currentTag
 		if len(candidates) > 0 {
-			latestVersion = candidates[0].raw
+			latest = candidates[0].raw
 		}
-		outdated = currentDigest != "" && remoteDigest != "" && currentDigest != remoteDigest
-		return latestVersion, availableTags, outdated
+		return latest, currentDigest != "" && remoteDigest != "" && currentDigest != remoteDigest
 	}
-
-	latestVersion = currentTag
 	if curIsSemver && len(candidates) > 0 {
-		bestCandidate := candidates[0].raw
+		best := candidates[0]
 		for _, c := range candidates {
 			if c.major == curParsed.major {
-				bestCandidate = c.raw
+				best = c
 				break
 			}
 		}
-		if latestParsed, ok := parseVersionTag(bestCandidate); ok && compareParsedVer(latestParsed, curParsed) > 0 {
-			latestVersion = bestCandidate
-			outdated = true
+		if compareParsedVer(best, curParsed) > 0 {
+			return best.raw, true
 		}
 	}
-	availableTags = ensureTargetTagsIncluded(availableTags, currentTag, latestVersion, includeLatest)
-	return latestVersion, availableTags, outdated
+	return currentTag, false
 }
 
 func hasFlavorSuffix(curParsed parsedVer, curIsSemver bool) bool {
 	return curIsSemver && curParsed.suffix != "" && !isPrereleaseSuffix(curParsed.suffix)
 }
 
-func (r *RegistryClient) CheckImageUpdates(ctx context.Context, imageRef string, currentDigest string) (latestVersion string, availableTags []string, remoteDigest string, outdated bool, err error) {
+// ImageUpdateCheck holds the resolved registry update result for a Docker image reference.
+type ImageUpdateCheck struct {
+	LatestVersion   string
+	AvailableTags   []string
+	RemoteDigest    string
+	ResolvedVersion string
+	Outdated        bool
+}
+
+func (r *RegistryClient) resolveDigestMatchingTag(ctx context.Context, host, repo, currentDigest, token string, tags []string) string {
+	if currentDigest == "" || len(tags) == 0 || r.httpClient == nil {
+		return ""
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	for _, tag := range tags {
+		if resolveCtx.Err() != nil {
+			break
+		}
+		digest, _ := r.fetchRemoteDigest(resolveCtx, host, repo, tag, token)
+		if digest != "" && digest == currentDigest {
+			return tag
+		}
+	}
+	return ""
+}
+
+func (r *RegistryClient) CheckImageUpdatesDetailed(ctx context.Context, imageRef string, currentDigest string, resolveFloatingDigest bool) (ImageUpdateCheck, error) {
 	imageRepo, currentTag := SplitImageRepoAndTag(imageRef)
 	host, repo, tokenURL := parseRegistryHostAndRepo(imageRepo)
 	remoteDigest, token := r.resolveDigestAndToken(ctx, host, repo, currentTag, tokenURL)
 
 	rawTags, resolvedToken, tagsErr := r.fetchTagsList(ctx, host, repo, token)
-	if tagsErr != nil && remoteDigest == "" {
-		return currentTag, []string{currentTag}, "", false, tagsErr
+	if tagsErr != nil && remoteDigest == "" && len(rawTags) == 0 {
+		return ImageUpdateCheck{
+			LatestVersion: currentTag,
+			AvailableTags: []string{currentTag},
+		}, tagsErr
 	}
 
+	floating := IsFloatingTag(currentTag)
 	curParsed, curIsSemver := parseCurrentTagSemver(currentTag)
+	if floating {
+		curIsSemver = false // "1-latest" is a channel, not a pinned flavor.
+	}
 	includeLatest := !hasFlavorSuffix(curParsed, curIsSemver) && r.hasLatestTag(ctx, host, repo, currentTag, resolvedToken, rawTags)
-	candidates := filterAndSortCandidateTags(rawTags, curParsed, curIsSemver)
-	latestVersion, availableTags, outdated = selectImageUpdateTarget(currentTag, currentDigest, remoteDigest, curParsed, curIsSemver, candidates, includeLatest)
-	return latestVersion, availableTags, remoteDigest, outdated, nil
+	versions, aliases := splitRegistryTags(rawTags)
+	candidates := updateCandidates(versions, curParsed, curIsSemver, floating)
+	latestVersion, outdated := selectImageUpdateTarget(currentTag, currentDigest, remoteDigest, curParsed, curIsSemver, candidates)
+
+	// Partial lists can populate the picker but cannot establish the latest release.
+	if tagsErr != nil {
+		latestVersion = currentTag
+		outdated = floating && currentDigest != "" && remoteDigest != "" && currentDigest != remoteDigest
+	}
+
+	availableTags := append(topCandidateTags(versions, len(versions)), aliases...)
+	if floating && !containsTag(availableTags, currentTag) {
+		availableTags = append([]string{currentTag}, availableTags...)
+	}
+	availableTags = ensureTargetTagsIncluded(availableTags, currentTag, latestVersion, includeLatest)
+
+	resolvedVersion := ""
+	if resolveFloatingDigest && host == ghcrHost && floating && currentDigest != "" {
+		// Keep one of the five lookups for the newest stable release even
+		// when a project publishes many preview builds or image variants.
+		const maxProbes = 5
+		probes := topCandidateTags(versions, maxProbes)
+		if len(probes) == maxProbes && len(candidates) > 0 && !containsTag(probes, candidates[0].raw) {
+			probes[maxProbes-1] = candidates[0].raw
+		}
+		resolvedVersion = r.resolveDigestMatchingTag(ctx, host, repo, currentDigest, resolvedToken, probes)
+	}
+
+	return ImageUpdateCheck{
+		LatestVersion:   latestVersion,
+		AvailableTags:   availableTags,
+		RemoteDigest:    remoteDigest,
+		ResolvedVersion: resolvedVersion,
+		Outdated:        outdated,
+	}, nil
+}
+
+func (r *RegistryClient) CheckImageUpdates(ctx context.Context, imageRef string, currentDigest string) (latestVersion string, availableTags []string, remoteDigest string, outdated bool, err error) {
+	res, err := r.CheckImageUpdatesDetailed(ctx, imageRef, currentDigest, false)
+	return res.LatestVersion, res.AvailableTags, res.RemoteDigest, res.Outdated, err
 }

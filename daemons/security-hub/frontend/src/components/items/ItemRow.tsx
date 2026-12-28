@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { cn } from '../../lib/cn';
 import {
   formatTargetVersionOptionLabel,
+  getDisplayResolvedVersion,
   getItemKey,
   getVersionReleaseUrl,
   resolveTargetVersion,
@@ -96,6 +97,7 @@ export const ItemRow: React.FC<ItemRowProps> = ({
   const nodeName = item.node || hubNode || 'local';
   const itemKey = getItemKey(item, hubNode);
   const { tags, selectedVer } = resolveTargetVersion(item, chosenVersion);
+  const resolvedVersion = getDisplayResolvedVersion(item);
   const versionReleaseUrl = getVersionReleaseUrl(item, selectedVer);
   const serviceStatus = item.service_status && serviceStatusBadges.get(item.service_status);
   const dotStatus = getItemStatusDot(item, serviceStatus?.attention ?? false);
@@ -159,7 +161,17 @@ export const ItemRow: React.FC<ItemRowProps> = ({
       </td>
 
       <td className="px-4 py-3.5 align-middle">
-        <div>{item.current_version}</div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span>{item.current_version}</span>
+          {resolvedVersion && (
+            <span
+              className="text-xs font-mono text-sky-300 bg-sky-500/10 border border-sky-500/30 rounded px-1.5 py-0.5"
+              title={`Resolved image version: ${resolvedVersion}`}
+            >
+              {resolvedVersion}
+            </span>
+          )}
+        </div>
         {item.current_digest && (
           <div className="mt-0.5">
             <button

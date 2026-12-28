@@ -34,6 +34,7 @@ type DockerImageMetadata struct {
 	Found        bool
 	LocalOnly    bool // True when image exists locally with empty RepoDigests (built locally, never pulled/pushed)
 	Digest       string
+	RepoTags     []string
 	OCISource    string
 	OCIURL       string
 	OCIVersion   string
@@ -145,7 +146,8 @@ func NormalizeDockerRepo(imageRepo string) (domain, path string) {
 func IsFloatingTag(tag string) bool {
 	lower := strings.ToLower(strings.TrimSpace(tag))
 	switch lower {
-	case "latest", "main", "master", "edge", "stable", "nightly":
+	case "latest", "main", "master", "edge", "stable", "nightly",
+		"rc", "dev", "develop", "alpha", "beta", "pre", "preview", "canary", "snapshot", "experimental":
 		return true
 	}
 	return strings.HasSuffix(lower, "-latest")
@@ -348,11 +350,12 @@ func matchRepoDigest(digests []string, imageRef string) string {
 			continue
 		}
 		digestVal := d[atIdx+1:]
-		if fallback == "" {
+		// GHCR update checks compare manifests for this repository only.
+		if fallback == "" && wantDomain != "ghcr.io" {
 			fallback = digestVal
 		}
 		gotDomain, gotPath := NormalizeDockerRepo(d[:atIdx])
-		if gotDomain == wantDomain && gotPath == wantPath {
+		if gotDomain == wantDomain && (gotPath == wantPath || (wantDomain == "ghcr.io" && strings.EqualFold(gotPath, wantPath))) {
 			return digestVal
 		}
 	}
@@ -371,6 +374,42 @@ func (d *DockerScanner) inspectImageRepoDigest(ctx context.Context, target, imag
 	return matchRepoDigest(digests, imageRef)
 }
 
+// Accept dotted release numbers with optional prerelease/build metadata.
+// Branch names and revision IDs must never be used for OSV or EoL checks.
+var resolvedVersionRE = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+)+([-+][a-zA-Z0-9._+-]+)?$`)
+
+func isUsableResolvedVersion(ver string) bool {
+	return len(ver) <= 128 && resolvedVersionRE.MatchString(ver) && !IsFloatingTag(ver)
+}
+
+func effectiveScanVersion(item models.ManagedItem) string {
+	if item.TargetType != models.TargetDocker || !IsFloatingTag(item.CurrentVersion) {
+		return item.CurrentVersion
+	}
+	if isUsableResolvedVersion(item.ResolvedVersion) {
+		return item.ResolvedVersion
+	}
+	// Do not let upstream version cleanup turn e.g. "release-latest" into "release".
+	return ""
+}
+
+func resolveLocalImageVersion(meta DockerImageMetadata, imageRepo string) string {
+	if isUsableResolvedVersion(meta.OCIVersion) {
+		return meta.OCIVersion
+	}
+	var tags []string
+	for _, ref := range meta.RepoTags {
+		repo, tag := SplitImageRepoAndTag(ref)
+		if strings.EqualFold(repo, imageRepo) && isUsableResolvedVersion(tag) {
+			tags = append(tags, tag)
+		}
+	}
+	if versions, _ := splitRegistryTags(tags); len(versions) > 0 {
+		return versions[0].raw
+	}
+	return ""
+}
+
 func (d *DockerScanner) inspectImageFull(ctx context.Context, target, imageRef string) (DockerImageMetadata, bool) {
 	raw, err := d.runner.Run(ctx, "docker", "image", "inspect", "--format", "{{json .}}", target)
 	if err != nil {
@@ -385,13 +424,23 @@ func (d *DockerScanner) inspectImageFull(ctx context.Context, target, imageRef s
 	if ociURL == "" {
 		ociURL = strings.TrimSpace(labels["org.opencontainers.image.documentation"])
 	}
+	ociVersion := strings.TrimSpace(labels["org.opencontainers.image.version"])
+	if !isUsableResolvedVersion(ociVersion) {
+		for _, key := range []string{"org.label-schema.version", "version"} {
+			if fallback := strings.TrimSpace(labels[key]); isUsableResolvedVersion(fallback) {
+				ociVersion = fallback
+				break
+			}
+		}
+	}
 	return DockerImageMetadata{
 		Found:        true,
 		LocalOnly:    len(info.RepoDigests) == 0,
 		Digest:       matchRepoDigest(info.RepoDigests, imageRef),
+		RepoTags:     info.RepoTags,
 		OCISource:    strings.TrimSpace(labels["org.opencontainers.image.source"]),
 		OCIURL:       ociURL,
-		OCIVersion:   strings.TrimSpace(labels["org.opencontainers.image.version"]),
+		OCIVersion:   ociVersion,
 		OCIRevision:  strings.TrimSpace(labels["org.opencontainers.image.revision"]),
 		OS:           info.OS,
 		Architecture: info.Architecture,
@@ -558,16 +607,25 @@ func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.Manage
 			fullImage := ref.ImageRepo + ":" + ref.Tag
 			meta := d.InspectImageMetadata(ctx, ref.ContainerName, fullImage)
 			curDigest := meta.Digest
+			var resolvedVer string
+			domain, _ := NormalizeDockerRepo(ref.ImageRepo)
+			if ref.Floating && domain == "ghcr.io" {
+				resolvedVer = resolveLocalImageVersion(meta, ref.ImageRepo)
+			}
 			latestVer := ref.Tag
 			var availTags []string
 			var remDigest string
 			var outdated bool
 			if d.registry != nil && !meta.LocalOnly {
-				if lv, tags, rd, outd, err := d.registry.CheckImageUpdates(ctx, fullImage, curDigest); err == nil {
-					latestVer = lv
-					availTags = tags
-					remDigest = rd
-					outdated = outd
+				needDigestResolve := resolvedVer == "" && curDigest != ""
+				if check, err := d.registry.CheckImageUpdatesDetailed(ctx, fullImage, curDigest, needDigestResolve); err == nil {
+					latestVer = check.LatestVersion
+					availTags = check.AvailableTags
+					remDigest = check.RemoteDigest
+					outdated = check.Outdated
+					if check.ResolvedVersion != "" {
+						resolvedVer = check.ResolvedVersion
+					}
 				}
 			}
 			displayName := ref.ServiceName
@@ -581,6 +639,7 @@ func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.Manage
 				ServiceKey:      ref.ServiceKey,
 				ImageRef:        fullImage,
 				CurrentVersion:  ref.Tag,
+				ResolvedVersion: resolvedVer,
 				CurrentDigest:   curDigest,
 				LatestVersion:   latestVer,
 				RemoteDigest:    remDigest,

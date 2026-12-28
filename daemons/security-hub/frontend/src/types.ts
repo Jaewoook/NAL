@@ -50,6 +50,7 @@ export interface ManagedItem {
   service_key?: string;
   image_ref?: string;
   current_version: string;
+  resolved_version?: string;
   current_digest?: string;
   latest_version: string;
   remote_digest?: string;
