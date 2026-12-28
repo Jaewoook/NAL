@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"context"
 	"math"
 	"testing"
 	"time"
@@ -27,6 +28,21 @@ func TestCollectRealMetrics(t *testing.T) {
 	}
 	if m.DiskPercent <= 0 || m.DiskPercent > 100 {
 		t.Errorf("invalid disk percent: %f", m.DiskPercent)
+	}
+	if m.DiskTotalBytes == 0 || m.DiskMountPoint != "/" {
+		t.Errorf("expected primary disk capacity and mount point, got mount=%q total=%d used=%d avail=%d",
+			m.DiskMountPoint, m.DiskTotalBytes, m.DiskUsedBytes, m.DiskAvailableBytes)
+	}
+	if len(m.Disks) != 0 {
+		t.Errorf("expected regular Collect() to skip multi-mount enumeration, got %+v", m.Disks)
+	}
+
+	status, err := c.CollectStatusContext(context.Background())
+	if err != nil {
+		t.Fatalf("CollectStatusContext failed: %v", err)
+	}
+	if len(status.Disks) == 0 || status.Disks[0].MountPoint != "/" || status.Disks[0].TotalBytes == 0 {
+		t.Errorf("expected CollectStatusContext local mounted disks starting with '/', got %+v", status.Disks)
 	}
 	if m.UptimeSeconds <= 0 {
 		t.Errorf("invalid uptime: %d", m.UptimeSeconds)

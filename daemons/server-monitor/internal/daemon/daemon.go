@@ -43,6 +43,12 @@ type TopProcessPopulator interface {
 	PopulateTopProcesses(*models.SystemMetrics)
 }
 
+// DiskPopulator is an optional extension of MetricsCollector that can lazily
+// populate multi-mount disk usage when a periodic digest is due.
+type DiskPopulator interface {
+	PopulateAllDisks(context.Context, *models.SystemMetrics)
+}
+
 // AnomalyDetector evaluates system metrics and emits raw condition events.
 type AnomalyDetector interface {
 	Evaluate(*models.SystemMetrics) []models.RawConditionEvent
@@ -343,7 +349,26 @@ func (d *Daemon) step(ctx context.Context) (metrics *models.SystemMetrics) {
 
 		// 3. Periodic health digest check
 		if d.digest != nil && d.cfg.Digest.Enabled {
-			digestAlert, err := d.digest.Tick(now, metrics)
+			digestMetrics := metrics
+			if dueChecker, ok := d.digest.(interface{ IsDue(time.Time) bool }); ok && dueChecker.IsDue(now) {
+				if populator, ok := d.collector.(DiskPopulator); ok {
+					dctx := ctx
+					if dctx == nil {
+						dctx = context.Background()
+					}
+					var cancel context.CancelFunc
+					if d.collectTimeout > 0 {
+						dctx, cancel = context.WithTimeout(dctx, d.collectTimeout)
+					}
+					copied := *metrics
+					populator.PopulateAllDisks(dctx, &copied)
+					if cancel != nil {
+						cancel()
+					}
+					digestMetrics = &copied
+				}
+			}
+			digestAlert, err := d.digest.Tick(now, digestMetrics)
 			if err != nil {
 				d.logf("[daemon] digest generation failed: %v", err)
 			} else if digestAlert != nil {

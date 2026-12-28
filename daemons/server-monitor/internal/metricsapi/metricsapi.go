@@ -41,29 +41,48 @@ const (
 	serverMaxHeaderBytes  = 64 * 1024
 )
 
+// DiskPayload is the stable JSON wire contract for one mounted filesystem
+// inside Payload.
+type DiskPayload struct {
+	MountPoint     string  `json:"mount_point"`
+	Device         string  `json:"device,omitempty"`
+	Fstype         string  `json:"fstype,omitempty"`
+	TotalBytes     uint64  `json:"total_bytes"`
+	UsedBytes      uint64  `json:"used_bytes"`
+	AvailableBytes uint64  `json:"available_bytes"`
+	UsedPercent    float64 `json:"used_percent"`
+}
+
 // Payload is the machine-readable contract shared by the `metrics` CLI
 // subcommand, the authenticated HTTP `/metrics` endpoint, and the Slack
 // status listener. Field names are stable API: peers may run different builds.
 type Payload struct {
-	Hostname         string  `json:"hostname"`
-	Timestamp        string  `json:"timestamp"`
-	CPUPercent       float64 `json:"cpu_percent"`
-	CPUFailed        bool    `json:"cpu_failed,omitempty"`
-	MemoryPercent    float64 `json:"memory_percent"`
-	MemoryUsedBytes  uint64  `json:"memory_used_bytes,omitempty"`
-	MemoryTotalBytes uint64  `json:"memory_total_bytes,omitempty"`
-	MemoryFailed     bool    `json:"memory_failed,omitempty"`
-	CPUTempCelsius   float64 `json:"cpu_temp_celsius,omitempty"`
-	HasCPUTemp       bool    `json:"has_cpu_temp"`
-	GPUTempCelsius   float64 `json:"gpu_temp_celsius,omitempty"`
-	HasGPUTemp       bool    `json:"has_gpu_temp"`
-	GPUPercent       float64 `json:"gpu_percent,omitempty"`
-	HasGPUUtil       bool    `json:"has_gpu_util"`
-	GPUFailed        bool    `json:"gpu_failed,omitempty"`
-	UptimeSeconds    uint64  `json:"uptime_seconds"`
-	Load1            float64 `json:"load_1"`
-	Load5            float64 `json:"load_5"`
-	Load15           float64 `json:"load_15"`
+	Hostname           string        `json:"hostname"`
+	Timestamp          string        `json:"timestamp"`
+	CPUPercent         float64       `json:"cpu_percent"`
+	CPUFailed          bool          `json:"cpu_failed,omitempty"`
+	MemoryPercent      float64       `json:"memory_percent"`
+	MemoryUsedBytes    uint64        `json:"memory_used_bytes,omitempty"`
+	MemoryTotalBytes   uint64        `json:"memory_total_bytes,omitempty"`
+	MemoryFailed       bool          `json:"memory_failed,omitempty"`
+	DiskPercent        float64       `json:"disk_percent"`
+	DiskMountPoint     string        `json:"disk_mount_point,omitempty"`
+	DiskUsedBytes      uint64        `json:"disk_used_bytes,omitempty"`
+	DiskTotalBytes     uint64        `json:"disk_total_bytes,omitempty"`
+	DiskAvailableBytes uint64        `json:"disk_available_bytes,omitempty"`
+	DiskFailed         bool          `json:"disk_failed,omitempty"`
+	Disks              []DiskPayload `json:"disks,omitempty"`
+	CPUTempCelsius     float64       `json:"cpu_temp_celsius,omitempty"`
+	HasCPUTemp         bool          `json:"has_cpu_temp"`
+	GPUTempCelsius     float64       `json:"gpu_temp_celsius,omitempty"`
+	HasGPUTemp         bool          `json:"has_gpu_temp"`
+	GPUPercent         float64       `json:"gpu_percent,omitempty"`
+	HasGPUUtil         bool          `json:"has_gpu_util"`
+	GPUFailed          bool          `json:"gpu_failed,omitempty"`
+	UptimeSeconds      uint64        `json:"uptime_seconds"`
+	Load1              float64       `json:"load_1"`
+	Load5              float64       `json:"load_5"`
+	Load15             float64       `json:"load_15"`
 }
 
 // FromSystemMetrics converts collected SystemMetrics into a JSON Payload.
@@ -71,26 +90,48 @@ func FromSystemMetrics(hostname string, m *models.SystemMetrics) Payload {
 	if m == nil {
 		return Payload{Hostname: hostname}
 	}
+	var disks []DiskPayload
+	if len(m.Disks) > 0 {
+		disks = make([]DiskPayload, len(m.Disks))
+		for i, d := range m.Disks {
+			disks[i] = DiskPayload{
+				MountPoint:     d.MountPoint,
+				Device:         d.Device,
+				Fstype:         d.Fstype,
+				TotalBytes:     d.TotalBytes,
+				UsedBytes:      d.UsedBytes,
+				AvailableBytes: d.AvailableBytes,
+				UsedPercent:    d.UsedPercent,
+			}
+		}
+	}
 	return Payload{
-		Hostname:         hostname,
-		Timestamp:        m.Timestamp.Format(time.RFC3339),
-		CPUPercent:       m.CPUPercent,
-		CPUFailed:        m.CPUFailed,
-		MemoryPercent:    m.MemoryPercent,
-		MemoryUsedBytes:  m.MemoryUsedBytes,
-		MemoryTotalBytes: m.MemoryTotalBytes,
-		MemoryFailed:     m.MemoryFailed,
-		CPUTempCelsius:   m.CPUTempCelsius,
-		HasCPUTemp:       m.HasCPUTemp,
-		GPUTempCelsius:   m.GPUTempCelsius,
-		HasGPUTemp:       m.HasGPUTemp,
-		GPUPercent:       m.GPUPercent,
-		HasGPUUtil:       m.HasGPUUtil,
-		GPUFailed:        m.GPUFailed,
-		UptimeSeconds:    m.UptimeSeconds,
-		Load1:            m.Load1,
-		Load5:            m.Load5,
-		Load15:           m.Load15,
+		Hostname:           hostname,
+		Timestamp:          m.Timestamp.Format(time.RFC3339),
+		CPUPercent:         m.CPUPercent,
+		CPUFailed:          m.CPUFailed,
+		MemoryPercent:      m.MemoryPercent,
+		MemoryUsedBytes:    m.MemoryUsedBytes,
+		MemoryTotalBytes:   m.MemoryTotalBytes,
+		MemoryFailed:       m.MemoryFailed,
+		DiskPercent:        m.DiskPercent,
+		DiskMountPoint:     m.DiskMountPoint,
+		DiskUsedBytes:      m.DiskUsedBytes,
+		DiskTotalBytes:     m.DiskTotalBytes,
+		DiskAvailableBytes: m.DiskAvailableBytes,
+		DiskFailed:         m.DiskFailed,
+		Disks:              disks,
+		CPUTempCelsius:     m.CPUTempCelsius,
+		HasCPUTemp:         m.HasCPUTemp,
+		GPUTempCelsius:     m.GPUTempCelsius,
+		HasGPUTemp:         m.HasGPUTemp,
+		GPUPercent:         m.GPUPercent,
+		HasGPUUtil:         m.HasGPUUtil,
+		GPUFailed:          m.GPUFailed,
+		UptimeSeconds:      m.UptimeSeconds,
+		Load1:              m.Load1,
+		Load5:              m.Load5,
+		Load15:             m.Load15,
 	}
 }
 

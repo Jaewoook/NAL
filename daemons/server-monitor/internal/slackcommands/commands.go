@@ -1,5 +1,5 @@
 // Package slackcommands implements the opt-in Slack slash-command status
-// feature: `/server-monitor ram|usage|temperature [axis|atlas]` answered with
+// feature: `/server-monitor ram|disk|usage|temperature [axis|atlas]` answered with
 // private (ephemeral) replies from the host running the Socket Mode listener.
 //
 // Security model:
@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -38,6 +39,9 @@ const (
 	defaultPeerTimeout = 15 * time.Second
 	// localCollectTimeout bounds the local metrics collection.
 	localCollectTimeout = 10 * time.Second
+	// maxSlackDisksPerHost bounds rendered disk entries per host so a peer with
+	// many mounts cannot overflow Slack message limits.
+	maxSlackDisksPerHost = 10
 )
 
 // hostResult is one host's outcome: exactly one of Metrics/Err is meaningful.
@@ -216,7 +220,7 @@ func (h *Handler) usageText() string {
 	if cmd == "" {
 		cmd = "/server-monitor"
 	}
-	return fmt.Sprintf("Usage: `%s ram|usage|temperature [axis|atlas]`", cmd)
+	return fmt.Sprintf("Usage: `%s ram|disk|usage|temperature [axis|atlas]`", cmd)
 }
 
 var errInvalidSubcommand = errors.New("invalid status subcommand")
@@ -252,7 +256,7 @@ func parseSubcommand(text string) (kind string, hostFilter string, err error) {
 		return "", "", errInvalidSubcommand
 	}
 	switch strings.ToLower(fields[0]) {
-	case "ram", "usage", "temperature":
+	case "ram", "disk", "usage", "temperature":
 		kind = strings.ToLower(fields[0])
 	default:
 		return "", "", errInvalidSubcommand
@@ -356,6 +360,8 @@ func formatStatus(kind string, results []hostResult) string {
 	switch kind {
 	case "ram":
 		sb.WriteString("*RAM status*\n")
+	case "disk":
+		sb.WriteString("*Disk status*\n")
 	case "usage":
 		sb.WriteString("*Usage status*\n")
 	case "temperature":
@@ -390,9 +396,12 @@ func formatHostSection(kind string, r hostResult) string {
 	switch kind {
 	case "ram":
 		fmt.Fprintf(&sb, "  • RAM: %s\n", formatRAM(m))
+	case "disk":
+		writeDiskLines(&sb, m, false)
 	case "usage":
 		fmt.Fprintf(&sb, "  • CPU: %s\n", formatCPU(m))
 		fmt.Fprintf(&sb, "  • RAM: %s\n", formatRAM(m))
+		writeDiskLines(&sb, m, true)
 		fmt.Fprintf(&sb, "  • GPU: %s\n", formatGPUUtil(m))
 		if m.UptimeSeconds > 0 {
 			fmt.Fprintf(&sb, "  • Uptime: %s\n", models.FormatUptime(m.UptimeSeconds))
@@ -412,22 +421,81 @@ func formatRAM(m *metricsapi.Payload) string {
 	if m.MemoryTotalBytes > 0 {
 		used := m.MemoryUsedBytes
 		line = fmt.Sprintf("%.1f%% (%s / %s)", m.MemoryPercent,
-			formatBytes(used), formatBytes(m.MemoryTotalBytes))
+			models.FormatBytes(used), models.FormatBytes(m.MemoryTotalBytes))
 	}
 	return line
 }
 
-func formatBytes(bytes uint64) string {
-	const unit = 1024
-	if bytes < unit {
-		return fmt.Sprintf("%d B", bytes)
+func writeDiskLines(sb *strings.Builder, m *metricsapi.Payload, prefixLabel bool) {
+	validDisks := make([]metricsapi.DiskPayload, 0, len(m.Disks))
+	for _, d := range m.Disks {
+		mp := sanitizeSlackInline(d.MountPoint)
+		if mp == "" || d.TotalBytes == 0 || math.IsNaN(d.UsedPercent) || math.IsInf(d.UsedPercent, 0) {
+			continue
+		}
+		d.MountPoint = mp
+		validDisks = append(validDisks, d)
 	}
-	div, exp := uint64(unit), 0
-	for n := bytes / unit; n >= unit && exp < 5; n /= unit {
-		div *= unit
-		exp++
+
+	primaryMount := sanitizeSlackInline(m.DiskMountPoint)
+	if m.DiskFailed {
+		switch {
+		case primaryMount != "" && prefixLabel:
+			fmt.Fprintf(sb, "  • Disk (%s): error (disk telemetry failed)\n", primaryMount)
+		case primaryMount != "":
+			fmt.Fprintf(sb, "  • %s: error (disk telemetry failed)\n", primaryMount)
+		default:
+			fmt.Fprintf(sb, "  • Disk: error (disk telemetry failed)\n")
+		}
+		if len(validDisks) == 0 {
+			return
+		}
 	}
-	return fmt.Sprintf("%.1f %ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
+	if len(validDisks) > 0 {
+		shown := validDisks
+		overflow := 0
+		if len(validDisks) > maxSlackDisksPerHost {
+			shown = validDisks[:maxSlackDisksPerHost]
+			overflow = len(validDisks) - maxSlackDisksPerHost
+		}
+		for _, d := range shown {
+			entry := fmt.Sprintf("%.1f%% (%s / %s, %s free)",
+				d.UsedPercent,
+				models.FormatBytes(d.UsedBytes),
+				models.FormatBytes(d.TotalBytes),
+				models.FormatBytes(d.AvailableBytes))
+			if prefixLabel {
+				fmt.Fprintf(sb, "  • Disk (%s): %s\n", d.MountPoint, entry)
+			} else {
+				fmt.Fprintf(sb, "  • %s: %s\n", d.MountPoint, entry)
+			}
+		}
+		if overflow > 0 {
+			fmt.Fprintf(sb, "  • _+%d more mount(s)_\n", overflow)
+		}
+		return
+	}
+	if m.DiskTotalBytes == 0 && m.DiskPercent == 0 {
+		fmt.Fprintf(sb, "  • Disk: %s\n", unavailableText)
+		return
+	}
+	line := fmt.Sprintf("%.1f%%", m.DiskPercent)
+	if m.DiskTotalBytes > 0 {
+		line = fmt.Sprintf("%.1f%% (%s / %s, %s free)",
+			m.DiskPercent,
+			models.FormatBytes(m.DiskUsedBytes),
+			models.FormatBytes(m.DiskTotalBytes),
+			models.FormatBytes(m.DiskAvailableBytes))
+	}
+	if primaryMount != "" {
+		if prefixLabel {
+			fmt.Fprintf(sb, "  • Disk (%s): %s\n", primaryMount, line)
+		} else {
+			fmt.Fprintf(sb, "  • %s: %s\n", primaryMount, line)
+		}
+		return
+	}
+	fmt.Fprintf(sb, "  • Disk: %s\n", line)
 }
 
 func formatCPU(m *metricsapi.Payload) string {
@@ -465,6 +533,21 @@ func formatGPUTemp(m *metricsapi.Payload) string {
 func escapeSlack(s string) string {
 	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 	return r.Replace(s)
+}
+
+// sanitizeSlackInline collapses newlines and control characters before
+// escaping Slack mrkdwn specials so peer-supplied mount paths stay single-line.
+func sanitizeSlackInline(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			sb.WriteByte(' ')
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return escapeSlack(strings.TrimSpace(sb.String()))
 }
 
 // postJSON posts a JSON payload to a temporary Slack response URL with a

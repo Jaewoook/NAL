@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/shirou/gopsutil/v4/cpu"
-	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
@@ -120,14 +119,9 @@ func (c *Collector) CollectContext(ctx context.Context) (*models.SystemMetrics, 
 		metrics.MemoryTotalBytes = vmem.Total
 	}
 
-	// 3. Disk Usage
-	if diskUsage, err := disk.UsageWithContext(ctx, c.diskMount); err != nil {
-		metrics.DiskFailed = true
-		errs = append(errs, fmt.Errorf("failed to collect disk usage for %q: %w", c.diskMount, err))
-	} else if !isFinite(diskUsage.UsedPercent) {
-		metrics.DiskFailed = true
-	} else {
-		metrics.DiskPercent = diskUsage.UsedPercent
+	// 3. Primary Disk Usage (single mount for fast, non-intrusive daemon ticks)
+	if err := c.collectPrimaryDisk(ctx, metrics); err != nil {
+		errs = append(errs, err)
 	}
 
 	// 4. Load Averages (defensively handled if unsupported on platform)
@@ -161,12 +155,14 @@ func (c *Collector) CollectContext(ctx context.Context) (*models.SystemMetrics, 
 	return metrics, errors.Join(errs...)
 }
 
-// CollectStatusContext adds GPU utilization to an on-demand status sample.
+// CollectStatusContext adds multi-mount disk usage and GPU utilization to an
+// on-demand status sample.
 func (c *Collector) CollectStatusContext(ctx context.Context) (*models.SystemMetrics, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	metrics, err := c.CollectContext(ctx)
+	c.PopulateAllDisks(ctx, metrics)
 	c.collectGPUUtilization(ctx, metrics)
 	return metrics, err
 }

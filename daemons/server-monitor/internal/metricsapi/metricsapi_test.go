@@ -26,21 +26,46 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func sampleMetrics() *models.SystemMetrics {
 	return &models.SystemMetrics{
-		Timestamp:        time.Date(2026, 12, 16, 1, 2, 3, 0, time.UTC),
-		CPUPercent:       24.5,
-		MemoryPercent:    50.0,
-		MemoryUsedBytes:  64 * 1024 * 1024 * 1024,
-		MemoryTotalBytes: 128 * 1024 * 1024 * 1024,
-		CPUTempCelsius:   49.5,
-		HasCPUTemp:       true,
-		GPUTempCelsius:   42.0,
-		HasGPUTemp:       true,
-		GPUPercent:       18.2,
-		HasGPUUtil:       true,
-		UptimeSeconds:    7200,
-		Load1:            1.1,
-		Load5:            1.2,
-		Load15:           1.3,
+		Timestamp:          time.Date(2026, 12, 16, 1, 2, 3, 0, time.UTC),
+		CPUPercent:         24.5,
+		MemoryPercent:      50.0,
+		MemoryUsedBytes:    64 * 1024 * 1024 * 1024,
+		MemoryTotalBytes:   128 * 1024 * 1024 * 1024,
+		DiskPercent:        60.0,
+		DiskMountPoint:     "/",
+		DiskUsedBytes:      600 * 1024 * 1024 * 1024,
+		DiskTotalBytes:     1000 * 1024 * 1024 * 1024,
+		DiskAvailableBytes: 400 * 1024 * 1024 * 1024,
+		Disks: []models.DiskUsage{
+			{
+				MountPoint:     "/",
+				Device:         "/dev/disk3s1s1",
+				Fstype:         "apfs",
+				TotalBytes:     1000 * 1024 * 1024 * 1024,
+				UsedBytes:      600 * 1024 * 1024 * 1024,
+				AvailableBytes: 400 * 1024 * 1024 * 1024,
+				UsedPercent:    60.0,
+			},
+			{
+				MountPoint:     "/Volumes/Data",
+				Device:         "/dev/disk4s1",
+				Fstype:         "apfs",
+				TotalBytes:     2000 * 1024 * 1024 * 1024,
+				UsedBytes:      500 * 1024 * 1024 * 1024,
+				AvailableBytes: 1500 * 1024 * 1024 * 1024,
+				UsedPercent:    25.0,
+			},
+		},
+		CPUTempCelsius: 49.5,
+		HasCPUTemp:     true,
+		GPUTempCelsius: 42.0,
+		HasGPUTemp:     true,
+		GPUPercent:     18.2,
+		HasGPUUtil:     true,
+		UptimeSeconds:  7200,
+		Load1:          1.1,
+		Load5:          1.2,
+		Load15:         1.3,
 	}
 }
 
@@ -129,6 +154,13 @@ func TestHandlerAuthAndResponses(t *testing.T) {
 		if got.Hostname != "atlas" || got.CPUPercent != 24.5 || got.GPUPercent != 18.2 {
 			t.Errorf("unexpected payload: %+v", got)
 		}
+		if got.DiskPercent != 60.0 || got.DiskMountPoint != "/" || got.DiskTotalBytes != 1000*1024*1024*1024 ||
+			got.DiskUsedBytes != 600*1024*1024*1024 || got.DiskAvailableBytes != 400*1024*1024*1024 {
+			t.Errorf("unexpected primary disk payload fields: %+v", got)
+		}
+		if len(got.Disks) != 2 || got.Disks[0].MountPoint != "/" || got.Disks[1].MountPoint != "/Volumes/Data" {
+			t.Errorf("unexpected disks list in payload: %+v", got.Disks)
+		}
 	})
 
 	if strings.Contains(logBuf.String(), secret) {
@@ -143,6 +175,7 @@ func TestHandlerPartialAndNilMetrics(t *testing.T) {
 				m := sampleMetrics()
 				m.GPUFailed = true
 				m.HasGPUUtil = false
+				m.DiskFailed = true
 				return m, errors.New("gpu probe failed")
 			}),
 		)
@@ -160,7 +193,7 @@ func TestHandlerPartialAndNilMetrics(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if !got.GPUFailed || got.CPUPercent != 24.5 {
+		if !got.GPUFailed || !got.DiskFailed || got.CPUPercent != 24.5 {
 			t.Errorf("unexpected partial payload: %+v", got)
 		}
 	})
@@ -330,6 +363,13 @@ func TestFromSystemMetricsNilSafe(t *testing.T) {
 	got := FromSystemMetrics("atlas", nil)
 	if got.Hostname != "atlas" {
 		t.Errorf("hostname = %q, want atlas", got.Hostname)
+	}
+
+	m := sampleMetrics()
+	p := FromSystemMetrics("atlas", m)
+	m.Disks[0].MountPoint = "/mutated"
+	if p.Disks[0].MountPoint != "/" {
+		t.Errorf("FromSystemMetrics aliased Disks slice: got %q, want '/'", p.Disks[0].MountPoint)
 	}
 }
 

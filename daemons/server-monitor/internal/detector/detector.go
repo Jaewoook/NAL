@@ -2,6 +2,7 @@ package detector
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -393,7 +394,10 @@ func (d *Detector) checkDisk(m *models.SystemMetrics) *models.RawConditionEvent 
 	}
 
 	threshold := d.cfg.Health.Disk.ThresholdPercent
-	mount := d.cfg.Health.Disk.MountPoint
+	mount := strings.TrimSpace(m.DiskMountPoint)
+	if mount == "" {
+		mount = strings.TrimSpace(d.cfg.Health.Disk.MountPoint)
+	}
 	if mount == "" {
 		mount = "/"
 	}

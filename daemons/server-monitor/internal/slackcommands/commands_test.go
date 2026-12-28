@@ -51,19 +51,34 @@ func testConfig() *config.Config {
 
 func healthyMetrics(host string) *metricsapi.Payload {
 	return &metricsapi.Payload{
-		Hostname:         host,
-		Timestamp:        time.Now().Format(time.RFC3339),
-		CPUPercent:       12.5,
-		MemoryPercent:    62.5,
-		MemoryUsedBytes:  10 * 1024 * 1024 * 1024,
-		MemoryTotalBytes: 16 * 1024 * 1024 * 1024,
-		CPUTempCelsius:   55.0,
-		HasCPUTemp:       true,
-		GPUTempCelsius:   48.0,
-		HasGPUTemp:       true,
-		GPUPercent:       33.3,
-		HasGPUUtil:       true,
-		UptimeSeconds:    3600,
+		Hostname:           host,
+		Timestamp:          time.Now().Format(time.RFC3339),
+		CPUPercent:         12.5,
+		MemoryPercent:      62.5,
+		MemoryUsedBytes:    10 * 1024 * 1024 * 1024,
+		MemoryTotalBytes:   16 * 1024 * 1024 * 1024,
+		DiskPercent:        50.0,
+		DiskMountPoint:     "/",
+		DiskUsedBytes:      250 * 1024 * 1024 * 1024,
+		DiskTotalBytes:     500 * 1024 * 1024 * 1024,
+		DiskAvailableBytes: 250 * 1024 * 1024 * 1024,
+		Disks: []metricsapi.DiskPayload{
+			{
+				MountPoint:     "/",
+				Fstype:         "apfs",
+				TotalBytes:     500 * 1024 * 1024 * 1024,
+				UsedBytes:      250 * 1024 * 1024 * 1024,
+				AvailableBytes: 250 * 1024 * 1024 * 1024,
+				UsedPercent:    50.0,
+			},
+		},
+		CPUTempCelsius: 55.0,
+		HasCPUTemp:     true,
+		GPUTempCelsius: 48.0,
+		HasGPUTemp:     true,
+		GPUPercent:     33.3,
+		HasGPUUtil:     true,
+		UptimeSeconds:  3600,
 	}
 }
 
@@ -81,11 +96,13 @@ func TestParseSubcommand(t *testing.T) {
 		wantErr    bool
 	}{
 		{text: "ram", wantKind: "ram"},
+		{text: "disk", wantKind: "disk"},
+		{text: "disk atlas", wantKind: "disk", wantFilter: "atlas"},
 		{text: "usage", wantKind: "usage"},
 		{text: "temperature atlas", wantKind: "temperature", wantFilter: "atlas"},
 		{text: "  RAM   Axis ", wantKind: "ram", wantFilter: "axis"},
 		{text: "", wantErr: true},
-		{text: "disk", wantErr: true},
+		{text: "network", wantErr: true},
 		{text: "help", wantErr: true},
 		{text: "ram axis atlas", wantErr: true},
 		{text: "; rm -rf /", wantErr: true},
@@ -172,7 +189,7 @@ func TestHandleUsageErrors(t *testing.T) {
 			return healthyMetrics("axis"), nil
 		}),
 	)
-	for _, text := range []string{"", "disk", "bogus", "ram axis atlas"} {
+	for _, text := range []string{"", "network", "bogus", "ram axis atlas"} {
 		var got string
 		h.Handle(context.Background(),
 			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: text},
@@ -231,7 +248,7 @@ func TestHandleBothHostsDefault(t *testing.T) {
 			got = text
 			return nil
 		})
-	for _, want := range []string{"axis", "atlas", "CPU:", "RAM:", "GPU:", "33.3%"} {
+	for _, want := range []string{"axis", "atlas", "CPU:", "RAM:", "Disk (/): 50.0% (250.0 GiB / 500.0 GiB, 250.0 GiB free)", "GPU:", "33.3%"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("usage reply missing %q:\n%s", want, got)
 		}
@@ -243,18 +260,33 @@ func TestHandleDefaultHTTPPeerFetcherEndToEnd(t *testing.T) {
 	peerHandler, err := metricsapi.NewHandler("atlas", "atlas-test-token",
 		metricsapi.WithCollector(func(context.Context) (*models.SystemMetrics, error) {
 			return &models.SystemMetrics{
-				Timestamp:        time.Now(),
-				CPUPercent:       21.0,
-				MemoryPercent:    44.0,
-				MemoryUsedBytes:  56 * 1024 * 1024 * 1024,
-				MemoryTotalBytes: 128 * 1024 * 1024 * 1024,
-				CPUTempCelsius:   51.0,
-				HasCPUTemp:       true,
-				GPUTempCelsius:   46.0,
-				HasGPUTemp:       true,
-				GPUPercent:       19.5,
-				HasGPUUtil:       true,
-				UptimeSeconds:    5400,
+				Timestamp:          time.Now(),
+				CPUPercent:         21.0,
+				MemoryPercent:      44.0,
+				MemoryUsedBytes:    56 * 1024 * 1024 * 1024,
+				MemoryTotalBytes:   128 * 1024 * 1024 * 1024,
+				DiskPercent:        35.0,
+				DiskMountPoint:     "/",
+				DiskUsedBytes:      350 * 1024 * 1024 * 1024,
+				DiskTotalBytes:     1000 * 1024 * 1024 * 1024,
+				DiskAvailableBytes: 650 * 1024 * 1024 * 1024,
+				Disks: []models.DiskUsage{
+					{
+						MountPoint:     "/",
+						Fstype:         "apfs",
+						TotalBytes:     1000 * 1024 * 1024 * 1024,
+						UsedBytes:      350 * 1024 * 1024 * 1024,
+						AvailableBytes: 650 * 1024 * 1024 * 1024,
+						UsedPercent:    35.0,
+					},
+				},
+				CPUTempCelsius: 51.0,
+				HasCPUTemp:     true,
+				GPUTempCelsius: 46.0,
+				HasGPUTemp:     true,
+				GPUPercent:     19.5,
+				HasGPUUtil:     true,
+				UptimeSeconds:  5400,
 			}, nil
 		}),
 	)
@@ -280,7 +312,7 @@ func TestHandleDefaultHTTPPeerFetcherEndToEnd(t *testing.T) {
 			got = text
 			return nil
 		})
-	for _, want := range []string{"*atlas*", "CPU: 21.0%", "RAM: 44.0% (56.0 GiB / 128.0 GiB)", "GPU: 19.5%"} {
+	for _, want := range []string{"*atlas*", "CPU: 21.0%", "RAM: 44.0% (56.0 GiB / 128.0 GiB)", "Disk (/): 35.0% (350.0 GiB / 1000.0 GiB, 650.0 GiB free)", "GPU: 19.5%"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("HTTP peer reply missing %q:\n%s", want, got)
 		}
@@ -745,4 +777,141 @@ func TestHandlerUsageUsesConfiguredCommandName(t *testing.T) {
 	if !strings.Contains(got, "/nal-status") {
 		t.Errorf("expected configured command name in usage reply, got: %q", got)
 	}
+}
+
+func TestHandleDiskSubcommandAndEdgeCases(t *testing.T) {
+	t.Run("multi-mount disk reply", func(t *testing.T) {
+		axisMetrics := healthyMetrics("axis")
+		axisMetrics.Disks = append(axisMetrics.Disks, metricsapi.DiskPayload{
+			MountPoint:     "/Volumes/Archive",
+			Fstype:         "apfs",
+			TotalBytes:     4 * 1024 * 1024 * 1024 * 1024,
+			UsedBytes:      1 * 1024 * 1024 * 1024 * 1024,
+			AvailableBytes: 3 * 1024 * 1024 * 1024 * 1024,
+			UsedPercent:    25.0,
+		})
+		h := NewHandler(testConfig(),
+			WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
+				return axisMetrics, nil
+			}),
+			WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+				return healthyMetrics("atlas"), nil
+			}),
+		)
+		var got string
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "disk"},
+			func(_ context.Context, _, _, text string) error {
+				got = text
+				return nil
+			})
+		for _, want := range []string{
+			"*Disk status*",
+			"/: 50.0% (250.0 GiB / 500.0 GiB, 250.0 GiB free)",
+			"/Volumes/Archive: 25.0% (1.0 TiB / 4.0 TiB, 3.0 TiB free)",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("disk reply missing %q:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("older peer without disk fields shows unavailable instead of 0%", func(t *testing.T) {
+		legacy := &metricsapi.Payload{
+			Hostname:      "atlas",
+			CPUPercent:    10.0,
+			MemoryPercent: 40.0,
+		}
+		h := NewHandler(testConfig(),
+			WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
+				return healthyMetrics("axis"), nil
+			}),
+			WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+				return legacy, nil
+			}),
+		)
+		var got string
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "disk atlas"},
+			func(_ context.Context, _, _, text string) error {
+				got = text
+				return nil
+			})
+		if !strings.Contains(got, "Disk: _unavailable_") {
+			t.Errorf("expected unavailable disk text for legacy peer, got:\n%s", got)
+		}
+		if strings.Contains(got, "0.0%") {
+			t.Errorf("fabricated 0.0%% for legacy peer:\n%s", got)
+		}
+	})
+
+	t.Run("disk failure reports explicit error with mount name", func(t *testing.T) {
+		failed := healthyMetrics("axis")
+		failed.DiskFailed = true
+		failed.DiskMountPoint = "/volume2"
+		failed.Disks = nil
+		failed.DiskTotalBytes = 0
+		h := NewHandler(testConfig(),
+			WithLocalMetrics(func(context.Context) (*metricsapi.Payload, error) {
+				return failed, nil
+			}),
+		)
+		var diskReply, usageReply string
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "disk axis"},
+			func(_ context.Context, _, _, text string) error {
+				diskReply = text
+				return nil
+			})
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "usage axis"},
+			func(_ context.Context, _, _, text string) error {
+				usageReply = text
+				return nil
+			})
+		if !strings.Contains(diskReply, "• /volume2: error (disk telemetry failed)") {
+			t.Errorf("expected mount-scoped disk error in disk reply, got:\n%s", diskReply)
+		}
+		if !strings.Contains(usageReply, "• Disk (/volume2): error (disk telemetry failed)") {
+			t.Errorf("expected mount-scoped disk error in usage reply, got:\n%s", usageReply)
+		}
+	})
+
+	t.Run("malformed peer disks filtered, control chars sanitized, and overflow capped", func(t *testing.T) {
+		noisy := healthyMetrics("atlas")
+		noisy.Disks = []metricsapi.DiskPayload{
+			{MountPoint: "", TotalBytes: 100, UsedPercent: 10},
+			{MountPoint: "/zero", TotalBytes: 0, UsedPercent: 0},
+		}
+		for i := 0; i < maxSlackDisksPerHost+3; i++ {
+			noisy.Disks = append(noisy.Disks, metricsapi.DiskPayload{
+				MountPoint:     fmt.Sprintf("/mnt/vol%d\ninjected", i),
+				TotalBytes:     100 * 1024 * 1024 * 1024,
+				UsedBytes:      50 * 1024 * 1024 * 1024,
+				AvailableBytes: 50 * 1024 * 1024 * 1024,
+				UsedPercent:    50.0,
+			})
+		}
+		h := NewHandler(testConfig(),
+			WithPeerFetcher(func(context.Context, config.SlackSocketPeerConfig) (*metricsapi.Payload, error) {
+				return noisy, nil
+			}),
+		)
+		var got string
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "disk atlas"},
+			func(_ context.Context, _, _, text string) error {
+				got = text
+				return nil
+			})
+		if strings.Contains(got, "/zero") {
+			t.Errorf("zero-capacity mount was not filtered:\n%s", got)
+		}
+		if strings.Contains(got, "\ninjected") {
+			t.Errorf("newline in mount point was not sanitized:\n%s", got)
+		}
+		if !strings.Contains(got, "_+3 more mount(s)_") {
+			t.Errorf("expected overflow summary for >%d mounts, got:\n%s", maxSlackDisksPerHost, got)
+		}
+	})
 }

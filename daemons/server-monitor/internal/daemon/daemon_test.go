@@ -600,3 +600,91 @@ func TestDaemonShutdownNotificationDistinguishesHostShutdownAndReboot(t *testing
 		})
 	}
 }
+
+type diskPopulatingCollector struct {
+	metrics       *models.SystemMetrics
+	populateCalls int
+}
+
+func (c *diskPopulatingCollector) Collect() (*models.SystemMetrics, error) {
+	cp := *c.metrics
+	return &cp, nil
+}
+
+func (c *diskPopulatingCollector) PopulateAllDisks(_ context.Context, m *models.SystemMetrics) {
+	c.populateCalls++
+	m.Disks = []models.DiskUsage{
+		{
+			MountPoint:     "/volume2",
+			TotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+			UsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+			AvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+			UsedPercent:    25.0,
+		},
+		{
+			MountPoint:     "/",
+			TotalBytes:     100 * 1024 * 1024 * 1024,
+			UsedBytes:      40 * 1024 * 1024 * 1024,
+			AvailableBytes: 60 * 1024 * 1024 * 1024,
+			UsedPercent:    40.0,
+		},
+	}
+}
+
+func TestDaemonPopulatesAllDisksOnlyWhenDigestIsDue(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Name = "arca"
+	cfg.Digest.Enabled = true
+	cfg.Digest.IntervalHours = 24
+	cfg.Alerting.NotifyOnStartup = false
+	cfg.Alerting.NotifyOnShutdown = false
+
+	coll := &diskPopulatingCollector{
+		metrics: &models.SystemMetrics{
+			Timestamp:          time.Now(),
+			CPUPercent:         10.0,
+			MemoryPercent:      30.0,
+			DiskPercent:        25.0,
+			DiskMountPoint:     "/volume2",
+			DiskTotalBytes:     8 * 1024 * 1024 * 1024 * 1024,
+			DiskUsedBytes:      2 * 1024 * 1024 * 1024 * 1024,
+			DiskAvailableBytes: 6 * 1024 * 1024 * 1024 * 1024,
+			UptimeSeconds:      3600,
+		},
+	}
+	ch := &mockChannel{name: "mock"}
+	dig := digest.New("arca", 24*time.Hour)
+	dig.SetLastTick(time.Now()) // Not due yet
+
+	d, err := New(cfg,
+		WithCollector(coll),
+		WithDigest(dig),
+		WithDispatcher(notifier.NewDispatcher(ch)),
+	)
+	if err != nil {
+		t.Fatalf("failed to create daemon: %v", err)
+	}
+
+	// Non-digest tick: must NOT enumerate all disks.
+	if err := d.Step(context.Background()); err != nil {
+		t.Fatalf("Step failed: %v", err)
+	}
+	if coll.populateCalls != 0 {
+		t.Fatalf("expected 0 PopulateAllDisks calls when digest is not due, got %d", coll.populateCalls)
+	}
+
+	// Reset digest so it is due: must populate all disks once and include them in digest.
+	dig.Reset()
+	if err := d.Step(context.Background()); err != nil {
+		t.Fatalf("Step failed: %v", err)
+	}
+	if coll.populateCalls != 1 {
+		t.Fatalf("expected 1 PopulateAllDisks call when digest is due, got %d", coll.populateCalls)
+	}
+	if len(ch.alerts) != 1 || !strings.Contains(ch.alerts[0].Message, "/: 40.0%") {
+		t.Fatalf("expected digest alert to include secondary mount, got: %+v", ch.alerts)
+	}
+	if cached := d.getLastMetrics(); cached != nil && len(cached.Disks) != 0 {
+		t.Errorf("digest disk population must not mutate cached lastMetrics in place, got %+v", cached.Disks)
+	}
+}

@@ -699,3 +699,24 @@ func TestPlungeDropPrunesFutureTimestampsOnClockJump(t *testing.T) {
 		t.Fatalf("expected no plunge after backward clock jump, got %+v", evs)
 	}
 }
+
+func TestDiskAlertPrefersNormalizedMetricsMountPoint(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Health.Disk.Enabled = true
+	cfg.Health.Disk.ThresholdPercent = 85.0
+	cfg.Health.Disk.MountPoint = " /volume2/ "
+
+	d := New(cfg)
+	m := &models.SystemMetrics{
+		Timestamp:      time.Now(),
+		DiskPercent:    90.0,
+		DiskMountPoint: "/volume2",
+	}
+	evs := d.Evaluate(m)
+	if len(evs) != 1 || evs[0].RuleName != RuleDisk {
+		t.Fatalf("expected 1 disk event, got %+v", evs)
+	}
+	if evs[0].Message != "Disk usage high on /volume2: 90.0% >= 85.0%" {
+		t.Errorf("unexpected disk alert message: %q", evs[0].Message)
+	}
+}
