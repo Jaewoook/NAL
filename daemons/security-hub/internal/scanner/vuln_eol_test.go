@@ -358,3 +358,127 @@ func TestScanner_HardeningChecks(t *testing.T) {
 		t.Fatal("fetchRemoteAgentScan followed redirect and leaked token")
 	}
 }
+
+func TestVulnAndEoL_FloatingTagUsesResolvedVersion(t *testing.T) {
+	ctx := context.Background()
+	var osvPayload string
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			u := req.URL.String()
+			switch {
+			case strings.Contains(u, "osv.dev"):
+				b, _ := io.ReadAll(req.Body)
+				osvPayload = string(b)
+				return &http.Response{
+					StatusCode: 200,
+					Body: io.NopCloser(strings.NewReader(`{
+						"results": [
+							{
+								"vulns": [
+									{
+										"id": "GHSA-open-webui-test",
+										"summary": "Open WebUI issue",
+										"database_specific": {"severity": "HIGH"}
+									}
+								]
+							},
+							{"vulns": []},
+							{"vulns": []}
+						]
+					}`)),
+					Header: make(http.Header),
+				}, nil
+			case strings.HasSuffix(u, "/products/authentik"):
+				return &http.Response{
+					StatusCode: 200,
+					Body:       io.NopCloser(strings.NewReader(`{"name":"authentik","releases":[{"name":"2026.5","eolFrom":"2026-11-18"}]}`)),
+					Header:     make(http.Header),
+				}, nil
+			default:
+				return &http.Response{StatusCode: 404, Body: http.NoBody, Header: make(http.Header)}, nil
+			}
+		}),
+	}
+
+	items := []models.ManagedItem{
+		{
+			TargetType:      models.TargetDocker,
+			Name:            "llm",
+			ImageRef:        "ghcr.io/open-webui/open-webui:main",
+			CurrentVersion:  "main",
+			ResolvedVersion: "v0.6.15",
+		},
+		{
+			TargetType:      models.TargetDocker,
+			Name:            "auth",
+			ImageRef:        "ghcr.io/goauthentik/server:latest",
+			CurrentVersion:  "latest",
+			ResolvedVersion: "2026.5.3",
+		},
+		{
+			TargetType:      models.TargetDocker,
+			Name:            "cloudflare-tunnel",
+			ImageRef:        "cloudflare/cloudflared:latest",
+			CurrentVersion:  "latest",
+			ResolvedVersion: "2025.11.0",
+		},
+		{
+			TargetType:      models.TargetDocker,
+			Name:            "open-webui-unreleased",
+			ImageRef:        "ghcr.io/open-webui/open-webui:main",
+			CurrentVersion:  "main",
+			ResolvedVersion: "a1b2c3d4e5f6",
+		},
+	}
+
+	vs := NewVulnScanner("https://api.osv.dev/v1/querybatch", httpClient, nil)
+	if err := vs.CheckVulnerabilities(ctx, items); err != nil {
+		t.Fatalf("CheckVulnerabilities failed: %v", err)
+	}
+	if !strings.Contains(osvPayload, `"version":"0.6.15"`) {
+		t.Fatalf("expected OSV batch query to resolve open-webui floating tag to 0.6.15, got %s", osvPayload)
+	}
+	if strings.Contains(osvPayload, "a1b2c3d4e5f6") {
+		t.Fatalf("expected bare hex SHA resolved version to be ignored by OSV query, got %s", osvPayload)
+	}
+	if items[0].HighCount != 1 {
+		t.Fatalf("expected 1 HIGH CVE on floating open-webui item, got %+v", items[0])
+	}
+
+	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	ec := NewEoLChecker("https://endoflife.date/api/v1/products", httpClient)
+	if err := ec.CheckEoL(ctx, items, now, 30); err != nil {
+		t.Fatalf("CheckEoL failed: %v", err)
+	}
+	if items[1].EoL.Status != models.EoLExpiringSoon || items[1].EoL.DaysRemaining != 19 {
+		t.Fatalf("expected floating authentik with ResolvedVersion 2026.5.3 to report expiring_soon (19d), got %+v", items[1].EoL)
+	}
+	if items[2].EoL.Status != models.EoLExpiringSoon || items[2].EoL.DaysRemaining != 16 {
+		t.Fatalf("expected floating cloudflared with ResolvedVersion 2025.11.0 to report expiring_soon (16d), got %+v", items[2].EoL)
+	}
+}
+
+func TestGHCRScanVersionMapping(t *testing.T) {
+	item := models.ManagedItem{TargetType: models.TargetDocker, ImageRef: "ghcr.io/riddix/home-assistant-matter-hub:latest", CurrentVersion: "latest", ResolvedVersion: "v2.0.57"}
+	if eco, pkg, ver, ok := mapItemToOSVPackage(item); !ok || eco != "npm" || pkg != "home-assistant-matter-hub" || ver != "2.0.57" {
+		t.Errorf("wrong Matter Hub package: %s/%s %s", eco, pkg, ver)
+	}
+	if product, _ := mapItemToEoLProductAndCycle(item); product != "" {
+		t.Errorf("Matter Hub inherited another product's support window: %s", product)
+	}
+	for _, version := range []string{"2.1.0-rc.1", "2.1.0-dev.2", "2.1.0-nightly"} {
+		item.ResolvedVersion = "v" + version
+		if _, _, ver, ok := mapItemToOSVPackage(item); !ok || ver != version {
+			t.Errorf("expected OSV version %q, got %q", version, ver)
+		}
+	}
+	item.ImageRef = "ghcr.io/goauthentik/server:release-latest"
+	item.CurrentVersion = "release-latest"
+	item.ResolvedVersion = ""
+	if _, _, ver, ok := mapItemToOSVPackage(item); ok {
+		t.Errorf("queried an unresolved floating tag as version %q", ver)
+	}
+	if product, cycle := mapItemToEoLProductAndCycle(item); product != "" && cycle != "" {
+		t.Errorf("queried an unresolved support cycle: %s %s", product, cycle)
+	}
+}

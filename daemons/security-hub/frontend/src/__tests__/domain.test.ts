@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPendingUpdateRequest,
   formatTargetVersionOptionLabel,
+  getDisplayResolvedVersion,
   getItemKey,
   getItemSortRank,
   getVersionReleaseUrl,
@@ -93,8 +94,51 @@ describe('domain helpers', () => {
       selectedVer: '1.2',
     });
 
+    const dev = { ...base, current_version: 'dev', available_tags: ['1.2', 'dev', '1.3-rc.1'] };
+    expect(resolveTargetVersion(dev).selectedVer).toBe('dev');
+    expect(resolveTargetVersion(dev, '1.3-rc.1').selectedVer).toBe('1.3-rc.1');
+    expect(buildPendingUpdateRequest(dev, '1.3-rc.1', 'Axis')).toMatchObject({
+      target_version: '1.3-rc.1',
+    });
+
+    const releases = 'https://github.com/open-webui/open-webui/releases';
+    const devImage = { ...dev, release_notes_url: releases };
+    expect(getVersionReleaseUrl(devImage, 'dev')).toBe(releases);
+    expect(getVersionReleaseUrl(devImage, '1.3-rc.1')).toBe(`${releases}/tag/v1.3-rc.1`);
+
     expect(formatTargetVersionOptionLabel('1.0', base)).toBe('1.0 (current)');
     expect(formatTargetVersionOptionLabel('1.2', base)).toBe('1.2');
+
+    expect(
+      getDisplayResolvedVersion({
+        ...base,
+        current_version: 'main',
+        resolved_version: 'v0.6.15',
+      })
+    ).toBe('v0.6.15');
+    expect(
+      getDisplayResolvedVersion({
+        ...base,
+        current_version: 'main-latest',
+        resolved_version: '1.80.0',
+      })
+    ).toBe('1.80.0');
+    expect(
+      getDisplayResolvedVersion({
+        ...base,
+        current_version: '2.0.57',
+        resolved_version: 'v2.0.57',
+      })
+    ).toBeNull();
+    expect(getDisplayResolvedVersion(base)).toBeNull();
+    expect(
+      getDisplayResolvedVersion({ ...base, current_version: 'main', resolved_version: 'latest' })
+    ).toBeNull();
+    const floating = { ...base, current_version: 'main', resolved_version: '1.0.0' };
+    expect(buildPendingUpdateRequest(floating, '1.2', 'Axis')).toMatchObject({
+      current_version: 'main',
+      target_version: '1.2',
+    });
 
     expect(
       getVersionReleaseUrl(

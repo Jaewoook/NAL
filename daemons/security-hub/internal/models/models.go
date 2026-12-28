@@ -75,6 +75,7 @@ type ManagedItem struct {
 	ServiceKey       string          `json:"service_key,omitempty"`
 	ImageRef         string          `json:"image_ref,omitempty"`
 	CurrentVersion   string          `json:"current_version"`
+	ResolvedVersion  string          `json:"resolved_version,omitempty"`
 	CurrentDigest    string          `json:"current_digest,omitempty"`
 	LatestVersion    string          `json:"latest_version"`
 	RemoteDigest     string          `json:"remote_digest,omitempty"`

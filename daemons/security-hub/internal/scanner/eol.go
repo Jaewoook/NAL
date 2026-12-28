@@ -33,7 +33,10 @@ func NewEoLChecker(baseURL string, httpClient *http.Client) *EoLChecker {
 }
 
 func mapItemToEoLProductAndCycle(item models.ManagedItem) (product, cycle string) {
-	ver := cleanUpstreamVersion(item.CurrentVersion)
+	ver := cleanUpstreamVersion(effectiveScanVersion(item))
+	if ver == "" {
+		return "", ""
+	}
 	parts := strings.Split(ver, ".")
 	major := parts[0]
 	majorMinor := major
@@ -48,6 +51,8 @@ func mapItemToEoLProductAndCycle(item models.ManagedItem) (product, cycle string
 		return "postgresql", major
 	case strings.Contains(ref, "authentik") || baseName == "auth":
 		return "authentik", majorMinor
+	case strings.Contains(ref, "home-assistant-matter-hub"):
+		return "", ""
 	case strings.Contains(ref, "home-assistant") || strings.Contains(ref, "homeassistant"):
 		return "home-assistant", majorMinor
 	case strings.Contains(ref, "gerrit"):
@@ -133,7 +138,7 @@ func (e *EoLChecker) CheckEoL(ctx context.Context, items []models.ManagedItem, n
 		isHeldApt := isHeldAptItem(items[i])
 
 		if strings.Contains(items[i].ImageRef, "cloudflared") || items[i].Name == "cloudflare-tunnel" {
-			if info, ok := checkCloudflaredSupportWindow(items[i].CurrentVersion, now, warningDays); ok {
+			if info, ok := checkCloudflaredSupportWindow(effectiveScanVersion(items[i]), now, warningDays); ok {
 				info.Message = withHeldNotice(info.Message, isHeldApt)
 				items[i].EoL = info
 				continue
