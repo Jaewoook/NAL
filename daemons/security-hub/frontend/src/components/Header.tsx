@@ -63,7 +63,7 @@ export const Header: React.FC<HeaderProps> = ({
                 tone="warn"
                 className="font-mono max-w-[280px] overflow-hidden text-ellipsis whitespace-nowrap"
               >
-                <RefreshIcon spin />
+                <RefreshIcon className="motion-safe:animate-spin" />
                 <span id="scan-progress-text" className="truncate">
                   {scanProgressText || 'Scanning...'}
                 </span>
@@ -78,7 +78,7 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={onOpenScanNodeModal}
             className="inline-flex items-center gap-1.5"
           >
-            <RefreshIcon spin={isScanning} />
+            <RefreshIcon className={isScanning ? 'motion-safe:animate-spin' : undefined} />
             <span>{isScanning ? 'Scanning...' : 'Scan'}</span>
           </Button>
 

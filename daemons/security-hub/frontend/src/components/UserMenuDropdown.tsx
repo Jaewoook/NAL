@@ -27,7 +27,7 @@ export const UserMenuDropdown: React.FC<UserMenuDropdownProps> = ({
         className="inline-flex items-center gap-2 bg-slate-800 border border-slate-700 px-3.5 py-1.5 rounded-full text-slate-50 text-[13px] font-semibold cursor-pointer transition-all hover:bg-surface-hover hover:border-sky-400"
       >
         <span id="auth-username">{username}</span>
-        <ChevronDownIcon className="text-slate-400" />
+        <ChevronDownIcon size={12} className="text-slate-400" />
       </MenuButton>
 
       <MenuItems
@@ -49,9 +49,9 @@ export const UserMenuDropdown: React.FC<UserMenuDropdownProps> = ({
             target="_blank"
             rel="noopener noreferrer"
           >
-            <GridIcon className="text-slate-400" />
+            <GridIcon size={15} className="text-slate-400" />
             <span>Dashboard</span>
-            <ExternalLinkIcon className="ml-auto text-slate-400" />
+            <ExternalLinkIcon size={13} className="ml-auto text-slate-400" />
           </a>
         </MenuItem>
         <MenuItem>
@@ -60,7 +60,7 @@ export const UserMenuDropdown: React.FC<UserMenuDropdownProps> = ({
             className="flex items-center gap-2.5 px-4 py-2.25 text-slate-50 text-[13px] font-medium bg-transparent border-0 w-full text-left cursor-pointer data-[focus]:bg-surface-hover data-[focus]:text-white"
             onClick={onRegisterPasskey}
           >
-            <KeyIcon className="text-slate-400" />
+            <KeyIcon size={15} className="text-slate-400" />
             <span>Register passkey</span>
           </button>
         </MenuItem>
@@ -71,7 +71,7 @@ export const UserMenuDropdown: React.FC<UserMenuDropdownProps> = ({
             className="flex items-center gap-2.5 px-4 py-2.25 text-red-400 text-[13px] font-medium bg-transparent border-0 w-full text-left cursor-pointer data-[focus]:bg-red-500/15 data-[focus]:text-red-300"
             onClick={onLogout}
           >
-            <LogOutIcon />
+            <LogOutIcon size={15} />
             <span>Sign out</span>
           </button>
         </MenuItem>

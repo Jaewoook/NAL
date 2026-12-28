@@ -80,7 +80,7 @@ export const ItemActionsCell: React.FC<ItemActionsCellProps> = ({
           rel="noopener noreferrer"
         >
           <span>Notes</span>
-          <ExternalLinkIcon />
+          <ExternalLinkIcon size={13} />
         </a>
       )}
     </div>

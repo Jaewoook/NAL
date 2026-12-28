@@ -24,7 +24,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onPasskeyLogin }) => {
         href="/api/auth/oidc/login"
         className="btn btn-primary inline-flex items-center justify-center gap-2 w-full py-2.75 no-underline mb-3"
       >
-        <LockIcon />
+        <LockIcon size={15} />
         <span>Sign in with NAL</span>
       </a>
 
@@ -35,7 +35,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onPasskeyLogin }) => {
         className="w-full py-2.75 text-slate-50 inline-flex items-center justify-center gap-2"
         onClick={onPasskeyLogin}
       >
-        <KeyIcon />
+        <KeyIcon size={15} />
         <span>Sign in with passkey</span>
       </Button>
 

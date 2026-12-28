@@ -61,7 +61,10 @@ export const SecurityBadgeCell: React.FC<SecurityBadgeCellProps> = ({
                 onClick={() => setCvesOpen((prev) => !prev)}
                 className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 cursor-pointer bg-transparent border-0 p-0"
               >
-                <ChevronRightIcon className={cn(cvesOpen && 'rotate-90')} />
+                <ChevronRightIcon
+                  size={12}
+                  className={cn('motion-safe:transition-transform', cvesOpen && 'rotate-90')}
+                />
                 <span>CVEs ({vulns.length})</span>
               </button>
             )}
@@ -80,7 +83,7 @@ export const SecurityBadgeCell: React.FC<SecurityBadgeCellProps> = ({
                       className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.75 py-0.5 font-mono text-[11px] text-sky-300 hover:border-sky-400 no-underline"
                     >
                       <span>{vuln.id}</span>
-                      <ExternalLinkIcon className="w-2.75 h-2.75" />
+                      <ExternalLinkIcon size={11} />
                     </a>
                   ) : (
                     <span

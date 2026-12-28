@@ -67,7 +67,11 @@ describe('Header & UserMenuDropdown', () => {
     expect(screen.queryByRole('button', { name: /Task Logs/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Scan Single Node/i })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /^Scan$/i }));
+    const scanButton = screen.getByRole('button', { name: /^Scan$/i });
+    const scanIcon = scanButton.querySelector('svg');
+    expect(scanIcon).toHaveAttribute('aria-hidden', 'true');
+    expect(scanIcon).not.toHaveClass('motion-safe:animate-spin');
+    fireEvent.click(scanButton);
     expect(onOpenScanNodeModal).toHaveBeenCalledTimes(1);
 
     // Open Headless UI user menu
@@ -102,7 +106,9 @@ describe('Header & UserMenuDropdown', () => {
     );
 
     expect(screen.getByText('[Atlas] Scanning packages...')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Scanning\.\.\./i })).toBeDisabled();
+    const scanningButton = screen.getByRole('button', { name: /Scanning\.\.\./i });
+    expect(scanningButton).toBeDisabled();
+    expect(scanningButton.querySelector('svg')).toHaveClass('motion-safe:animate-spin');
   });
 });
 

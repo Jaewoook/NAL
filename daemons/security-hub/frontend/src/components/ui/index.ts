@@ -1,20 +1,18 @@
-export { Badge, type BadgeProps, type BadgeTone } from './Badge';
-export { Button, type ButtonProps, type ButtonVariant } from './Button';
-export { HelpTooltip, type HelpTooltipProps } from './HelpTooltip';
 export {
-  AlertTriangleIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   DownloadIcon,
   ExternalLinkIcon,
-  GridIcon,
-  type IconProps,
-  InfoIcon,
-  KeyIcon,
+  KeyRound as KeyIcon,
+  LayoutGrid as GridIcon,
   LockIcon,
   LogOutIcon,
-  RefreshIcon,
+  RefreshCw as RefreshIcon,
   SettingsIcon,
-} from './Icons';
+  TriangleAlert as AlertTriangleIcon,
+} from 'lucide-react';
+export { Badge, type BadgeProps, type BadgeTone } from './Badge';
+export { Button, type ButtonProps, type ButtonVariant } from './Button';
+export { HelpTooltip, type HelpTooltipProps } from './HelpTooltip';
 export { type DotStatus, StatusDot, type StatusDotProps } from './StatusDot';

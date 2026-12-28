@@ -101,7 +101,7 @@ export const ScanNodeModal: React.FC<ScanNodeModalProps> = ({
                   <strong>All nodes ({approvedNodes.length})</strong>
                   {isAllScanning && (
                     <span className="node-scan-status">
-                      <RefreshIcon spin className="w-2.5 h-2.5" />
+                      <RefreshIcon size={10} className="motion-safe:animate-spin" />
                       <span>Scanning</span>
                     </span>
                   )}
@@ -143,7 +143,7 @@ export const ScanNodeModal: React.FC<ScanNodeModalProps> = ({
                         )}
                         {scanning && (
                           <span className="node-scan-status">
-                            <RefreshIcon spin className="w-2.5 h-2.5" />
+                            <RefreshIcon size={10} className="motion-safe:animate-spin" />
                             <span>Scanning</span>
                           </span>
                         )}

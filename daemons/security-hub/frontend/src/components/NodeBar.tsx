@@ -52,7 +52,7 @@ export const NodeBar: React.FC<NodeBarProps> = ({
           <span>All nodes ({approvedNodes.length})</span>
           {isAllScanning && (
             <span className="node-scan-status">
-              <RefreshIcon spin className="w-2.5 h-2.5" />
+              <RefreshIcon size={10} className="motion-safe:animate-spin" />
               <span>Scanning</span>
             </span>
           )}
@@ -81,7 +81,7 @@ export const NodeBar: React.FC<NodeBarProps> = ({
               </span>
               {scanning && (
                 <span className="node-scan-status">
-                  <RefreshIcon spin className="w-2.5 h-2.5" />
+                  <RefreshIcon size={10} className="motion-safe:animate-spin" />
                   <span>Scanning</span>
                 </span>
               )}

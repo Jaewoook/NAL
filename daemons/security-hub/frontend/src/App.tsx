@@ -1,3 +1,4 @@
+import { LucideProvider } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import { BrokenLinkageModal } from './components/BrokenLinkageModal';
@@ -120,7 +121,7 @@ export const App: React.FC = () => {
   });
 
   return (
-    <>
+    <LucideProvider size={14} strokeWidth={2.25} className="shrink-0">
       <Header
         authenticated={auth.authenticated}
         username={auth.username}
@@ -247,7 +248,7 @@ export const App: React.FC = () => {
           )}
         </footer>
       )}
-    </>
+    </LucideProvider>
   );
 };
 

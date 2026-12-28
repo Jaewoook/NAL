@@ -168,7 +168,10 @@ export const ItemRow: React.FC<ItemRowProps> = ({
               onClick={() => setDigestOpen((prev) => !prev)}
               className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 cursor-pointer bg-transparent border-0 p-0"
             >
-              <ChevronRightIcon className={cn(digestOpen && 'rotate-90')} />
+              <ChevronRightIcon
+                size={12}
+                className={cn('motion-safe:transition-transform', digestOpen && 'rotate-90')}
+              />
               <span>Digest</span>
             </button>
             {digestOpen && (
@@ -217,7 +220,7 @@ export const ItemRow: React.FC<ItemRowProps> = ({
               aria-label={`Open release page for ${item.name} ${selectedVer}`}
             >
               <span>Release</span>
-              <ExternalLinkIcon />
+              <ExternalLinkIcon size={13} />
             </a>
           )}
         </div>

@@ -1,7 +1,7 @@
+import { InfoIcon } from 'lucide-react';
 import type React from 'react';
 import { useId } from 'react';
 import { cn } from '../../lib/cn';
-import { InfoIcon } from './Icons';
 
 export interface HelpTooltipProps {
   label: string;
