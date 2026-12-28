@@ -7,6 +7,7 @@ import { ItemRow } from './items';
 interface ItemsTableProps {
   items: ManagedItem[];
   hubNode: string;
+  showNodeBadge?: boolean;
   selectedVersions: Record<string, string>;
   onSelectVersion: (itemKey: string, version: string) => void;
   onOpenBrokenLinkage: (pkgName: string, details: string) => void;
@@ -16,14 +17,7 @@ interface ItemsTableProps {
   onRollbackService: (nodeName: string, serviceName: string) => void;
 }
 
-const HEADERS = [
-  'Service / Package',
-  'Current Version',
-  'CVEs & Linkage',
-  'LTS / EoL Status',
-  'Target Version',
-  'Actions',
-];
+const HEADERS = ['Component', 'Current', 'Issues', 'Support', 'Target', 'Actions'];
 
 /**
  * Renders the sortable managed packages/containers table for the active tab and node filter.
@@ -31,6 +25,7 @@ const HEADERS = [
 export const ItemsTable: React.FC<ItemsTableProps> = ({
   items,
   hubNode,
+  showNodeBadge = true,
   selectedVersions,
   onSelectVersion,
   onOpenBrokenLinkage,
@@ -81,13 +76,7 @@ export const ItemsTable: React.FC<ItemsTableProps> = ({
           {visibleItems.length === 0 ? (
             <tr>
               <td colSpan={6} className="text-slate-400 text-[13px] text-center p-7">
-                {items.length > 0 ? (
-                  'No components match this filter.'
-                ) : (
-                  <>
-                    No components on this node/tab. Click <strong>↻ Scan Now</strong> to refresh.
-                  </>
-                )}
+                {items.length > 0 ? 'No components match this filter.' : 'No components found.'}
               </td>
             </tr>
           ) : (
@@ -98,6 +87,7 @@ export const ItemsTable: React.FC<ItemsTableProps> = ({
                   key={itemKey}
                   item={item}
                   hubNode={hubNode}
+                  showNodeBadge={showNodeBadge}
                   chosenVersion={selectedVersions[itemKey]}
                   onSelectVersion={onSelectVersion}
                   onOpenBrokenLinkage={onOpenBrokenLinkage}

@@ -26,7 +26,7 @@ export const BrokenLinkageModal: React.FC<BrokenLinkageModalProps> = ({
       titleId="modal-linkage-title"
       title={
         <>
-          <span>Broken Linkage Details</span>
+          <span>Broken linkage</span>
           <Badge tone="crit" id="modal-linkage-pkg">
             {pkgName}
           </Badge>
@@ -34,8 +34,7 @@ export const BrokenLinkageModal: React.FC<BrokenLinkageModalProps> = ({
       }
     >
       <p className="text-slate-400 text-[13px] mt-2.5 mb-3.5">
-        Dynamic linker dependencies, shared libraries (.dylib / .so), or package dependencies are
-        missing or unsatisfied:
+        Missing or incompatible shared libraries:
       </p>
       <div
         className="bg-surface-terminal border border-slate-700 rounded-lg font-mono text-[12.5px] leading-relaxed text-slate-200 p-4 max-h-[260px] overflow-y-auto mb-4 whitespace-pre-wrap break-all"

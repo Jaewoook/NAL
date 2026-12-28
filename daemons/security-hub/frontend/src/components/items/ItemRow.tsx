@@ -1,4 +1,5 @@
 import type React from 'react';
+import { useState } from 'react';
 import { cn } from '../../lib/cn';
 import {
   formatTargetVersionOptionLabel,
@@ -7,7 +8,7 @@ import {
   resolveTargetVersion,
 } from '../../lib/domain';
 import type { ManagedItem, ServiceStatus } from '../../types';
-import { Badge, type DotStatus, StatusDot } from '../ui';
+import { Badge, ChevronRightIcon, type DotStatus, ExternalLinkIcon, StatusDot } from '../ui';
 import { EolStatusCell } from './EolStatusCell';
 import { ItemActionsCell } from './ItemActionsCell';
 import { SecurityBadgeCell } from './SecurityBadgeCell';
@@ -15,6 +16,7 @@ import { SecurityBadgeCell } from './SecurityBadgeCell';
 interface ItemRowProps {
   item: ManagedItem;
   hubNode: string;
+  showNodeBadge?: boolean;
   chosenVersion?: string;
   onSelectVersion: (itemKey: string, version: string) => void;
   onOpenBrokenLinkage: (pkgName: string, details: string) => void;
@@ -69,12 +71,19 @@ function getItemStatusDot(item: ManagedItem, serviceNeedsAttention: boolean): Do
   return 'green';
 }
 
+function normalizeComparableUrl(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\/+$/, '');
+}
+
 /**
  * Renders a single managed component row with version selector and remediation actions.
  */
 export const ItemRow: React.FC<ItemRowProps> = ({
   item,
   hubNode,
+  showNodeBadge = true,
   chosenVersion,
   onSelectVersion,
   onOpenBrokenLinkage,
@@ -83,6 +92,7 @@ export const ItemRow: React.FC<ItemRowProps> = ({
   onUnskipItem,
   onRollbackService,
 }) => {
+  const [digestOpen, setDigestOpen] = useState(false);
   const nodeName = item.node || hubNode || 'local';
   const itemKey = getItemKey(item, hubNode);
   const { tags, selectedVer } = resolveTargetVersion(item, chosenVersion);
@@ -99,20 +109,30 @@ export const ItemRow: React.FC<ItemRowProps> = ({
       ? item.target_type
       : item.image_ref || item.target_type;
 
+  const normalizedReleaseUrl = normalizeComparableUrl(versionReleaseUrl);
+  const normalizedNotesUrl = normalizeComparableUrl(item.release_notes_url);
+  const hideNotesLink = Boolean(
+    normalizedReleaseUrl && normalizedReleaseUrl === normalizedNotesUrl
+  );
+
   return (
     <tr className="border-b border-slate-700 last:border-b-0 hover:bg-surface-hover transition-colors">
       <td className="px-4 py-3.5 align-middle">
         <div className="flex flex-col gap-0.75">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="bg-slate-400/15 text-slate-300 border border-slate-600 text-[11px] px-1.75 py-0.25 rounded font-semibold inline-flex items-center">
-              {nodeName}
-            </span>
-            {item.critical_path && (
-              <Badge tone="warn" className="text-[10px] px-1.5 py-0.25">
-                Critical Path
-              </Badge>
-            )}
-          </div>
+          {(showNodeBadge || item.critical_path) && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {showNodeBadge && (
+                <span className="bg-slate-400/15 text-slate-300 border border-slate-600 text-[11px] px-1.75 py-0.25 rounded font-semibold inline-flex items-center">
+                  {nodeName}
+                </span>
+              )}
+              {item.critical_path && (
+                <Badge tone="warn" className="text-[10px] px-1.5 py-0.25">
+                  Critical path
+                </Badge>
+              )}
+            </div>
+          )}
           <div className="flex items-center gap-1.75 flex-wrap font-bold text-[14.5px] text-slate-50 my-0.25">
             <StatusDot
               status={dotStatus}
@@ -140,9 +160,24 @@ export const ItemRow: React.FC<ItemRowProps> = ({
 
       <td className="px-4 py-3.5 align-middle">
         <div>{item.current_version}</div>
-        <div className="text-xs text-slate-400 font-mono break-all">
-          {(item.current_digest || '').slice(0, 19)}
-        </div>
+        {item.current_digest && (
+          <div className="mt-0.5">
+            <button
+              type="button"
+              aria-expanded={digestOpen}
+              onClick={() => setDigestOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 cursor-pointer bg-transparent border-0 p-0"
+            >
+              <ChevronRightIcon className={cn(digestOpen && 'rotate-90')} />
+              <span>Digest</span>
+            </button>
+            {digestOpen && (
+              <div className="mt-1 text-xs text-slate-400 font-mono break-all">
+                {item.current_digest}
+              </div>
+            )}
+          </div>
+        )}
       </td>
 
       <td className="px-4 py-3.5 align-middle">
@@ -174,14 +209,15 @@ export const ItemRow: React.FC<ItemRowProps> = ({
           )}
           {versionReleaseUrl && (
             <a
-              className="btn btn-ghost no-underline px-2 py-1 text-xs shrink-0"
+              className="btn btn-ghost no-underline px-2 py-1 text-xs shrink-0 inline-flex items-center gap-1"
               href={versionReleaseUrl}
               target="_blank"
               rel="noopener noreferrer"
               title={`Open release page for ${selectedVer}`}
               aria-label={`Open release page for ${item.name} ${selectedVer}`}
             >
-              Release ↗
+              <span>Release</span>
+              <ExternalLinkIcon />
             </a>
           )}
         </div>
@@ -192,6 +228,7 @@ export const ItemRow: React.FC<ItemRowProps> = ({
           item={item}
           nodeName={nodeName}
           selectedVer={selectedVer}
+          hideNotesLink={hideNotesLink}
           onOpenUpdateModal={onOpenUpdateModal}
           onSkipItem={onSkipItem}
           onUnskipItem={onUnskipItem}

@@ -20,9 +20,7 @@ export const RegisteredNodesList: React.FC<RegisteredNodesListProps> = ({
 }) => {
   return (
     <>
-      <div className="font-bold text-xs text-slate-400 uppercase mb-1.5">
-        Registered Compute Nodes
-      </div>
+      <div className="font-bold text-xs text-slate-400 uppercase mb-1.5">Registered</div>
 
       <div id="nodes-modal-list" className="inset-panel mb-3.5">
         {activeNodes.map((node) => (
@@ -49,7 +47,7 @@ export const RegisteredNodesList: React.FC<RegisteredNodesListProps> = ({
                 )}
               </span>
               <div className="text-xs text-slate-400 font-mono break-all mt-1.5">
-                {node.url || 'Local Hub Host'} {node.last_error ? `· ${node.last_error}` : ''}
+                {node.url || 'Local hub'} {node.last_error ? `· ${node.last_error}` : ''}
               </div>
             </div>
             {node.role !== 'hub' && (
@@ -67,7 +65,7 @@ export const RegisteredNodesList: React.FC<RegisteredNodesListProps> = ({
         {rejectedNodes.length > 0 && (
           <div className="mt-3.5 pt-2 border-t border-dashed border-slate-700">
             <div className="text-[11px] font-semibold text-slate-400 uppercase mb-1.5">
-              Dismissed Nodes ({rejectedNodes.length})
+              Dismissed ({rejectedNodes.length})
             </div>
             {rejectedNodes.map((node) => (
               <div
@@ -79,7 +77,7 @@ export const RegisteredNodesList: React.FC<RegisteredNodesListProps> = ({
                     <StatusDot status="red" />
                     <strong>{node.name}</strong>
                     <Badge tone="warn" className="text-[11px] px-1.5 py-0.5 leading-none">
-                      REJECTED
+                      Dismissed
                     </Badge>
                     {node.version && (
                       <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-mono font-semibold leading-none bg-sky-500/15 text-sky-300 border border-sky-500/35">
@@ -88,7 +86,7 @@ export const RegisteredNodesList: React.FC<RegisteredNodesListProps> = ({
                     )}
                   </span>
                   <div className="text-xs text-slate-400 font-mono break-all mt-1.5">
-                    {node.url || 'LAN Node'}
+                    {node.url || 'LAN agent'}
                   </div>
                 </div>
                 <div className="flex gap-1.5 ml-4 shrink-0">
@@ -97,7 +95,7 @@ export const RegisteredNodesList: React.FC<RegisteredNodesListProps> = ({
                     className="px-2 py-0.5 text-[11px]"
                     onClick={() => onApproveNode(node.name)}
                   >
-                    Re-Approve
+                    Approve
                   </Button>
                   <Button
                     variant="danger"

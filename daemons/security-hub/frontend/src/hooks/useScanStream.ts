@@ -156,11 +156,7 @@ export function useScanStream({
       onPollFallbackChange(false);
       setIsScanActive(true);
       setScanningNodes(targetNode ? [targetNode] : approvedNodes.map((n) => n.name));
-      setScanProgressText(
-        targetNode
-          ? `Initializing scan for [${targetNode}]...`
-          : 'Initializing full security scan...'
-      );
+      setScanProgressText(targetNode ? `Starting scan for ${targetNode}...` : 'Starting scan...');
 
       try {
         const res = await hubApi.triggerScan(targetNode);

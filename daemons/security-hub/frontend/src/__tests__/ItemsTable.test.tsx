@@ -13,6 +13,7 @@ const baseDockerItem: ManagedItem = {
   name: 'authentik',
   image_ref: 'ghcr.io/goauthentik/server',
   current_version: '2026.2.0',
+  current_digest: 'sha256:04a9d0835560b9719ab577275f84fe1f713298a1c1e2bdefa034b87f10e062e1',
   latest_version: '2026.4.1',
   available_tags: ['2026.3.0', '2026.4.1'],
   outdated: true,
@@ -55,7 +56,7 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
     expect(screen.getByText('No components match this filter.')).toBeInTheDocument();
   });
 
-  it('renders empty state placeholder when no items match', () => {
+  it('renders concise empty state placeholder when no items exist', () => {
     render(
       <ItemsTable
         items={[]}
@@ -70,10 +71,10 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
       />
     );
 
-    expect(screen.getByText(/No components on this node\/tab/i)).toBeInTheDocument();
+    expect(screen.getByText('No components found.')).toBeInTheDocument();
   });
 
-  it('handles version selection, Update, Skip, Rollback, and safe release notes links', () => {
+  it('handles version selection, expandable digest, Update, Skip, Roll back, and release links', () => {
     const onSelectVersion = vi.fn();
     const onOpenUpdateModal = vi.fn();
     const onSkipItem = vi.fn();
@@ -92,6 +93,18 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
         onRollbackService={onRollbackService}
       />
     );
+
+    // Digest starts collapsed and expands on demand
+    expect(
+      screen.queryByText('sha256:04a9d0835560b9719ab577275f84fe1f713298a1c1e2bdefa034b87f10e062e1')
+    ).not.toBeInTheDocument();
+    const digestBtn = screen.getByRole('button', { name: 'Digest' });
+    expect(digestBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(digestBtn);
+    expect(digestBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      screen.getByText('sha256:04a9d0835560b9719ab577275f84fe1f713298a1c1e2bdefa034b87f10e062e1')
+    ).toBeInTheDocument();
 
     const select = screen.getByLabelText('Target version for authentik') as HTMLSelectElement;
     expect(select.value).toBe('2026.4.1');
@@ -155,14 +168,75 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
     );
     expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Rollback (2026.1.0)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Roll back to 2026.1.0' }));
     expect(onRollbackService).toHaveBeenCalledWith('Axis', 'authentik');
 
     const notesLink = screen.getByRole('link', { name: /Notes/i });
     expect(notesLink).toHaveAttribute('href', 'https://github.com/goauthentik/authentik/releases');
   });
 
-  it('renders Upgrade & Fix danger button, Unskip action, and filters unsafe javascript: URLs', () => {
+  it('consolidates Release and Notes links when they point to the same destination and expands CVEs on demand', () => {
+    const sameUrlDockerItem: ManagedItem = {
+      ...baseDockerItem,
+      name: 'postgres',
+      image_ref: 'library/postgres',
+      current_version: 'latest',
+      latest_version: 'latest',
+      available_tags: ['latest'],
+      release_notes_url: 'https://www.postgresql.org/docs/release/',
+      crit_count: 1,
+      high_count: 1,
+      vulnerabilities: [
+        {
+          id: 'CVE-2026-1001',
+          severity: 'CRITICAL',
+          summary: 'Auth bypass',
+          url: 'https://osv.dev/vulnerability/CVE-2026-1001',
+        },
+        {
+          id: 'CVE-2026-1002',
+          severity: 'HIGH',
+          summary: 'Unsafe link test',
+          url: 'javascript:alert(1)',
+        },
+      ],
+    };
+
+    render(
+      <ItemsTable
+        items={[sameUrlDockerItem]}
+        hubNode="Axis"
+        selectedVersions={{}}
+        onSelectVersion={vi.fn()}
+        onOpenBrokenLinkage={vi.fn()}
+        onOpenUpdateModal={vi.fn()}
+        onSkipItem={vi.fn()}
+        onUnskipItem={vi.fn()}
+        onRollbackService={vi.fn()}
+      />
+    );
+
+    const row = screen.getByText('postgres').closest('tr');
+    if (!row) throw new Error('expected postgres row');
+
+    // Release link is rendered while duplicate Notes link to the identical URL is hidden
+    expect(
+      within(row).getByRole('link', { name: 'Open release page for postgres latest' })
+    ).toHaveAttribute('href', 'https://www.postgresql.org/docs/release/');
+    expect(within(row).queryByRole('link', { name: /Notes/i })).not.toBeInTheDocument();
+
+    // CVE severity counts are visible while individual CVE IDs expand on demand
+    expect(within(row).getByText('1 critical · 1 high')).toBeInTheDocument();
+    expect(within(row).queryByText('CVE-2026-1001')).not.toBeInTheDocument();
+
+    fireEvent.click(within(row).getByRole('button', { name: 'CVEs (2)' }));
+    const cveLink = within(row).getByRole('link', { name: /CVE-2026-1001/ });
+    expect(cveLink).toHaveAttribute('href', 'https://osv.dev/vulnerability/CVE-2026-1001');
+    expect(within(row).getByText('CVE-2026-1002')).toBeInTheDocument();
+    expect(within(row).queryByRole('link', { name: /CVE-2026-1002/ })).not.toBeInTheDocument();
+  });
+
+  it('renders Update & fix danger button, Unskip action, and filters unsafe javascript: URLs', () => {
     const onOpenBrokenLinkage = vi.fn();
     const onOpenUpdateModal = vi.fn();
     const onUnskipItem = vi.fn();
@@ -199,7 +273,7 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
 
     const row = screen.getByText('ffmpeg').closest('tr');
     if (!row) throw new Error('expected ffmpeg table row');
-    const upgradeBtn = within(row).getByRole('button', { name: 'Upgrade & Fix' });
+    const upgradeBtn = within(row).getByRole('button', { name: 'Update & fix' });
     expect(upgradeBtn).toHaveClass('btn-danger');
     fireEvent.click(upgradeBtn);
     expect(onOpenUpdateModal).toHaveBeenCalledWith(brokenSkippedPkg, '7.1.0');
@@ -210,7 +284,7 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Unskip' }));
     expect(onUnskipItem).toHaveBeenCalledWith(brokenSkippedPkg);
 
-    fireEvent.click(within(row).getByRole('button', { name: /Broken Linkage/i }));
+    fireEvent.click(within(row).getByRole('button', { name: /Broken linkage/i }));
     expect(onOpenBrokenLinkage).toHaveBeenCalledWith(
       'ffmpeg',
       'Library not loaded: libdav1d.7.dylib'

@@ -3,10 +3,10 @@ import { cn } from '../lib/cn';
 import type { TabType } from '../types';
 
 const TABS: { id: TabType; label: string; badgeId: string }[] = [
-  { id: 'docker', label: 'Docker Services (`services/*`)', badgeId: 'badge-docker' },
-  { id: 'brew', label: 'System Packages (`brew` / `apt`)', badgeId: 'badge-brew' },
-  { id: 'daemons', label: 'Host Daemons & macOS', badgeId: 'badge-daemons' },
-  { id: 'logs', label: 'Task Logs & Audit Console', badgeId: 'badge-logs' },
+  { id: 'docker', label: 'Docker', badgeId: 'badge-docker' },
+  { id: 'brew', label: 'Packages', badgeId: 'badge-brew' },
+  { id: 'daemons', label: 'Daemons & OS', badgeId: 'badge-daemons' },
+  { id: 'logs', label: 'Task logs', badgeId: 'badge-logs' },
 ];
 
 interface DashboardTabsProps {
@@ -16,7 +16,7 @@ interface DashboardTabsProps {
 }
 
 /**
- * Accessible tab strip for switching between Docker, System Packages, Daemons, and Task Logs views.
+ * Accessible tab strip for switching between Docker, Packages, Daemons & OS, and Task logs views.
  */
 export const DashboardTabs: React.FC<DashboardTabsProps> = ({
   currentTab,

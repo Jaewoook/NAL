@@ -48,7 +48,7 @@ export function useNodeConnectionTest({
         abortControllerRef.current?.abort();
         abortControllerRef.current = null;
         setTesting(false);
-        setTestFeedback({ kind: 'error', text: 'Please provide the LAN Agent URL to test.' });
+        setTestFeedback({ kind: 'error', text: 'Enter an agent URL to test.' });
         return;
       }
 
@@ -73,7 +73,7 @@ export function useNodeConnectionTest({
         }
         if (data.ok) {
           const osVersion = data.os_version || data.info?.os_version || 'Unknown OS';
-          const latency = data.latency_ms !== undefined ? `${data.latency_ms}ms` : '';
+          const latency = data.latency_ms !== undefined ? `${data.latency_ms} ms` : '';
           setTestFeedback({ kind: 'ok', latency, osVersion });
           if (data.info?.name) {
             onAutoFillName(data.info.name);

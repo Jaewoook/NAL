@@ -50,9 +50,9 @@ export function useItemActions({
   const rollbackService = useCallback(
     async (nodeName: string, serviceName: string) => {
       const confirmed = await requestConfirm({
-        title: 'Confirm Service Rollback',
-        description: `Roll back ${serviceName} on ${nodeName} to its previous snapshot version and digest?`,
-        confirmLabel: 'Roll Back',
+        title: `Roll back ${serviceName}?`,
+        description: `Roll back ${serviceName} on ${nodeName} to its previous snapshot?`,
+        confirmLabel: 'Roll back',
         danger: true,
       });
       if (!confirmed) return;

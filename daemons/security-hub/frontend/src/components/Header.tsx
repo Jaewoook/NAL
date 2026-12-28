@@ -1,6 +1,6 @@
 import type React from 'react';
 import { UserMenuDropdown } from './UserMenuDropdown';
-import { Badge, Button } from './ui';
+import { AlertTriangleIcon, Badge, Button, RefreshIcon } from './ui';
 
 interface HeaderProps {
   authenticated: boolean;
@@ -10,9 +10,7 @@ interface HeaderProps {
   isScanning: boolean;
   scanProgressText: string;
   onOpenNodesModal: () => void;
-  onOpenLogsTab: () => void;
   onOpenScanNodeModal: () => void;
-  onTriggerFullScan: () => void;
   onRegisterPasskey: () => void;
   onLogout: () => void;
 }
@@ -28,9 +26,7 @@ export const Header: React.FC<HeaderProps> = ({
   isScanning,
   scanProgressText,
   onOpenNodesModal,
-  onOpenLogsTab,
   onOpenScanNodeModal,
-  onTriggerFullScan,
   onRegisterPasskey,
   onLogout,
 }) => {
@@ -53,14 +49,12 @@ export const Header: React.FC<HeaderProps> = ({
                 className="btn badge warn cursor-pointer inline-flex items-center gap-1.5"
                 onClick={onOpenNodesModal}
               >
-                ⚠️ <span id="pending-nodes-count">{pendingNodesCount}</span> Pending Node(s)
+                <AlertTriangleIcon />
+                <span id="pending-nodes-count">{pendingNodesCount}</span>
+                <span>pending</span>
               </button>
             </div>
           )}
-
-          <Button variant="ghost" onClick={onOpenLogsTab}>
-            ▸ Task Logs
-          </Button>
 
           {isScanning && (
             <div id="scan-progress-box" className="inline-flex items-center">
@@ -69,27 +63,23 @@ export const Header: React.FC<HeaderProps> = ({
                 tone="warn"
                 className="font-mono max-w-[280px] overflow-hidden text-ellipsis whitespace-nowrap"
               >
-                ⟳ <span id="scan-progress-text">{scanProgressText || 'Scanning...'}</span>
+                <RefreshIcon spin />
+                <span id="scan-progress-text" className="truncate">
+                  {scanProgressText || 'Scanning...'}
+                </span>
               </Badge>
             </div>
           )}
 
           <Button
-            variant="secondary"
-            id="btn-scan-node"
-            disabled={isScanning}
-            onClick={onOpenScanNodeModal}
-          >
-            ↻ Scan Single Node
-          </Button>
-
-          <Button
             variant="primary"
             id="btn-scan-now"
             disabled={isScanning}
-            onClick={onTriggerFullScan}
+            onClick={onOpenScanNodeModal}
+            className="inline-flex items-center gap-1.5"
           >
-            {isScanning ? '⟳ Scanning...' : '↻ Scan Now'}
+            <RefreshIcon spin={isScanning} />
+            <span>{isScanning ? 'Scanning...' : 'Scan'}</span>
           </Button>
 
           <UserMenuDropdown

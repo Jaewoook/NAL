@@ -1,5 +1,5 @@
 import type React from 'react';
-import { Button } from './ui';
+import { Button, KeyIcon, LockIcon } from './ui';
 
 interface LoginViewProps {
   onPasskeyLogin: () => void;
@@ -18,27 +18,29 @@ export const LoginView: React.FC<LoginViewProps> = ({ onPasskeyLogin }) => {
         NAL SECURITY
       </div>
       <h3 className="text-lg font-bold">NAL Security Hub</h3>
-      <p className="text-slate-400 text-[13px] mb-5">
-        Restricted to authorized NAL administrators.
-      </p>
+      <p className="text-slate-400 text-[13px] mb-5">Administrators only</p>
 
       <a
         href="/api/auth/oidc/login"
-        className="btn btn-primary block w-full py-2.75 no-underline mb-3"
+        className="btn btn-primary inline-flex items-center justify-center gap-2 w-full py-2.75 no-underline mb-3"
       >
-        🔐 Sign in with NAL Account (Authentik SSO)
+        <LockIcon />
+        <span>Sign in with NAL</span>
       </a>
 
       <div className="my-3.5 text-slate-400 text-xs">— OR EMERGENCY / OFFLINE ACCESS —</div>
 
-      <Button variant="ghost" className="w-full py-2.75 text-slate-50" onClick={onPasskeyLogin}>
-        🔑 Sign in with Registered Passkey (TouchID / Hardware Key)
+      <Button
+        variant="ghost"
+        className="w-full py-2.75 text-slate-50 inline-flex items-center justify-center gap-2"
+        onClick={onPasskeyLogin}
+      >
+        <KeyIcon />
+        <span>Sign in with passkey</span>
       </Button>
 
-      <p className="text-[11.5px] text-slate-400 mt-4 text-left bg-slate-900 p-2.5 rounded-lg">
-        <strong>Offline Resilience:</strong> Passkey verification and active sessions run locally on
-        the Mac mini host daemon, remaining accessible even while <code>auth</code> (Authentik) or{' '}
-        <code>db</code> (PostgreSQL) is restarting.
+      <p className="text-xs text-slate-400 mt-4 bg-slate-900 p-2.5 rounded-lg">
+        Passkeys work even when SSO is unavailable.
       </p>
     </div>
   );

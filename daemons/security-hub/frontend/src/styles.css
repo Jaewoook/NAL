@@ -111,7 +111,8 @@
     content: "";
     @apply absolute top-full left-1/2 -translate-x-1/2 border-[5px] border-solid border-t-surface-header border-x-transparent border-b-transparent;
   }
-  .tooltip-wrapper:hover .tooltip-box {
+  .tooltip-wrapper:hover .tooltip-box,
+  .tooltip-wrapper:focus-within .tooltip-box {
     @apply visible opacity-100;
   }
 

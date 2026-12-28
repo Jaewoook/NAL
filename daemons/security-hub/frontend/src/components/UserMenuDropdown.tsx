@@ -1,5 +1,6 @@
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/react';
 import type React from 'react';
+import { ChevronDownIcon, ExternalLinkIcon, GridIcon, KeyIcon, LogOutIcon } from './ui';
 
 const AUTHENTIK_LIBRARY_URL = 'https://auth.jaewook.dev/if/user/#/library';
 
@@ -26,7 +27,7 @@ export const UserMenuDropdown: React.FC<UserMenuDropdownProps> = ({
         className="inline-flex items-center gap-2 bg-slate-800 border border-slate-700 px-3.5 py-1.5 rounded-full text-slate-50 text-[13px] font-semibold cursor-pointer transition-all hover:bg-surface-hover hover:border-sky-400"
       >
         <span id="auth-username">{username}</span>
-        <span className="text-[10px] text-slate-400">▾</span>
+        <ChevronDownIcon className="text-slate-400" />
       </MenuButton>
 
       <MenuItems
@@ -48,9 +49,9 @@ export const UserMenuDropdown: React.FC<UserMenuDropdownProps> = ({
             target="_blank"
             rel="noopener noreferrer"
           >
-            <span className="text-[13px] w-4 inline-flex justify-center">⊞</span>
+            <GridIcon className="text-slate-400" />
             <span>Dashboard</span>
-            <span className="ml-auto text-[11px] text-slate-400">↗</span>
+            <ExternalLinkIcon className="ml-auto text-slate-400" />
           </a>
         </MenuItem>
         <MenuItem>
@@ -59,8 +60,8 @@ export const UserMenuDropdown: React.FC<UserMenuDropdownProps> = ({
             className="flex items-center gap-2.5 px-4 py-2.25 text-slate-50 text-[13px] font-medium bg-transparent border-0 w-full text-left cursor-pointer data-[focus]:bg-surface-hover data-[focus]:text-white"
             onClick={onRegisterPasskey}
           >
-            <span className="text-[13px] w-4 inline-flex justify-center">🔑</span>
-            <span>Register Passkey</span>
+            <KeyIcon className="text-slate-400" />
+            <span>Register passkey</span>
           </button>
         </MenuItem>
         <div className="h-px bg-slate-700 my-1.5" />
@@ -70,7 +71,7 @@ export const UserMenuDropdown: React.FC<UserMenuDropdownProps> = ({
             className="flex items-center gap-2.5 px-4 py-2.25 text-red-400 text-[13px] font-medium bg-transparent border-0 w-full text-left cursor-pointer data-[focus]:bg-red-500/15 data-[focus]:text-red-300"
             onClick={onLogout}
           >
-            <span className="text-[13px] w-4 inline-flex justify-center">⎋</span>
+            <LogOutIcon />
             <span>Sign out</span>
           </button>
         </MenuItem>

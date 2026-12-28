@@ -1,6 +1,6 @@
 import type React from 'react';
 import type { TestFeedback } from '../../hooks/useNodeConnectionTest';
-import { Badge, Button } from '../ui';
+import { AlertTriangleIcon, Badge, Button, CheckIcon } from '../ui';
 
 interface NodeFormSectionProps {
   name: string;
@@ -39,37 +39,35 @@ export const NodeFormSection: React.FC<NodeFormSectionProps> = ({
 }) => {
   return (
     <div className="inset-panel">
-      <div className="font-bold text-xs text-slate-400 uppercase">
-        Add / Update Remote Agent Node
-      </div>
+      <div className="font-bold text-xs text-slate-400 uppercase">Add or edit node</div>
       <input
         id="inp-node-name"
-        aria-label="Device Name"
+        aria-label="Node name"
         className={INPUT_CLASS}
-        placeholder="Device Name"
+        placeholder="Node name"
         value={name}
         onChange={(e) => onNameChange(e.target.value)}
       />
       <input
         id="inp-node-url"
-        aria-label="LAN Agent URL"
+        aria-label="Agent URL"
         className={INPUT_CLASS}
-        placeholder="LAN Agent URL (e.g. http://192.168.1.50:10247)"
+        placeholder="Agent URL"
         value={url}
         onChange={(e) => onUrlChange(e.target.value)}
       />
       <input
         id="inp-node-token"
-        aria-label="Shared Node Token Secret"
+        aria-label="Agent token"
         className={INPUT_CLASS}
         type="password"
-        placeholder="Shared X-NAL-Node-Token Secret"
+        placeholder="Agent token"
         value={token}
         onChange={(e) => onTokenChange(e.target.value)}
       />
       <div className="flex gap-2 mt-1">
         <Button variant="primary" disabled={saving} onClick={onSave}>
-          {saving ? 'Saving...' : '+ Add / Save Node'}
+          {saving ? 'Saving...' : 'Save'}
         </Button>
         <Button
           id="btn-test-node"
@@ -77,7 +75,7 @@ export const NodeFormSection: React.FC<NodeFormSectionProps> = ({
           disabled={testing}
           onClick={onTestConnection}
         >
-          {testing ? '⚡ Testing...' : '⚡ Test Connection'}
+          {testing ? 'Testing...' : 'Test connection'}
         </Button>
         <Button variant="ghost" onClick={onClose}>
           Close
@@ -92,15 +90,19 @@ export const NodeFormSection: React.FC<NodeFormSectionProps> = ({
             </Badge>
           )}
           {testFeedback.kind === 'ok' && (
-            <Badge tone="ok" className="w-full justify-start px-3 py-2 gap-2">
-              <span>✓ Connected!</span>
-              {testFeedback.latency && <span>({testFeedback.latency})</span>}
-              <span>OS: {testFeedback.osVersion}</span>
+            <Badge tone="ok" className="w-full justify-start px-3 py-2 gap-1.5">
+              <CheckIcon />
+              <span>
+                {['Connected', testFeedback.latency, testFeedback.osVersion]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
             </Badge>
           )}
           {testFeedback.kind === 'error' && (
-            <Badge tone="crit" className="w-full justify-start px-3 py-2">
-              ✖ {testFeedback.text}
+            <Badge tone="crit" className="w-full justify-start px-3 py-2 gap-1.5">
+              <AlertTriangleIcon />
+              <span>{testFeedback.text}</span>
             </Badge>
           )}
         </div>

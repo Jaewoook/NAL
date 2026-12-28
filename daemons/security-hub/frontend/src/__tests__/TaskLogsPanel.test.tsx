@@ -174,4 +174,47 @@ describe('TaskLogsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
     expect(onSelectTask).toHaveBeenCalledWith('task-00221');
   });
+
+  it('renders component-first task hierarchy, human status badges, and concise labels', () => {
+    const onSelectTask = vi.fn();
+    const { rerender } = render(
+      <TaskLogsPanel tasks={[]} activeTaskId="" logs={[]} onSelectTask={onSelectTask} />
+    );
+
+    expect(screen.getByText('No tasks yet')).toBeInTheDocument();
+    expect(screen.getByText('Select a task')).toBeInTheDocument();
+
+    rerender(
+      <TaskLogsPanel
+        tasks={[
+          ...sampleTasks,
+          {
+            id: 'task-00222',
+            node: 'Atlas',
+            task_type: 'docker_rollback',
+            target_type: 'docker',
+            target_name: 'web',
+            from_version: '2.0.0',
+            to_version: '1.9.0',
+            status: 'rolled_back',
+          },
+        ]}
+        activeTaskId="task-00221"
+        logs={sampleLogs}
+        onSelectTask={onSelectTask}
+      />
+    );
+
+    expect(screen.getByText('Output · task-00221')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute(
+      'href',
+      '/api/tasks/task-00221/download'
+    );
+    expect(screen.getByText('nginx-proxy')).toBeInTheDocument();
+    expect(screen.getByText('Succeeded')).toBeInTheDocument();
+    expect(screen.getByText('Axis · Update · task-00221')).toBeInTheDocument();
+    expect(screen.getByText('latest → 2.17.1')).toBeInTheDocument();
+    expect(screen.getByText('Rolled back')).toBeInTheDocument();
+    expect(screen.getByText('Atlas · Roll back · task-00222')).toBeInTheDocument();
+  });
 });

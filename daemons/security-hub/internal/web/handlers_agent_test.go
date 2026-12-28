@@ -321,12 +321,12 @@ func TestRaspberryPiAgent_AptScanAndRemoteUpgrade(t *testing.T) {
 		t.Fatalf("expected succeeded task with logs from RPi-01, got task=%+v logs=%+v", finalTask, logs)
 	}
 
-	// 5. Verify Web UI assets include shared System Packages tab, security checks, and node-scoped skip
+	// 5. Verify Web UI assets include shared Packages tab, security checks, and node-scoped skip
 	if HasEmbeddedUI {
 		appBytes, _ := staticEmbedFS.ReadFile("static/app.js")
 		appText := string(appBytes)
-		if !strings.Contains(appText, "System Packages (`brew` / `apt`)") {
-			t.Error("expected app.js bundle to display shared System Packages (`brew` / `apt`) tab")
+		if !strings.Contains(appText, `"Packages"`) || !strings.Contains(appText, `"badge-brew"`) {
+			t.Error("expected app.js bundle to display shared Packages (badge-brew) tab")
 		}
 		if !strings.Contains(appText, `target_type==="apt"`) || !strings.Contains(appText, `/^https?:\/\//i`) {
 			t.Error("expected app.js bundle to handle item.target_type === 'apt' and validate safe HTTP URLs")
