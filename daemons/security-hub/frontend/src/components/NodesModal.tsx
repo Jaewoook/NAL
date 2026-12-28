@@ -5,6 +5,7 @@ import { useNodeConnectionTest } from '../hooks/useNodeConnectionTest';
 import type { NodeInfo } from '../types';
 import { Modal } from './Modal';
 import { NodeFormSection, PendingNodesSection, RegisteredNodesList } from './nodes';
+import { HelpTooltip } from './ui';
 
 interface NodesModalProps {
   open: boolean;
@@ -65,7 +66,7 @@ export const NodesModal: React.FC<NodesModalProps> = ({
     const trimmedUrl = url.trim();
     const trimmedToken = token.trim();
     if (!trimmedName || !trimmedUrl) {
-      toast.error('Please provide both the device name and the LAN Agent URL.');
+      toast.error('Enter both node name and agent URL.');
       return;
     }
     const epoch = openEpochRef.current;
@@ -96,13 +97,16 @@ export const NodesModal: React.FC<NodesModalProps> = ({
       open={open}
       onClose={onClose}
       titleId="modal-nodes-title"
-      title="Manage Compute Nodes (Hub & LAN Agents)"
+      title="Manage nodes"
       panelClassName="max-h-[90vh] overflow-y-auto"
     >
-      <p className="text-slate-400 text-[13px] mt-2 mb-3.5">
-        Register LAN servers running <code>./security-hub agent</code>. Uninstalled or stopped
-        components (such as Docker) are ignored automatically.
-      </p>
+      <div className="flex items-center gap-1.5 text-slate-400 text-[13px] mt-2 mb-3.5">
+        <span>Approve discovered agents or add a node manually.</span>
+        <HelpTooltip
+          label="Agent setup instructions"
+          content="Run ./security-hub agent run on remote LAN hosts. Uninstalled components (such as Docker) are skipped automatically."
+        />
+      </div>
 
       <PendingNodesSection
         pendingNodes={pendingNodes}

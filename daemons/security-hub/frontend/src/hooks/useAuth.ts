@@ -106,7 +106,7 @@ export function useAuth() {
         client_data_json: attResp.response.clientDataJSON,
       });
       if (epoch !== authEpochRef.current) return;
-      toast.success('Passkey registered for offline emergency login!');
+      toast.success('Passkey registered');
     } catch (err) {
       if (epoch !== authEpochRef.current) return;
       if (isAxiosUnauthorized(err)) {
@@ -126,7 +126,7 @@ export function useAuth() {
       const { data: opts } = await hubApi.beginPasskeyLogin();
       if (!opts.allow_credentials || opts.allow_credentials.length === 0) {
         toast.info(
-          'No Passkey registered yet. Sign in via SSO or run "./security-hub auth login-link" first.'
+          'No passkey registered yet. Sign in with NAL or use a recovery link ("./security-hub hub auth login-link") first.'
         );
         return;
       }

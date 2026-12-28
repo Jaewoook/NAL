@@ -55,7 +55,19 @@ describe('NodesModal', () => {
       />
     );
 
-    const pendingList = await screen.findByText('Aegis');
+    expect(await screen.findByText('Manage nodes')).toBeInTheDocument();
+    expect(
+      screen.getByText('Approve discovered agents or add a node manually.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Agent setup instructions' })).toBeInTheDocument();
+    expect(screen.getAllByText('Pending').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Registered')).toBeInTheDocument();
+    expect(screen.getByText('Dismissed (1)')).toBeInTheDocument();
+    expect(screen.getByText('Dismissed')).toBeInTheDocument();
+    expect(screen.getByText('Local hub')).toBeInTheDocument();
+    expect(screen.getByText('Add or edit node')).toBeInTheDocument();
+
+    const pendingList = screen.getByText('Aegis');
     const pendingSection = pendingList.closest('#pending-nodes-section') as HTMLElement;
     expect(pendingSection).toBeInTheDocument();
 
@@ -76,7 +88,7 @@ describe('NodesModal', () => {
     const rejectedRow = within(registeredList)
       .getByText('OldAgent')
       .closest('div.flex') as HTMLElement;
-    fireEvent.click(within(rejectedRow).getByRole('button', { name: 'Re-Approve' }));
+    fireEvent.click(within(rejectedRow).getByRole('button', { name: 'Approve' }));
     expect(onApproveNode).toHaveBeenCalledWith('OldAgent');
   });
 
@@ -112,14 +124,14 @@ describe('NodesModal', () => {
       />
     );
 
-    const nameInput = (await screen.findByPlaceholderText('Device Name')) as HTMLInputElement;
-    const urlInput = screen.getByPlaceholderText(/LAN Agent URL/i) as HTMLInputElement;
-    const tokenInput = screen.getByPlaceholderText(/Shared X-NAL-Node-Token/i) as HTMLInputElement;
+    const nameInput = (await screen.findByPlaceholderText('Node name')) as HTMLInputElement;
+    const urlInput = screen.getByPlaceholderText('Agent URL') as HTMLInputElement;
+    const tokenInput = screen.getByPlaceholderText('Agent token') as HTMLInputElement;
 
     fireEvent.change(urlInput, { target: { value: '  http://192.168.1.77:10247  ' } });
     fireEvent.change(tokenInput, { target: { value: 'secret-tok' } });
 
-    fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
 
     await waitFor(() => {
       expect(testSpy).toHaveBeenCalledWith(
@@ -129,12 +141,11 @@ describe('NodesModal', () => {
       );
     });
 
-    const resultBox = await screen.findByText(/Connected!/i);
-    expect(resultBox.closest('#test-node-result')).toHaveTextContent('(14ms)');
-    expect(resultBox.closest('#test-node-result')).toHaveTextContent('OS: Ubuntu 24.04.1 LTS');
+    const resultBox = await screen.findByText('Connected · 14 ms · Ubuntu 24.04.1 LTS');
+    expect(resultBox.closest('#test-node-result')).toBeInTheDocument();
     expect(nameInput.value).toBe('Hyperion');
 
-    fireEvent.click(screen.getByRole('button', { name: /\+ Add \/ Save Node/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
       expect(onSaveNode).toHaveBeenCalledWith(

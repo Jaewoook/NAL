@@ -2,19 +2,22 @@ import type React from 'react';
 import { useMemo } from 'react';
 import { cn } from '../lib/cn';
 import type { ManagedItem } from '../types';
+import { HelpTooltip } from './ui';
 
 interface SummaryGridProps {
   items: ManagedItem[];
-  tasksCount: number;
   scannedAt?: string;
 }
 
 interface StatCardProps {
   accentBorderClass: string;
   label: string;
+  helpLabel?: string;
+  helpContent?: React.ReactNode;
   value: string;
   valueClass: string;
   valueId: string;
+  valueTitle?: string;
   subtitle: string;
   subtitleId?: string;
 }
@@ -22,9 +25,12 @@ interface StatCardProps {
 const StatCard: React.FC<StatCardProps> = ({
   accentBorderClass,
   label,
+  helpLabel,
+  helpContent,
   value,
   valueClass,
   valueId,
+  valueTitle,
   subtitle,
   subtitleId,
 }) => (
@@ -34,8 +40,15 @@ const StatCard: React.FC<StatCardProps> = ({
       accentBorderClass
     )}
   >
-    <div className="text-xs uppercase tracking-wider text-slate-400">{label}</div>
-    <div className={cn('text-[28px] font-extrabold my-1.5', valueClass)} id={valueId}>
+    <div className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-slate-400">
+      <span>{label}</span>
+      {helpLabel && helpContent && <HelpTooltip label={helpLabel} content={helpContent} />}
+    </div>
+    <div
+      className={cn('text-[26px] leading-tight font-extrabold my-1.5', valueClass)}
+      id={valueId}
+      title={valueTitle}
+    >
       {value}
     </div>
     <div className="text-xs text-slate-400" id={subtitleId}>
@@ -44,10 +57,46 @@ const StatCard: React.FC<StatCardProps> = ({
   </div>
 );
 
+function formatLastScanDisplay(scannedAt?: string): {
+  primary: string;
+  secondary: string;
+  isoTitle?: string;
+} {
+  if (!scannedAt || String(scannedAt).startsWith('0001-')) {
+    return { primary: 'Not yet run', secondary: 'Run a scan to check nodes' };
+  }
+  const date = new Date(scannedAt);
+  if (Number.isNaN(date.getTime())) {
+    return { primary: 'Not yet run', secondary: 'Run a scan to check nodes' };
+  }
+  try {
+    return {
+      primary: date.toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }),
+      secondary: date.toLocaleDateString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      }),
+      isoTitle: date.toLocaleString(),
+    };
+  } catch {
+    return {
+      primary: date.toLocaleString(),
+      secondary: date.toISOString().slice(0, 10),
+      isoTitle: date.toISOString(),
+    };
+  }
+}
+
 /**
- * Displays aggregate CVE, EoL, outdated package, and task run counts for the selected node filter.
+ * Displays aggregate vulnerabilities, LTS / EoL, updates, and prominent last scan timestamp.
  */
-export const SummaryGrid: React.FC<SummaryGridProps> = ({ items, tasksCount, scannedAt }) => {
+export const SummaryGrid: React.FC<SummaryGridProps> = ({ items, scannedAt }) => {
   const stats = useMemo(() => {
     let crit = 0;
     let high = 0;
@@ -68,48 +117,53 @@ export const SummaryGrid: React.FC<SummaryGridProps> = ({ items, tasksCount, sca
     return { crit, high, eol, outdated, skipped, broken };
   }, [items]);
 
-  const hasScanTime = Boolean(scannedAt && !String(scannedAt).startsWith('0001-'));
-  const lastScanLabel =
-    hasScanTime && scannedAt
-      ? `Last scan: ${new Date(scannedAt).toLocaleString()}`
-      : 'Last scan: Not yet run';
+  const lastScan = formatLastScanDisplay(scannedAt);
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
       <StatCard
         accentBorderClass="border-l-red-500"
-        label="Security Vulnerabilities"
-        value={`${stats.crit} Critical / ${stats.high} High`}
+        label="Vulnerabilities"
+        helpLabel="Vulnerability scanner details"
+        helpContent="Scanned with OSV.dev and Trivy"
+        value={`${stats.crit} critical · ${stats.high} high`}
         valueClass="text-red-300"
         valueId="stat-cves"
-        subtitle="OSV.dev + Trivy CVE Scanner"
+        subtitle={
+          stats.crit + stats.high === 0
+            ? 'No high or critical findings'
+            : 'Critical and high severity'
+        }
         subtitleId="stat-cves-sub"
       />
       <StatCard
         accentBorderClass="border-l-amber-500"
         label="LTS / EoL Window"
-        value={`${stats.eol} Expiring/EoL`}
+        helpLabel="LTS and EoL tracking details"
+        helpContent="Tracked via endoflife.date and vendor support windows"
+        value={String(stats.eol)}
         valueClass="text-amber-300"
         valueId="stat-eol"
-        subtitle="Tracked via endoflife.date + Vendor Windows"
+        subtitle="Expired or expiring"
       />
       <StatCard
         accentBorderClass="border-l-amber-500"
-        label="Outdated Packages"
-        value={`${stats.outdated} Updates`}
+        label="Updates"
+        value={String(stats.outdated)}
         valueClass="text-slate-50"
         valueId="stat-outdated"
-        subtitle={`${stats.skipped} Skipped · ${stats.broken} Broken Linkage`}
+        subtitle={`${stats.skipped} skipped · ${stats.broken} broken`}
         subtitleId="stat-outdated-sub"
       />
       <StatCard
         accentBorderClass="border-l-emerald-500"
-        label="Task Logs & Snapshots"
-        value={`${tasksCount} Runs`}
-        valueClass="text-emerald-300"
-        valueId="stat-tasks"
-        subtitle={lastScanLabel}
-        subtitleId="stat-last-scan"
+        label="Last scan"
+        value={lastScan.primary}
+        valueClass="text-emerald-300 text-[22px]"
+        valueId="stat-last-scan"
+        valueTitle={lastScan.isoTitle}
+        subtitle={lastScan.secondary}
+        subtitleId="stat-last-scan-date"
       />
     </div>
   );

@@ -5,7 +5,7 @@ import type { TaskStreamStatus } from '../hooks/useTaskLogStream';
 import { cn } from '../lib/cn';
 import { hubApi } from '../lib/http';
 import type { RenderedLogEntry, Task } from '../types';
-import { Badge, type BadgeTone, Button } from './ui';
+import { Badge, type BadgeTone, Button, DownloadIcon } from './ui';
 
 interface TaskLogsPanelProps {
   tasks: Task[];
@@ -28,11 +28,45 @@ function getTaskBadgeTone(status: string): BadgeTone {
   return 'crit';
 }
 
-function formatTaskSubtitle(task: Task): string {
-  if (task.from_version || task.to_version) {
-    return `(${task.from_version || ''} → ${task.to_version || ''})`;
+function toSentenceLabel(raw: string): string {
+  const cleaned = raw.trim().replace(/_/g, ' ');
+  if (!cleaned) return '';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+function formatTaskStatusLabel(status: string): string {
+  switch (status) {
+    case 'succeeded':
+      return 'Succeeded';
+    case 'rolled_back':
+      return 'Rolled back';
+    case 'running':
+      return 'Running';
+    case 'failed':
+      return 'Failed';
+    default:
+      return toSentenceLabel(status);
   }
-  return task.target_type ? `(${task.target_type})` : '';
+}
+
+function formatTaskTypeLabel(taskType: string): string {
+  switch (taskType) {
+    case 'docker_update':
+    case 'brew_upgrade':
+    case 'apt_upgrade':
+    case 'daemon_upgrade':
+    case 'update':
+      return 'Update';
+    case 'docker_rollback':
+    case 'rollback':
+      return 'Roll back';
+    case 'scan':
+    case 'full_scan':
+    case 'node_scan':
+      return 'Scan';
+    default:
+      return toSentenceLabel(taskType);
+  }
 }
 
 async function copyTextToClipboard(text: string): Promise<void> {
@@ -103,7 +137,7 @@ export const TaskLogsPanel: React.FC<TaskLogsPanelProps> = ({
       await copyTextToClipboard(text);
       if (request !== copyRequest.current) return;
       setCopied(true);
-      toast.success('Copied execution output');
+      toast.success('Copied');
       if (copyResetTimerRef.current !== null) clearTimeout(copyResetTimerRef.current);
       copyResetTimerRef.current = setTimeout(() => {
         setCopied(false);
@@ -112,7 +146,7 @@ export const TaskLogsPanel: React.FC<TaskLogsPanelProps> = ({
     } catch {
       if (request === copyRequest.current) {
         setCopied(false);
-        toast.error('Failed to copy execution output');
+        toast.error("Couldn't copy output");
       }
     }
   }, []);
@@ -125,11 +159,15 @@ export const TaskLogsPanel: React.FC<TaskLogsPanelProps> = ({
           id="task-list-container"
         >
           {tasks.length === 0 ? (
-            <div className="p-5 text-slate-400 text-[13px]">No tasks recorded yet.</div>
+            <div className="p-5 text-slate-400 text-[13px]">No tasks yet</div>
           ) : (
             tasks.map((task) => {
-              const nodeLabel = task.node ? `[${task.node}] ` : '';
-              const subDetail = formatTaskSubtitle(task);
+              const hasVersionSpan = Boolean(task.from_version || task.to_version);
+              const metaParts = [
+                task.node,
+                formatTaskTypeLabel(task.task_type),
+                task.target_name ? task.id : '',
+              ].filter(Boolean);
 
               return (
                 <button
@@ -143,16 +181,19 @@ export const TaskLogsPanel: React.FC<TaskLogsPanelProps> = ({
                   onClick={() => onSelectTask(task.id)}
                 >
                   <div className="flex justify-between items-center gap-2">
-                    <strong className="text-[13px] text-slate-50">
-                      {task.id} · {nodeLabel}
-                      {task.task_type}
+                    <strong className="text-[13.5px] text-slate-50 break-all">
+                      {task.target_name || task.id}
                     </strong>
-                    <Badge tone={getTaskBadgeTone(task.status)}>{task.status}</Badge>
+                    <Badge tone={getTaskBadgeTone(task.status)}>
+                      {formatTaskStatusLabel(task.status)}
+                    </Badge>
                   </div>
-                  <div className="text-xs text-slate-400 font-mono break-all mt-1">
-                    {task.target_name}
-                    {subDetail ? ` ${subDetail}` : ''}
-                  </div>
+                  <div className="text-xs text-slate-400 mt-1">{metaParts.join(' · ')}</div>
+                  {hasVersionSpan && (
+                    <div className="text-xs text-slate-400 font-mono break-all mt-0.5">
+                      {task.from_version || '—'} → {task.to_version || '—'}
+                    </div>
+                  )}
                 </button>
               );
             })
@@ -162,11 +203,7 @@ export const TaskLogsPanel: React.FC<TaskLogsPanelProps> = ({
         <div>
           <div className="bg-surface-bar border border-slate-700 border-b-0 rounded-t-[10px] px-4 py-2.5 flex flex-wrap justify-between items-center gap-2 text-[12.5px]">
             <div className="flex items-center gap-2" id="active-task-title">
-              <span>
-                {activeTaskId
-                  ? `Task ${activeTaskId} — Execution Output`
-                  : 'Select a task to view stdout/stderr logs'}
-              </span>
+              <span>{activeTaskId ? `Output · ${activeTaskId}` : 'Select a task'}</span>
               {activeTaskId && streamStatus === 'reconnecting' && (
                 <Badge tone="warn" id="task-stream-status">
                   Reconnecting...
@@ -200,12 +237,13 @@ export const TaskLogsPanel: React.FC<TaskLogsPanelProps> = ({
                 </Button>
                 <a
                   id="download-log-link"
-                  className="btn btn-ghost inline-flex no-underline"
+                  className="btn btn-ghost inline-flex items-center gap-1.5 no-underline"
                   href={hubApi.taskDownloadUrl(activeTaskId)}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  ⬇ Download .log
+                  <DownloadIcon />
+                  <span>Download</span>
                 </a>
               </div>
             )}

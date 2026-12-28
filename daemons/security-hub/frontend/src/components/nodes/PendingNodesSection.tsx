@@ -1,6 +1,6 @@
 import type React from 'react';
 import type { NodeInfo } from '../../types';
-import { Badge, Button, StatusDot } from '../ui';
+import { AlertTriangleIcon, Badge, Button, StatusDot } from '../ui';
 
 interface PendingNodesSectionProps {
   pendingNodes: NodeInfo[];
@@ -21,7 +21,8 @@ export const PendingNodesSection: React.FC<PendingNodesSectionProps> = ({
   return (
     <div id="pending-nodes-section" className="mb-3.5">
       <div className="font-bold text-xs text-amber-500 uppercase mb-1.5 flex items-center gap-1.5">
-        <span>⚠️ Pending Agent Registrations</span>
+        <AlertTriangleIcon />
+        <span>Pending</span>
         <Badge tone="warn" className="text-[11px] px-1.5 py-0.25" id="modal-pending-count">
           {pendingNodes.length}
         </Badge>
@@ -38,7 +39,7 @@ export const PendingNodesSection: React.FC<PendingNodesSectionProps> = ({
                 <StatusDot status="amber" />
                 <strong>{node.name}</strong>
                 <Badge tone="warn" className="text-[11px] px-1.5 py-0.5 leading-none">
-                  PENDING
+                  Pending
                 </Badge>
                 {node.os_version && (
                   <Badge tone="skip" className="text-[11px] px-1.5 py-0.5 leading-none">
@@ -52,7 +53,7 @@ export const PendingNodesSection: React.FC<PendingNodesSectionProps> = ({
                 )}
               </div>
               <div className="text-xs text-slate-400 font-mono break-all mt-1.5">
-                {node.url || 'LAN Node'}
+                {node.url || 'LAN agent'}
               </div>
             </div>
             <div className="flex gap-1.5 ml-4 shrink-0">

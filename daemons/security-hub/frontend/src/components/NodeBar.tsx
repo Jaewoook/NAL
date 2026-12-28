@@ -2,7 +2,7 @@ import type React from 'react';
 import { cn } from '../lib/cn';
 import { isNodeScanningName } from '../lib/domain';
 import type { NodeInfo } from '../types';
-import { Button, type DotStatus, StatusDot } from './ui';
+import { Button, type DotStatus, RefreshIcon, SettingsIcon, StatusDot } from './ui';
 
 interface NodeBarProps {
   approvedNodes: NodeInfo[];
@@ -49,8 +49,13 @@ export const NodeBar: React.FC<NodeBarProps> = ({
           )}
           onClick={() => onSelectNodeFilter('all')}
         >
-          <span>All Nodes ({approvedNodes.length})</span>
-          {isAllScanning && <span className="node-scan-status">⟳ Scanning</span>}
+          <span>All nodes ({approvedNodes.length})</span>
+          {isAllScanning && (
+            <span className="node-scan-status">
+              <RefreshIcon size={10} className="motion-safe:animate-spin" />
+              <span>Scanning</span>
+            </span>
+          )}
         </button>
 
         {approvedNodes.map((node) => {
@@ -74,14 +79,24 @@ export const NodeBar: React.FC<NodeBarProps> = ({
               <span className="text-[10px] uppercase px-1.5 py-0.25 rounded bg-slate-700 text-slate-300">
                 {roleTag}
               </span>
-              {scanning && <span className="node-scan-status">⟳ Scanning</span>}
+              {scanning && (
+                <span className="node-scan-status">
+                  <RefreshIcon size={10} className="motion-safe:animate-spin" />
+                  <span>Scanning</span>
+                </span>
+              )}
             </button>
           );
         })}
       </div>
 
-      <Button variant="ghost" onClick={onOpenNodesModal}>
-        ⚙ Manage Nodes
+      <Button
+        variant="ghost"
+        onClick={onOpenNodesModal}
+        className="inline-flex items-center gap-1.5"
+      >
+        <SettingsIcon />
+        <span>Manage nodes</span>
       </Button>
     </div>
   );

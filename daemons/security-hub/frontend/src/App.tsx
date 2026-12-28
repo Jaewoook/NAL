@@ -1,3 +1,4 @@
+import { LucideProvider } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import { BrokenLinkageModal } from './components/BrokenLinkageModal';
@@ -120,7 +121,7 @@ export const App: React.FC = () => {
   });
 
   return (
-    <>
+    <LucideProvider size={14} strokeWidth={2.25} className="shrink-0">
       <Header
         authenticated={auth.authenticated}
         username={auth.username}
@@ -129,9 +130,7 @@ export const App: React.FC = () => {
         isScanning={scanStream.effectiveScanActive}
         scanProgressText={scanStream.scanProgressText}
         onOpenNodesModal={() => setNodesModalOpen(true)}
-        onOpenLogsTab={() => setCurrentTab('logs')}
         onOpenScanNodeModal={() => setScanNodeModalOpen(true)}
-        onTriggerFullScan={() => void scanStream.triggerScan('')}
         onRegisterPasskey={() => void auth.registerPasskey()}
         onLogout={() => void auth.logout()}
       />
@@ -145,7 +144,6 @@ export const App: React.FC = () => {
           <div id="view-dashboard">
             <SummaryGrid
               items={dashboard.nodeFilteredItems}
-              tasksCount={dashboard.tabCounts.logs}
               scannedAt={dashboard.dashboardData?.scan?.scanned_at}
             />
 
@@ -175,6 +173,7 @@ export const App: React.FC = () => {
               <ItemsTable
                 items={dashboard.sortedTabItems}
                 hubNode={dashboard.hubNode}
+                showNodeBadge={dashboard.currentNodeFilter === 'all'}
                 selectedVersions={selectedVersions}
                 onSelectVersion={(itemKey, version) =>
                   setSelectedVersions((prev) => ({ ...prev, [itemKey]: version }))
@@ -249,7 +248,7 @@ export const App: React.FC = () => {
           )}
         </footer>
       )}
-    </>
+    </LucideProvider>
   );
 };
 

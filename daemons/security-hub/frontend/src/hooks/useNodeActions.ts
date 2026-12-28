@@ -43,7 +43,7 @@ export function useNodeActions({
   const rejectNode = useCallback(
     async (name: string) => {
       const confirmed = await requestConfirm({
-        title: 'Dismiss Agent Registration',
+        title: `Dismiss ${name}?`,
         description: `Dismiss pending registration for "${name}"?`,
         confirmLabel: 'Dismiss',
         danger: true,
@@ -79,9 +79,9 @@ export function useNodeActions({
   const deleteNode = useCallback(
     async (name: string) => {
       const confirmed = await requestConfirm({
-        title: 'Remove Compute Node',
-        description: `Remove compute node "${name}" from the registry?`,
-        confirmLabel: 'Remove Node',
+        title: `Remove ${name}?`,
+        description: `Remove "${name}" from registered nodes?`,
+        confirmLabel: 'Remove',
         danger: true,
       });
       if (!confirmed) return;
