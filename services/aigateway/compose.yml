@@ -1,6 +1,6 @@
 services:
   aigateway:
-    image: ghcr.io/berriai/litellm:main-latest
+    image: ghcr.io/berriai/litellm:1.115.1
     container_name: aigateway
     restart: unless-stopped
     expose:
