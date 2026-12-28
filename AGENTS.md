@@ -13,6 +13,9 @@ Approval covers the agreed scope. If the work needs to expand, explain the chang
 ## Common
 
 - Use a Git worktree for implementation.
+- After a PR is merged (or when wrapping up or settling a task after its PR is merged):
+  - Remind the user to pull/apply the merged changes on any affected hosts or live services, suggesting the concrete next command or rollout step when applicable.
+  - If a session Git worktree, local task branch, or temporary scratch files remain, proactively suggest cleaning up only those session-created artifacts—leaving unrelated uncommitted changes and other worktrees untouched—and wait for confirmation before closing out or settling the session.
 - Implement simple, well-defined tasks in the repository when the code is unlikely to need ongoing maintenance. Use external libraries when they improve maintainability, readability, or reliability.
 - Follow current syntax, supported APIs, and established patterns for the project's toolchain.
 - Do not read `.env` files or similar files that contain secrets or sensitive information. Use documented, non-secret examples and fixtures.
