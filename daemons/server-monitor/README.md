@@ -30,8 +30,8 @@ Alerts are dispatched across multiple channels including **Telegram**, **Discord
 - **Direct Telegram Bot Integration:**
   - Uses the bot token and chat ID in `notifications.telegram` to send messages via the Telegram Bot API.
   - Can coexist with any other process or bot without webhook or polling conflicts.
-- **Single Static Binary & Low Footprint:**
-  - Compiles to a standalone static binary with zero CGO dependencies (`CGO_ENABLED=0`).
+- **Single Binary & Low Footprint:**
+  - Compiles to a standalone static binary on Linux (`CGO_ENABLED=0`); macOS `make build` uses Apple's external linker to embed `darwin/Info.plist` metadata into the single executable.
   - Ultra-low resource consumption: **$< 0.1\%$ CPU** and **$< 8$ MB RAM**.
 
 ---
@@ -76,9 +76,16 @@ Alerts are dispatched across multiple channels including **Telegram**, **Discord
 make build
 ./server-monitor version
 
+# On macOS, optionally sign with a Keychain Code Signing certificate so
+# System Settings -> Privacy & Security -> Local Network keeps the grant
+# across rebuilds (defaults to "-" ad-hoc signing):
+MACOS_CODESIGN_IDENTITY="NAL Local Code Signing" make build
+
 # Or cross-compile for a Linux server from macOS:
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 make build
 ```
+
+On macOS, `make build` embeds [darwin/Info.plist](darwin/Info.plist) (`CFBundleIdentifier`, `NSLocalNetworkUsageDescription`) into the Mach-O binary via Apple's external linker (`-linkmode=external`) and runs `codesign` with `--identifier $(MACOS_BUNDLE_ID)` (default `com.nal.server-monitor`). This gives user-level `LaunchAgent` binaries a stable bundle identifier instead of `a.out`, allowing macOS Local Network privacy permissions to work without a `.app` wrapper or root `LaunchDaemon`.
 
 ### 2. Quick One-Off Health Check
 
@@ -219,7 +226,13 @@ Setup:
    interpolated into a URL or shell command, and redirects are disabled so
    bearer tokens cannot leak.
 5. Restart the daemon on Axis (`./server-monitor service restart`). The
-   listener starts with `run` and reconnects with backoff on failures.
+   listener starts with `run` and reconnects with backoff on failures. On
+   macOS 15+, when running as a user `LaunchAgent`, build with `make build`
+   (which embeds `darwin/Info.plist` and signs the binary) and enable
+   **Server Monitor** under **System Settings → Privacy & Security → Local
+   Network** if LAN peer requests are blocked. To avoid re-enabling after
+   future rebuilds, sign with a local Keychain Code Signing certificate via
+   `MACOS_CODESIGN_IDENTITY="<cert-name>" make build`.
 
 ---
 
