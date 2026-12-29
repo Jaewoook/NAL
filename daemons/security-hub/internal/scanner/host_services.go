@@ -229,7 +229,7 @@ func (ds *DaemonScanner) systemdServiceStatus(ctx context.Context, unit string) 
 	}{
 		{false, []string{
 			filepath.Join(ds.systemRoot, "etc", "systemd", "system", unit),
-			filepath.Join(ds.systemRoot, "usr", "local", "etc", "systemd", "system", unit),
+			filepath.Join(ds.systemRoot, "usr", "local", "lib", "systemd", "system", unit),
 		}},
 		{true, []string{userUnit}},
 	} {

@@ -162,10 +162,10 @@ func TestDaemonScanner_HostServiceInventory(t *testing.T) {
 			want: map[string]string{},
 		},
 		{
-			name: "Synology DSM unit under /usr/local/etc/systemd/system is detected when stopped",
+			name: "Synology DSM unit under /usr/local/lib/systemd/system is detected when stopped",
 			os:   "linux",
 			files: map[string]string{
-				"usr/local/etc/systemd/system/security-hub-agent.service": "[Unit]\nDescription=Agent\n",
+				"usr/local/lib/systemd/system/security-hub-agent.service": "[Unit]\nDescription=Agent\n",
 			},
 			commands: map[string]string{
 				"systemctl show --property=LoadState --property=ActiveState security-hub-agent.service": "LoadState=not-found\nActiveState=inactive\n",

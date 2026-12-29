@@ -483,13 +483,23 @@ func TestAgentService_SynologyDSMSystemdAndEnvPaths(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dsmRoot, "etc", "synoinfo.conf"), []byte("unique=\"synology_v1000_925+\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	gotDSM := service.DefaultAgentSystemdPathForRootForTest(dsmRoot, 0)
-	wantDSM := filepath.Join(dsmRoot, "usr", "local", "etc", "systemd", "system", service.AgentSystemdUnit)
+	gotDSM, isUser, err := service.ResolveAgentSystemdUnitPathForRootForTest(dsmRoot, 0)
+	if err != nil {
+		t.Fatalf("unexpected DSM root error: %v", err)
+	}
+	if isUser {
+		t.Fatalf("expected DSM unit to be a system unit, not user unit")
+	}
+	wantDSM := filepath.Join(dsmRoot, "etc", "systemd", "system", service.AgentSystemdUnit)
 	if gotDSM != wantDSM {
 		t.Fatalf("Synology DSM unit path = %q, want %q", gotDSM, wantDSM)
 	}
-	wantDSMEnv := filepath.Join(dsmRoot, "usr", "local", "etc", "security-hub", "agent.env")
-	if envPath := service.SystemdEnvPathForUnitForTest(gotDSM); envPath != wantDSMEnv {
-		t.Fatalf("Synology DSM env path = %q, want %q", envPath, wantDSMEnv)
+	if envPath := service.SystemdEnvPathForUnitForTest(gotDSM); envPath != "/etc/security-hub/agent.env" {
+		t.Fatalf("Synology DSM env path = %q, want /etc/security-hub/agent.env", envPath)
+	}
+
+	// Non-root on Synology DSM should return an actionable error instead of falling back to unsupported --user systemd.
+	if _, _, err := service.ResolveAgentSystemdUnitPathForRootForTest(dsmRoot, 1000); err == nil || !strings.Contains(err.Error(), "sudo -i") {
+		t.Fatalf("expected actionable sudo -i error for non-root DSM, got %v", err)
 	}
 }

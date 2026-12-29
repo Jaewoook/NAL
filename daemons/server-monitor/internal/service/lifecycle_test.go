@@ -201,7 +201,7 @@ func TestSystemdSynologyDSMDefaultUnitPathAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotDSM := defaultSystemdUnitPathForRoot(dsmRoot, "server-monitor")
-	wantDSM := filepath.Join(dsmRoot, "usr", "local", "etc", "systemd", "system", "server-monitor.service")
+	wantDSM := filepath.Join(dsmRoot, "etc", "systemd", "system", "server-monitor.service")
 	if gotDSM != wantDSM {
 		t.Fatalf("Synology DSM unit path = %q, want %q", gotDSM, wantDSM)
 	}

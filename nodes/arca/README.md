@@ -48,11 +48,11 @@ Before starting `portainer-agent`, restrict its agent port in **Control Panel �
 
 ### Deploy Docker Services on Arca
 
-Copy the tunnel token into `services/cloudflare-tunnel/token` (`chmod 600`), then start only Arca's stacks (do **not** run `start all` on Arca):
+Copy the tunnel token into `services/cloudflare-tunnel/token` (`chmod 600`), then start only Arca's stacks (do **not** run `start all` on Arca; DSM's `/var/run/docker.sock` is root-owned so `sudo` is required):
 
 ```sh
 cd /volume2/docker/NAL
-./manage-services.sh start portainer-agent cloudflare-tunnel
+sudo ./manage-services.sh start portainer-agent cloudflare-tunnel
 ```
 
 ### Attach Arca in Portainer
@@ -64,18 +64,18 @@ cd /volume2/docker/NAL
 
 ```sh
 # Health check
-docker ps --filter name=portainer-agent --filter name=cloudflare-tunnel-daemon
-docker logs --tail 30 cloudflare-tunnel-daemon
+sudo docker ps --filter name=portainer-agent --filter name=cloudflare-tunnel-daemon
+sudo docker logs --tail 30 cloudflare-tunnel-daemon
 # Confirm Portainer Agent is reachable from Axis only (run from Axis):
 # nc -zv <arca-lan-ip> 9001
 
 # Rollback
-./manage-services.sh stop portainer-agent cloudflare-tunnel
+sudo ./manage-services.sh stop portainer-agent cloudflare-tunnel
 ```
 
 ## 3. Native Daemons (`security-hub-agent` + `server-monitor`)
 
-Both daemons compile to zero-CGO static Linux `amd64` binaries and automatically detect Synology DSM (`/etc/synoinfo.conf`) to install systemd units under DSM's upgrade-safe `/usr/local/etc/systemd/system/` directory (and `/usr/local/etc/security-hub/agent.env` for the agent token).
+Both daemons compile to zero-CGO static Linux `amd64` binaries and install systemd units under `/etc/systemd/system/` (which DSM 7's `systemd` indexes natively; `security-hub-agent` stores its token env file at `/etc/security-hub/agent.env`).
 
 ### Cross-Compile from macOS
 
@@ -86,12 +86,14 @@ make -C daemons/security-hub agent-linux-amd64
 make -C daemons/server-monitor build-linux-amd64
 ```
 
-Copy the built binaries to Arca's `/volume2` checkout:
+Create `daemons/security-hub/build` on Arca and copy the built binaries using `scp -O` (legacy SCP avoids Synology SFTP's shared-folder chroot):
 
 ```sh
-scp daemons/security-hub/build/security-hub-agent-linux-amd64 \
+ssh <arca-user>@<arca-lan-ip> "mkdir -p /volume2/docker/NAL/daemons/security-hub/build"
+
+scp -O daemons/security-hub/build/security-hub-agent-linux-amd64 \
     <arca-user>@<arca-lan-ip>:/volume2/docker/NAL/daemons/security-hub/build/security-hub-agent
-scp daemons/server-monitor/build/server-monitor-linux-amd64 \
+scp -O daemons/server-monitor/build/server-monitor-linux-amd64 \
     <arca-user>@<arca-lan-ip>:/volume2/docker/NAL/daemons/server-monitor/server-monitor
 ```
 
@@ -113,34 +115,39 @@ Test both binaries in foreground first:
 ```sh
 (cd daemons/server-monitor && ./server-monitor check)
 (cd daemons/server-monitor && ./server-monitor test-alert)
-(cd daemons/security-hub && ./build/security-hub-agent agent scan)
+(cd daemons/security-hub && sudo ./build/security-hub-agent agent scan)
 ```
 
-Install and start as DSM systemd services (requires `sudo` so units write to `/usr/local/etc/systemd/system/` and `security-hub-agent` can access `/var/run/docker.sock`):
+Switch to a full root login shell (`sudo -i`) to install and start the DSM systemd services (DSM 7 does not support `systemctl --user` and `sudo <cmd>` alone can fail to reach D-Bus):
 
 ```sh
-sudo ./manage-daemon.sh install security-hub-agent
-sudo ./manage-daemon.sh start security-hub-agent
+sudo -i
+cd /volume2/docker/NAL
 
-sudo ./manage-daemon.sh install server-monitor
-sudo systemctl enable --now server-monitor.service
+./manage-daemon.sh install security-hub-agent
+./manage-daemon.sh start security-hub-agent
+
+./manage-daemon.sh install server-monitor
+systemctl enable --now server-monitor.service
 ```
 
 Then open `https://securityhub.jaewook.dev` → **Manage Nodes** and approve **arca**.
 
 > [!NOTE]
-> DSM keeps `/usr/local/etc/systemd/system/` across routine updates. If a major DSM upgrade ever clears custom unit enablement, re-run the two `install`/`enable` commands above (or add a root **Boot-up** Triggered Task in **Control Panel → Task Scheduler** that ensures both services are started).
+> DSM keeps `/etc/systemd/system/` across routine updates. If a major DSM upgrade ever clears custom unit enablement, re-run the `install`/`enable` commands above inside `sudo -i` (or add a root **Boot-up** Triggered Task in **Control Panel → Task Scheduler** that ensures both services are started).
 
 ### Verify & Rollback (Daemons)
 
+Inside `sudo -i` from `/volume2/docker/NAL`:
+
 ```sh
 # Health check
-sudo ./manage-daemon.sh status security-hub-agent
-sudo ./manage-daemon.sh status server-monitor
+./manage-daemon.sh status security-hub-agent
+./manage-daemon.sh status server-monitor
 
 # Rollback
-sudo ./manage-daemon.sh stop security-hub-agent
-sudo ./manage-daemon.sh uninstall security-hub-agent
-sudo ./manage-daemon.sh stop server-monitor
-sudo ./manage-daemon.sh uninstall server-monitor
+./manage-daemon.sh stop security-hub-agent
+./manage-daemon.sh uninstall security-hub-agent
+./manage-daemon.sh stop server-monitor
+./manage-daemon.sh uninstall server-monitor
 ```
