@@ -118,7 +118,7 @@ Test both binaries in foreground first:
 (cd daemons/security-hub && sudo ./build/security-hub-agent agent scan)
 ```
 
-Switch to a full root login shell (`sudo -i`) to install and start the DSM systemd services (DSM 7 does not support `systemctl --user` and `sudo <cmd>` alone can fail to reach D-Bus):
+Switch to a full root login shell (`sudo -i`) to install and start the DSM systemd services (DSM 7 does not support `systemctl --user` or `--now`, and `sudo <cmd>` alone can fail to reach D-Bus):
 
 ```sh
 sudo -i
@@ -128,7 +128,8 @@ cd /volume2/docker/NAL
 ./manage-daemon.sh start security-hub-agent
 
 ./manage-daemon.sh install server-monitor
-systemctl enable --now server-monitor.service
+systemctl enable server-monitor.service
+./manage-daemon.sh start server-monitor
 ```
 
 Then open `https://securityhub.jaewook.dev` → **Manage Nodes** and approve **arca**.

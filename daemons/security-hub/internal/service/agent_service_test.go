@@ -503,3 +503,165 @@ func TestAgentService_SynologyDSMSystemdAndEnvPaths(t *testing.T) {
 		t.Fatalf("expected actionable sudo -i error for non-root DSM, got %v", err)
 	}
 }
+
+func TestAgentService_StartSystemdWithoutNowFlag(t *testing.T) {
+	dsmRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dsmRoot, "etc", "systemd", "system"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dsmRoot, "etc", "synoinfo.conf"), []byte("unique=\"synology_v1000_925+\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unitPath := filepath.Join(dsmRoot, "etc", "systemd", "system", service.AgentSystemdUnit)
+	if err := os.WriteFile(unitPath, []byte("[Unit]\nDescription=test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []string
+	restore := service.SetCmdRunner(func(name string, args ...string) ([]byte, error) {
+		for _, arg := range args {
+			if arg == "--now" {
+				t.Fatalf("unexpected --now flag passed to %s: %v", name, args)
+			}
+		}
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return []byte(""), nil
+	})
+	defer restore()
+
+	if err := service.StartAgentSystemdForRootForTest(dsmRoot, 0); err != nil {
+		t.Fatalf("StartAgentSystemdForRootForTest failed: %v", err)
+	}
+	wantDSMCalls := []string{
+		"systemctl daemon-reload",
+		"systemctl enable " + service.AgentSystemdUnit,
+		"systemctl start " + service.AgentSystemdUnit,
+	}
+	if len(calls) != len(wantDSMCalls) {
+		t.Fatalf("unexpected systemctl calls (%d): %v", len(calls), calls)
+	}
+	for i, want := range wantDSMCalls {
+		if calls[i] != want {
+			t.Fatalf("call[%d] = %q, want %q (all: %v)", i, calls[i], want, calls)
+		}
+	}
+
+	// Standard Linux non-root user mode also splits enable and start without --now.
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	linuxRoot := t.TempDir()
+	userUnitPath := filepath.Join(tmpHome, ".config", "systemd", "user", service.AgentSystemdUnit)
+	if err := os.MkdirAll(filepath.Dir(userUnitPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userUnitPath, []byte("[Unit]\nDescription=test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	calls = nil
+	if err := service.StartAgentSystemdForRootForTest(linuxRoot, 1000); err != nil {
+		t.Fatalf("StartAgentSystemdForRootForTest (user mode) failed: %v", err)
+	}
+	wantUserCalls := []string{
+		"systemctl --user daemon-reload",
+		"systemctl --user enable " + service.AgentSystemdUnit,
+		"systemctl --user start " + service.AgentSystemdUnit,
+	}
+	if len(calls) != len(wantUserCalls) {
+		t.Fatalf("unexpected user systemctl calls (%d): %v", len(calls), calls)
+	}
+	for i, want := range wantUserCalls {
+		if calls[i] != want {
+			t.Fatalf("user call[%d] = %q, want %q (all: %v)", i, calls[i], want, calls)
+		}
+	}
+
+	// daemon-reload failure stops before calling enable or start.
+	calls = nil
+	restoreReloadFail := service.SetCmdRunner(func(name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if len(args) > 0 && args[0] == "daemon-reload" {
+			return []byte("dbus unavailable"), errors.New("exit status 1")
+		}
+		return []byte(""), nil
+	})
+	defer restoreReloadFail()
+
+	if err := service.StartAgentSystemdForRootForTest(dsmRoot, 0); err == nil || !strings.Contains(err.Error(), "failed to reload systemd daemon") {
+		t.Fatalf("expected daemon-reload failure error, got: %v", err)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("expected enable/start not to be called after daemon-reload failure, got calls: %v", calls)
+	}
+
+	// Enable failure stops before calling start.
+	calls = nil
+	restoreEnableFail := service.SetCmdRunner(func(name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if len(args) > 0 && args[0] == "enable" {
+			return []byte("enable failed"), errors.New("exit status 1")
+		}
+		return []byte(""), nil
+	})
+	defer restoreEnableFail()
+
+	if err := service.StartAgentSystemdForRootForTest(dsmRoot, 0); err == nil || !strings.Contains(err.Error(), "failed to enable agent service") {
+		t.Fatalf("expected enable failure error, got: %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected start not to be called after enable failure, got calls: %v", calls)
+	}
+
+	// Start failure returns an explicit start error.
+	restoreStartFail := service.SetCmdRunner(func(name string, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "start" {
+			return []byte("start failed"), errors.New("exit status 1")
+		}
+		return []byte(""), nil
+	})
+	defer restoreStartFail()
+
+	if err := service.StartAgentSystemdForRootForTest(dsmRoot, 0); err == nil || !strings.Contains(err.Error(), "failed to start agent service") {
+		t.Fatalf("expected start failure error, got: %v", err)
+	}
+
+	// Missing unit file returns install guidance before running systemctl.
+	calls = nil
+	restoreNoCalls := service.SetCmdRunner(func(name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return []byte(""), nil
+	})
+	defer restoreNoCalls()
+
+	missingRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(missingRoot, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(missingRoot, "etc", "synoinfo.conf"), []byte("unique=\"synology_v1000_925+\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.StartAgentSystemdForRootForTest(missingRoot, 0); err == nil || !strings.Contains(err.Error(), "systemd unit not found") {
+		t.Fatalf("expected missing unit file error, got: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("expected no systemctl calls when unit file is missing, got: %v", calls)
+	}
+
+	// Non-ENOENT stat error (e.g. parent path is a regular file) fails before running systemctl.
+	badRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(badRoot, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badRoot, "etc", "synoinfo.conf"), []byte("unique=\"synology_v1000_925+\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badRoot, "etc", "systemd"), []byte("not-a-dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.StartAgentSystemdForRootForTest(badRoot, 0); err == nil || !strings.Contains(err.Error(), "failed to inspect systemd unit") {
+		t.Fatalf("expected stat failure error, got: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("expected no systemctl calls on stat failure, got: %v", calls)
+	}
+}

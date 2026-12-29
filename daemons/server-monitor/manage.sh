@@ -14,12 +14,17 @@ if [[ ! -f ./server-monitor || ! -x ./server-monitor ]]; then
     exit 1
 fi
 
-if [[ "$action" == install ]]; then
-    if [[ "$(uname -s)" == Linux ]]; then
-        if [[ -f /etc/synoinfo.conf ]] && (( EUID != 0 )); then
+if [[ "$(uname -s)" == Linux && -f /etc/synoinfo.conf ]] && (( EUID != 0 )); then
+    case "$action" in
+        install|uninstall|start|stop|restart)
             printf 'Synology DSM does not support per-user systemd services; run as root (for example, via '\''sudo -i'\'').\n' >&2
             exit 1
-        fi
+            ;;
+    esac
+fi
+
+if [[ "$action" == install ]]; then
+    if [[ "$(uname -s)" == Linux ]]; then
         ./server-monitor service install -path /etc/systemd/system/server-monitor.service "$@"
         exec systemctl daemon-reload
     fi

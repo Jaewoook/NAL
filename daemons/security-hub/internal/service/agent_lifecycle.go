@@ -169,6 +169,29 @@ func UninstallAgent() error {
 	}
 }
 
+func startAgentSystemd(root string, euid int) error {
+	unitPath, isUser, err := resolveAgentSystemdUnitPathForRoot(root, euid)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(unitPath); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("systemd unit not found at %s; run 'security-hub agent service install' first", unitPath)
+		}
+		return fmt.Errorf("failed to inspect systemd unit %s: %w", unitPath, err)
+	}
+	if out, err := runSystemctl(isUser, "daemon-reload"); err != nil {
+		return fmt.Errorf("failed to reload systemd daemon: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := runSystemctl(isUser, "enable", AgentSystemdUnit); err != nil {
+		return fmt.Errorf("failed to enable agent service: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := runSystemctl(isUser, "start", AgentSystemdUnit); err != nil {
+		return fmt.Errorf("failed to start agent service: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // StartAgent starts the agent service via launchd (darwin) or systemd (linux).
 func StartAgent() error {
 	switch runtime.GOOS {
@@ -176,20 +199,7 @@ func StartAgent() error {
 		return startLaunchdService(DefaultAgentPlistPath(), AgentLaunchdLabel, "security-hub agent service install")
 
 	case "linux":
-		unitPath, isUser, err := resolveAgentSystemdUnitPath()
-		if err != nil {
-			return err
-		}
-		if _, err := os.Stat(unitPath); os.IsNotExist(err) {
-			return fmt.Errorf("systemd unit not found at %s; run 'security-hub agent service install' first", unitPath)
-		}
-		if out, err := runSystemctl(isUser, "daemon-reload"); err != nil {
-			return fmt.Errorf("failed to reload systemd daemon: %w (%s)", err, strings.TrimSpace(string(out)))
-		}
-		if out, err := runSystemctl(isUser, "enable", "--now", AgentSystemdUnit); err != nil {
-			return fmt.Errorf("failed to enable and start agent service: %w (%s)", err, strings.TrimSpace(string(out)))
-		}
-		return nil
+		return startAgentSystemd(systemRoot, os.Geteuid())
 
 	default:
 		return fmt.Errorf("unsupported operating system %q", runtime.GOOS)
