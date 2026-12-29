@@ -336,8 +336,78 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
     expect(within(supportedRow).getByText('Supported until 2029-11-14')).toBeInTheDocument();
   });
 
+  it('expands scanned tags on demand and keeps a selected older alias when collapsed', () => {
+    const item = {
+      ...baseDockerItem,
+      current_version: '2.17.0',
+      latest_version: '2.18.0',
+      default_tags: ['dev', '2.18.0', 'v2.18.0', '2.17.0'],
+      available_tags: ['dev', '2.18.0', 'v2.18.0', '2.17.0', 'v2.16.0', '2.15.0'],
+    };
+    const onSelectVersion = vi.fn();
+    const table = (selectedVersions: Record<string, string>) => (
+      <ItemsTable
+        items={[item]}
+        hubNode="Axis"
+        selectedVersions={selectedVersions}
+        onSelectVersion={onSelectVersion}
+        onOpenBrokenLinkage={vi.fn()}
+        onOpenUpdateModal={vi.fn()}
+        onSkipItem={vi.fn()}
+        onUnskipItem={vi.fn()}
+        onRollbackService={vi.fn()}
+      />
+    );
+    const { rerender } = render(table({}));
+    const select = screen.getByLabelText('Target version for authentik');
+    const options = () =>
+      within(select)
+        .getAllByRole('option')
+        .map((o) => o.getAttribute('value'));
+    const toggle = screen.getByRole('button', { name: 'Show older versions for authentik' });
+    expect(options()).toEqual(item.default_tags);
+    expect(select).toHaveValue('2.18.0');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(options()).toEqual(item.available_tags);
+    expect(onSelectVersion).not.toHaveBeenCalled();
+    fireEvent.change(select, { target: { value: 'v2.16.0' } });
+    expect(onSelectVersion).toHaveBeenCalledWith('Axis:docker:authentik', 'v2.16.0');
+    rerender(table({ 'Axis:docker:authentik': 'v2.16.0' }));
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(options()).toEqual([...item.default_tags, 'v2.16.0']);
+    expect(select).toHaveValue('v2.16.0');
+  });
+
+  it('hides the toggle while the only older version is selected', () => {
+    const item = {
+      ...baseDockerItem,
+      available_tags: ['2026.4.1', '2026.2.0', '2026.1.0'],
+      default_tags: ['2026.4.1', '2026.2.0'],
+    };
+    const table = (chosen: string) => (
+      <ItemsTable
+        items={[item]}
+        hubNode="Axis"
+        selectedVersions={{ 'Axis:docker:authentik': chosen }}
+        onSelectVersion={vi.fn()}
+        onOpenBrokenLinkage={vi.fn()}
+        onOpenUpdateModal={vi.fn()}
+        onSkipItem={vi.fn()}
+        onUnskipItem={vi.fn()}
+        onRollbackService={vi.fn()}
+      />
+    );
+    const { rerender } = render(table('2026.1.0'));
+    expect(screen.getByLabelText('Target version for authentik')).toHaveValue('2026.1.0');
+    expect(screen.queryByRole('button', { name: /older versions/i })).toBeNull();
+    rerender(table('2026.4.1'));
+    expect(screen.getByRole('button', { name: /show older versions/i })).toBeInTheDocument();
+  });
+
   it.each(['docker.io/library/postgres', 'quay.io/org/app'])(
-    'keeps the recommended target and allows prereleases for %s',
+    'preserves newest-first registry order and the recommended target for %s',
     (imageRef) => {
       const onSelectVersion = vi.fn();
       const item = {
@@ -346,7 +416,7 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
         image_ref: imageRef,
         current_version: '16.4-alpine',
         latest_version: '16.6-alpine',
-        available_tags: ['17.0-rc.1', '16.6-alpine', '16.6', 'dev', 'nightly'],
+        available_tags: ['dev', '16.6', '17.0-rc.1', '16.4-alpine', 'nightly', '16.6-alpine'],
       };
       render(
         <ItemsTable
@@ -362,6 +432,11 @@ describe('ItemsTable, ItemRow, and ItemActionsCell', () => {
         />
       );
       const select = screen.getByLabelText('Target version for database');
+      expect(
+        within(select)
+          .getAllByRole('option')
+          .map((option) => option.getAttribute('value'))
+      ).toEqual(item.available_tags);
       expect(select).toHaveValue('16.6-alpine');
       for (const tag of ['17.0-rc.1', '16.6', 'dev', 'nightly']) {
         fireEvent.change(select, { target: { value: tag } });

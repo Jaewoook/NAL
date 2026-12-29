@@ -590,6 +590,26 @@ func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.Manage
 		}
 		return nil, err
 	}
+	// Queue optional metadata work without blocking inventory on a full
+	// worker pool. Each result belongs to one item in the completed slice.
+	dateCtx, cancelDates := context.WithCancel(ctx)
+	defer cancelDates()
+	pending := make(map[int]<-chan []string)
+	slots := make(chan struct{}, 3)
+	scheduleDates := func(index int, prepare func(context.Context) []string) {
+		result := make(chan []string, 1)
+		pending[index] = result
+		go func() {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-dateCtx.Done():
+				// Still filter comparable versions without network access.
+			}
+			result <- prepare(dateCtx)
+		}()
+	}
+
 	var items []models.ManagedItem
 	for _, ent := range entries {
 		if !ent.IsDir() {
@@ -618,7 +638,10 @@ func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.Manage
 			var outdated bool
 			if d.registry != nil && !meta.LocalOnly {
 				needDigestResolve := resolvedVer == "" && curDigest != ""
-				if check, err := d.registry.CheckImageUpdatesDetailed(ctx, fullImage, curDigest, needDigestResolve); err == nil {
+				if check, prepare, err := d.registry.checkImageUpdates(ctx, fullImage, curDigest, needDigestResolve); err == nil {
+					if prepare != nil {
+						scheduleDates(len(items), prepare)
+					}
 					latestVer = check.LatestVersion
 					availTags = check.AvailableTags
 					remDigest = check.RemoteDigest
@@ -652,6 +675,12 @@ func (d *DockerScanner) ScanDockerServices(ctx context.Context) ([]models.Manage
 				LastCheckedAt:   time.Now().UTC(),
 			})
 		}
+	}
+	// Give remaining lookups one shared grace period, not one per image.
+	timer := time.AfterFunc(tagDateTimeout, cancelDates)
+	defer timer.Stop()
+	for index, result := range pending {
+		items[index].DefaultTags = <-result
 	}
 	return items, nil
 }

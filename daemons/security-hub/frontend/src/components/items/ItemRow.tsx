@@ -96,7 +96,8 @@ export const ItemRow: React.FC<ItemRowProps> = ({
   const [digestOpen, setDigestOpen] = useState(false);
   const nodeName = item.node || hubNode || 'local';
   const itemKey = getItemKey(item, hubNode);
-  const { tags, selectedVer } = resolveTargetVersion(item, chosenVersion);
+  const [showOlder, setShowOlder] = useState(false);
+  const { tags, selectedVer, hasOlder } = resolveTargetVersion(item, chosenVersion, showOlder);
   const resolvedVersion = getDisplayResolvedVersion(item);
   const versionReleaseUrl = getVersionReleaseUrl(item, selectedVer);
   const serviceStatus = item.service_status && serviceStatusBadges.get(item.service_status);
@@ -208,19 +209,32 @@ export const ItemRow: React.FC<ItemRowProps> = ({
           {daemonUpdateAvailable ? (
             <Badge tone="warn">{item.latest_version} available</Badge>
           ) : (
-            <select
-              className="ver-select"
-              aria-label={`Target version for ${item.name}`}
-              title={selectedVer}
-              value={selectedVer}
-              onChange={(e) => onSelectVersion(itemKey, e.target.value)}
-            >
-              {tags.map((tag) => (
-                <option key={tag} value={tag}>
-                  {formatTargetVersionOptionLabel(tag, item)}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-col items-start gap-1">
+              <select
+                className="ver-select"
+                aria-label={`Target version for ${item.name}`}
+                title={selectedVer}
+                value={selectedVer}
+                onChange={(e) => onSelectVersion(itemKey, e.target.value)}
+              >
+                {tags.map((tag) => (
+                  <option key={tag} value={tag}>
+                    {formatTargetVersionOptionLabel(tag, item)}
+                  </option>
+                ))}
+              </select>
+              {hasOlder && (
+                <button
+                  type="button"
+                  className="text-xs text-sky-400 hover:underline"
+                  aria-expanded={showOlder}
+                  aria-label={`${showOlder ? 'Hide' : 'Show'} older versions for ${item.name}`}
+                  onClick={() => setShowOlder((expanded) => !expanded)}
+                >
+                  {showOlder ? 'Hide older versions' : 'Show older versions'}
+                </button>
+              )}
+            </div>
           )}
           {versionReleaseUrl && (
             <a

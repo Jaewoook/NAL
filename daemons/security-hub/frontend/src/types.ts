@@ -55,6 +55,7 @@ export interface ManagedItem {
   latest_version: string;
   remote_digest?: string;
   available_tags?: string[];
+  default_tags?: string[];
   outdated: boolean;
   skipped: boolean;
   skipped_version?: string;
