@@ -63,7 +63,7 @@ func resolveAgentSystemdUnitPathForRoot(root string, euid int) (string, bool, er
 	systemDir := filepath.Join(root, "etc", "systemd", "system")
 	if isSynologyDSMRoot(root) {
 		if euid != 0 && !isDirWritable(systemDir) {
-			return "", false, fmt.Errorf("Synology DSM does not support per-user systemd services; run as root (for example, via 'sudo -i')")
+			return "", false, errors.New("per-user systemd services are not supported on Synology DSM; run as root (for example, via 'sudo -i')")
 		}
 		return filepath.Join(systemDir, AgentSystemdUnit), false, nil
 	}
