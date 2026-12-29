@@ -31,7 +31,7 @@ services:
       - llm_internal
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:${WEBUI_DOCKER_TAG-main}
+    image: ghcr.io/open-webui/open-webui:${WEBUI_DOCKER_TAG-0.14.3}
     container_name: open-webui
     restart: unless-stopped
     expose:
