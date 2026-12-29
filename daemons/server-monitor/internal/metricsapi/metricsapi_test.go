@@ -694,7 +694,7 @@ func TestPurgeEndpointExtendsWriteDeadlinePastServerWriteTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	// Intentionally set WriteTimeout (50ms) shorter than the 150ms purge command
 	// to prove ResponseController.SetWriteDeadline extends it for POST /purge.
@@ -703,7 +703,7 @@ func TestPurgeEndpointExtendsWriteDeadlinePastServerWriteTimeout(t *testing.T) {
 		WriteTimeout: 50 * time.Millisecond,
 	}
 	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 
 	client := NewClient(5*time.Second, nil)
 	res, err := TriggerPurge(context.Background(), client, "http://"+ln.Addr().String()+"/metrics", secret)
