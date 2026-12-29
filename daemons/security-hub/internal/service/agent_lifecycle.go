@@ -16,14 +16,6 @@ func systemdEnvPathForUnit(unitPath string) string {
 	if strings.Contains(unitPath, ".config/systemd/user") {
 		return filepath.Join(filepath.Dir(unitPath), "security-hub-agent.env")
 	}
-	dsmMarker := filepath.Join("usr", "local", "etc", "systemd", "system")
-	if idx := strings.Index(unitPath, dsmMarker); idx >= 0 {
-		prefix := unitPath[:idx]
-		if prefix == "" {
-			prefix = string(filepath.Separator)
-		}
-		return filepath.Join(prefix, "usr", "local", "etc", "security-hub", "agent.env")
-	}
 	return "/etc/security-hub/agent.env"
 }
 
@@ -104,11 +96,13 @@ func InstallAgent(opts AgentServiceOptions) error {
 		return fsutil.WriteFileAtomic(destPath, []byte(content), 0600)
 
 	case "linux":
-		destPath := DefaultAgentSystemdPath()
+		destPath, isUser, err := resolveAgentSystemdUnitPath()
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
 			return err
 		}
-		isUser := strings.Contains(destPath, ".config/systemd/user")
 		opts.IsUser = isUser
 		if opts.Token != "" && opts.EnvironmentFile == "" {
 			envPath := systemdEnvPathForUnit(destPath)
@@ -143,8 +137,10 @@ func UninstallAgent() error {
 		return uninstallLaunchdService(DefaultAgentPlistPath(), AgentLaunchdLabel)
 
 	case "linux":
-		unitPath := DefaultAgentSystemdPath()
-		isUser := strings.Contains(unitPath, ".config/systemd/user")
+		unitPath, isUser, err := resolveAgentSystemdUnitPath()
+		if err != nil {
+			return err
+		}
 		_, lookErr := exec.LookPath("systemctl")
 		if lookErr == nil {
 			if out, err := runSystemctl(isUser, "stop", AgentSystemdUnit); err != nil && !isSystemdNotLoaded(err, string(out)) {
@@ -180,11 +176,13 @@ func StartAgent() error {
 		return startLaunchdService(DefaultAgentPlistPath(), AgentLaunchdLabel, "security-hub agent service install")
 
 	case "linux":
-		unitPath := DefaultAgentSystemdPath()
+		unitPath, isUser, err := resolveAgentSystemdUnitPath()
+		if err != nil {
+			return err
+		}
 		if _, err := os.Stat(unitPath); os.IsNotExist(err) {
 			return fmt.Errorf("systemd unit not found at %s; run 'security-hub agent service install' first", unitPath)
 		}
-		isUser := strings.Contains(unitPath, ".config/systemd/user")
 		if out, err := runSystemctl(isUser, "daemon-reload"); err != nil {
 			return fmt.Errorf("failed to reload systemd daemon: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
@@ -205,8 +203,10 @@ func StopAgent() error {
 		return stopLaunchdService(DefaultAgentPlistPath(), AgentLaunchdLabel)
 
 	case "linux":
-		unitPath := DefaultAgentSystemdPath()
-		isUser := strings.Contains(unitPath, ".config/systemd/user")
+		_, isUser, err := resolveAgentSystemdUnitPath()
+		if err != nil {
+			return err
+		}
 		if out, err := runSystemctl(isUser, "stop", AgentSystemdUnit); err != nil && !isSystemdNotLoaded(err, string(out)) {
 			return fmt.Errorf("systemctl stop failed: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
@@ -232,8 +232,10 @@ func StatusAgent() (string, error) {
 		return launchdStatus(AgentLaunchdLabel)
 
 	case "linux":
-		unitPath := DefaultAgentSystemdPath()
-		isUser := strings.Contains(unitPath, ".config/systemd/user")
+		_, isUser, err := resolveAgentSystemdUnitPath()
+		if err != nil {
+			return "", err
+		}
 		out, err := runSystemctl(isUser, "is-active", AgentSystemdUnit)
 		status := strings.TrimSpace(string(out))
 		if err != nil {

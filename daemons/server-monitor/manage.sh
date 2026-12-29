@@ -16,11 +16,11 @@ fi
 
 if [[ "$action" == install ]]; then
     if [[ "$(uname -s)" == Linux ]]; then
-        unit_dir=/etc/systemd/system
-        if [[ -f /etc/synoinfo.conf ]]; then
-            unit_dir=/usr/local/etc/systemd/system
+        if [[ -f /etc/synoinfo.conf ]] && (( EUID != 0 )); then
+            printf 'Synology DSM does not support per-user systemd services; run as root (for example, via '\''sudo -i'\'').\n' >&2
+            exit 1
         fi
-        ./server-monitor service install -path "$unit_dir/server-monitor.service" "$@"
+        ./server-monitor service install -path /etc/systemd/system/server-monitor.service "$@"
         exec systemctl daemon-reload
     fi
     if (( EUID == 0 )); then

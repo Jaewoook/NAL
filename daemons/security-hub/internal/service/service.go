@@ -52,14 +52,27 @@ func isSynologyDSMRoot(root string) bool {
 
 func defaultAgentSystemdPathForRoot(root string, euid int) string {
 	systemDir := filepath.Join(root, "etc", "systemd", "system")
-	if isSynologyDSMRoot(root) {
-		systemDir = filepath.Join(root, "usr", "local", "etc", "systemd", "system")
-	}
-	if euid == 0 || isDirWritable(systemDir) {
+	if isSynologyDSMRoot(root) || euid == 0 || isDirWritable(systemDir) {
 		return filepath.Join(systemDir, AgentSystemdUnit)
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "systemd", "user", AgentSystemdUnit)
+}
+
+func resolveAgentSystemdUnitPathForRoot(root string, euid int) (string, bool, error) {
+	systemDir := filepath.Join(root, "etc", "systemd", "system")
+	if isSynologyDSMRoot(root) {
+		if euid != 0 && !isDirWritable(systemDir) {
+			return "", false, fmt.Errorf("Synology DSM does not support per-user systemd services; run as root (for example, via 'sudo -i')")
+		}
+		return filepath.Join(systemDir, AgentSystemdUnit), false, nil
+	}
+	unitPath := defaultAgentSystemdPathForRoot(root, euid)
+	return unitPath, strings.Contains(unitPath, ".config/systemd/user"), nil
+}
+
+func resolveAgentSystemdUnitPath() (string, bool, error) {
+	return resolveAgentSystemdUnitPathForRoot(systemRoot, os.Geteuid())
 }
 
 func DefaultAgentSystemdPath() string {

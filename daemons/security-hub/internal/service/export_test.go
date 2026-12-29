@@ -23,6 +23,11 @@ func DefaultAgentSystemdPathForRootForTest(root string, euid int) string {
 	return defaultAgentSystemdPathForRoot(root, euid)
 }
 
+// ResolveAgentSystemdUnitPathForRootForTest exposes DSM/Linux systemd unit resolution and privilege checks.
+func ResolveAgentSystemdUnitPathForRootForTest(root string, euid int) (string, bool, error) {
+	return resolveAgentSystemdUnitPathForRoot(root, euid)
+}
+
 // SystemdEnvPathForUnitForTest exposes systemd env path resolution to external package tests.
 func SystemdEnvPathForUnitForTest(unitPath string) string {
 	return systemdEnvPathForUnit(unitPath)

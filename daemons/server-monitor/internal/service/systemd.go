@@ -12,24 +12,16 @@ type systemdBackend struct {
 	systemRoot string
 }
 
-func isSynologyDSMRoot(root string) bool {
-	info, err := os.Stat(filepath.Join(root, "etc", "synoinfo.conf"))
-	return err == nil && !info.IsDir()
-}
-
 func defaultSystemdUnitPathForRoot(root, serviceName string) string {
 	if root == "" {
 		root = string(filepath.Separator)
 	}
 	unitName := normalizeServiceName(serviceName) + ".service"
-	if isSynologyDSMRoot(root) {
-		return filepath.Join(root, "usr", "local", "etc", "systemd", "system", unitName)
-	}
 	return filepath.Join(root, "etc", "systemd", "system", unitName)
 }
 
-// DefaultSystemdUnitPath returns the default systemd unit path for the current Linux host,
-// preferring Synology DSM's upgrade-safe /usr/local/etc/systemd/system directory when present.
+// DefaultSystemdUnitPath returns the default systemd unit path for Linux hosts
+// (including Synology DSM 7, which indexes /etc/systemd/system).
 func DefaultSystemdUnitPath(serviceName string) string {
 	return defaultSystemdUnitPathForRoot(string(filepath.Separator), serviceName)
 }
