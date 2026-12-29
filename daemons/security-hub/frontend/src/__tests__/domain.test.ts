@@ -56,6 +56,46 @@ describe('domain helpers', () => {
     expect(parseCompletedScanNode('[Atlas] Querying Trivy CVEs...', 'Axis')).toBeNull();
   });
 
+  it('keeps the selected tag when collapsing older Docker versions', () => {
+    const item: ManagedItem = {
+      target_type: 'docker',
+      name: 'app',
+      current_version: 'latest',
+      latest_version: '2.0',
+      available_tags: ['dev', '1.0', '2.0', 'v2.0', 'latest', 'old'],
+      default_tags: ['dev', '2.0', 'v2.0', 'latest'],
+      outdated: false,
+      skipped: false,
+      broken_linkage: false,
+      crit_count: 0,
+      high_count: 0,
+    };
+    expect(resolveTargetVersion(item)).toEqual({
+      tags: item.default_tags,
+      selectedVer: 'latest',
+      hasOlder: true,
+    });
+    expect(resolveTargetVersion(item, '1.0')).toEqual({
+      tags: ['dev', '1.0', '2.0', 'v2.0', 'latest'],
+      selectedVer: '1.0',
+      hasOlder: true,
+    });
+    const oneOlder = { ...item, available_tags: item.available_tags?.slice(0, -1) };
+    expect(resolveTargetVersion(oneOlder).hasOlder).toBe(true);
+    for (const expanded of [false, true]) {
+      expect(resolveTargetVersion(oneOlder, '1.0', expanded)).toEqual({
+        tags: oneOlder.available_tags,
+        selectedVer: '1.0',
+        hasOlder: false,
+      });
+    }
+    expect(resolveTargetVersion(item, 'missing').selectedVer).toBe('latest');
+    expect(resolveTargetVersion(item, '1.0', true).tags).toEqual(item.available_tags);
+    expect(resolveTargetVersion({ ...item, target_type: 'brew' }).tags).toEqual(
+      item.available_tags
+    );
+  });
+
   it('sorts items by severity rank, computes keys, and resolves target version defaults', () => {
     const base: ManagedItem = {
       target_type: 'docker',
@@ -83,14 +123,17 @@ describe('domain helpers', () => {
 
     expect(resolveTargetVersion(base)).toEqual({
       tags: ['1.1', '1.2', '1.0'],
+      hasOlder: false,
       selectedVer: '1.2',
     });
     expect(resolveTargetVersion(base, '1.1')).toEqual({
       tags: ['1.1', '1.2', '1.0'],
+      hasOlder: false,
       selectedVer: '1.1',
     });
     expect(resolveTargetVersion(base, 'stale-tag')).toEqual({
       tags: ['1.1', '1.2', '1.0'],
+      hasOlder: false,
       selectedVer: '1.2',
     });
 
@@ -203,6 +246,7 @@ describe('domain helpers', () => {
       })
     ).toEqual({
       tags: ['latest', '2026.10.2'],
+      hasOlder: false,
       selectedVer: 'latest',
     });
     expect(

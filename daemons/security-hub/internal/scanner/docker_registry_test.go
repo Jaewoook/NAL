@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseComposeImageRefs_EnvExpansionAndFloatingTags(t *testing.T) {
@@ -464,6 +465,8 @@ func TestDockerScanner_ScanDockerServices_ResolvedVersionSources(t *testing.T) {
 			switch {
 			case strings.Contains(u, "ghcr.io/token"):
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"tok"}`)), Header: make(http.Header)}, nil
+			case req.URL.Host == "api.github.com" && req.URL.Path == "/orgs/berriai/packages/container/litellm/versions":
+				return dateResponse(`[{"created_at":"2026-01-01T00:00:00Z","metadata":{"container":{"tags":["v1.80.0"]}}}]`), nil
 			case strings.Contains(u, "berriai/litellm/tags/list"):
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tags":["main-latest","v1.80.0","v1.81.0"]}`)), Header: make(http.Header)}, nil
 			case strings.Contains(u, "open-webui/open-webui/tags/list"):
@@ -475,7 +478,7 @@ func TestDockerScanner_ScanDockerServices_ResolvedVersionSources(t *testing.T) {
 			case strings.Contains(u, "org/tool/tags/list"):
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tags":["latest","3.4.1","3.5.0"]}`)), Header: make(http.Header)}, nil
 			case strings.Contains(u, "riddix/home-assistant-matter-hub/tags/list"):
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tags":["2.0.57","2.0.58"]}`)), Header: make(http.Header)}, nil
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tags":["2.0.56","2.0.57","2.0.58"]}`)), Header: make(http.Header)}, nil
 			default:
 				return &http.Response{StatusCode: 404, Body: http.NoBody, Header: make(http.Header)}, nil
 			}
@@ -491,6 +494,12 @@ func TestDockerScanner_ScanDockerServices_ResolvedVersionSources(t *testing.T) {
 	for _, it := range items {
 		if it.Name == "llm" && (it.CurrentVersion != "main" || !containsTag(it.AvailableTags, "main") || !containsTag(it.AvailableTags, "v0.6.15")) {
 			t.Fatalf("expected configured tag and release option, got %+v", it)
+		}
+		if it.Name == "iot" && (strings.Join(it.DefaultTags, ",") != "2.0.58,2.0.57" || !containsTag(it.AvailableTags, "2.0.56")) {
+			t.Fatalf("missing filtered or full menu: %+v", it)
+		}
+		if it.Name == "aigateway" && (len(it.AvailableTags) == 0 || it.AvailableTags[0] != "v1.80.0" || it.LatestVersion != "v1.81.0") {
+			t.Fatalf("scan returned before sorting or changed the recommendation: %+v", it)
 		}
 		byName[it.Name] = it.ResolvedVersion
 	}
@@ -649,6 +658,9 @@ func TestRegistryManualTagsAcrossSources(t *testing.T) {
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"public"}`))}, nil
 				case req.Method == http.MethodHead:
 					return &http.Response{StatusCode: 200, Header: http.Header{"Docker-Content-Digest": {"sha256:new"}}, Body: http.NoBody}, nil
+				case req.URL.Host == "hub.docker.com", strings.HasPrefix(req.URL.Path, "/api/v1/"), strings.Contains(req.URL.Path, "/manifests/"):
+					// Date metadata is optional. Its absence must not lose any tags.
+					return &http.Response{StatusCode: 404, Body: http.NoBody}, nil
 				case req.URL.Host != tc.host || req.URL.Path != "/v2/"+tc.path+"/tags/list":
 					t.Fatalf("unexpected registry URL: %s", req.URL)
 				}
@@ -675,5 +687,54 @@ func TestRegistryManualTagsAcrossSources(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDockerScannerSlowDatesDoNotBlockDiscovery(t *testing.T) {
+	root := t.TempDir()
+	const images = 5 // More images than concurrent date lookups.
+	for i := range images {
+		dir := filepath.Join(root, fmt.Sprintf("app%d", i))
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		compose := fmt.Sprintf("services:\n  app:\n    image: registry.example/team/app%d:2.0\n", i)
+		if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte(compose), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Hold every manifest request until the final tag list has been read.
+	discovered := make(chan struct{})
+	listed := 0
+	client := NewRegistryClient(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/tags/list"):
+			listed++
+			if listed == images {
+				close(discovered)
+			}
+			return dateResponse(`{"tags":["1.0","2.0","3.0"]}`), nil
+		case req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/manifests/"):
+			select {
+			case <-discovered:
+				return dateResponse(`{"annotations":{"org.opencontainers.image.created":"2026-01-01T00:00:00Z"}}`), nil
+			case <-req.Context().Done():
+				t.Error("metadata request expired before inventory finished")
+				return nil, req.Context().Err()
+			}
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+	})})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	items, err := NewDockerScanner(root, nil, nil, nil, client).ScanDockerServices(ctx)
+	if err != nil || ctx.Err() != nil || listed != images || len(items) != images {
+		t.Fatalf("scanned %d images, %d tag lists, err=%v, context=%v", len(items), listed, err, ctx.Err())
+	}
+	for _, item := range items {
+		if strings.Join(item.DefaultTags, ",") != "3.0,2.0" || len(item.AvailableTags) != 3 {
+			t.Fatalf("incomplete targets for %s: %+v", item.Name, item)
+		}
 	}
 }

@@ -116,8 +116,9 @@ export function getDisplayResolvedVersion(item: ManagedItem): string | null {
  */
 export function resolveTargetVersion(
   item: ManagedItem,
-  chosenVersion?: string
-): { tags: string[]; selectedVer: string } {
+  chosenVersion?: string,
+  showOlder = false
+): { tags: string[]; selectedVer: string; hasOlder: boolean } {
   const rawTags =
     item.available_tags && item.available_tags.length > 0
       ? [...item.available_tags]
@@ -136,7 +137,22 @@ export function resolveTargetVersion(
       ? item.latest_version
       : tags[0] || '';
   const selectedVer = chosenVersion && tags.includes(chosenVersion) ? chosenVersion : defaultVer;
-  return { tags, selectedVer };
+  // Resolve selection against the complete inventory first. Collapsing the
+  // list must never silently change a manually chosen rollback target.
+  if (item.target_type === 'docker' && item.default_tags?.length) {
+    const visible = new Set([
+      ...item.default_tags,
+      item.current_version,
+      item.latest_version,
+      selectedVer,
+    ]);
+    return {
+      tags: showOlder ? tags : tags.filter((tag) => visible.has(tag)),
+      selectedVer,
+      hasOlder: tags.some((tag) => !visible.has(tag)),
+    };
+  }
+  return { tags, selectedVer, hasOlder: false };
 }
 
 /**

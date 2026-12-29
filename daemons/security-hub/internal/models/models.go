@@ -80,6 +80,7 @@ type ManagedItem struct {
 	LatestVersion    string          `json:"latest_version"`
 	RemoteDigest     string          `json:"remote_digest,omitempty"`
 	AvailableTags    []string        `json:"available_tags,omitempty"`
+	DefaultTags      []string        `json:"default_tags,omitempty"`
 	Outdated         bool            `json:"outdated"`
 	Skipped          bool            `json:"skipped"`
 	SkippedVersion   string          `json:"skipped_version,omitempty"`

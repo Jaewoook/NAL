@@ -14,7 +14,11 @@ import (
 	"time"
 )
 
-const ghcrHost = "https://ghcr.io"
+const (
+	ghcrHost       = "https://ghcr.io"
+	dockerHubHost  = "https://registry-1.docker.io"
+	manifestAccept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json"
+)
 
 type RegistryClient struct {
 	httpClient *http.Client
@@ -94,7 +98,7 @@ func dockerHubHostAndRepo(repo string) (host, normalizedRepo, tokenURL string) {
 	if !strings.Contains(repo, "/") {
 		repo = "library/" + repo
 	}
-	return "https://registry-1.docker.io", repo, fmt.Sprintf("https://auth.docker.io/token?service=registry.docker.io&scope=repository:%s:pull", repo)
+	return dockerHubHost, repo, fmt.Sprintf("https://auth.docker.io/token?service=registry.docker.io&scope=repository:%s:pull", repo)
 }
 
 func parseRegistryHostAndRepo(imageRepo string) (host, repo, tokenURL string) {
@@ -209,7 +213,7 @@ func (r *RegistryClient) fetchRemoteDigest(ctx context.Context, host, repo, tag,
 	if err != nil {
 		return "", ""
 	}
-	req.Header.Set("Accept", "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json")
+	req.Header.Set("Accept", manifestAccept)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -435,6 +439,7 @@ func hasFlavorSuffix(curParsed parsedVer, curIsSemver bool) bool {
 type ImageUpdateCheck struct {
 	LatestVersion   string
 	AvailableTags   []string
+	DefaultTags     []string
 	RemoteDigest    string
 	ResolvedVersion string
 	Outdated        bool
@@ -460,6 +465,16 @@ func (r *RegistryClient) resolveDigestMatchingTag(ctx context.Context, host, rep
 }
 
 func (r *RegistryClient) CheckImageUpdatesDetailed(ctx context.Context, imageRef string, currentDigest string, resolveFloatingDigest bool) (ImageUpdateCheck, error) {
+	check, prepareTags, err := r.checkImageUpdates(ctx, imageRef, currentDigest, resolveFloatingDigest)
+	if prepareTags != nil {
+		check.DefaultTags = prepareTags(ctx)
+	}
+	return check, err
+}
+
+// The optional second step sorts AvailableTags in place and returns the
+// default subset. Node scans can run it concurrently with other image checks.
+func (r *RegistryClient) checkImageUpdates(ctx context.Context, imageRef, currentDigest string, resolveFloatingDigest bool) (ImageUpdateCheck, func(context.Context) []string, error) {
 	imageRepo, currentTag := SplitImageRepoAndTag(imageRef)
 	host, repo, tokenURL := parseRegistryHostAndRepo(imageRepo)
 	remoteDigest, token := r.resolveDigestAndToken(ctx, host, repo, currentTag, tokenURL)
@@ -469,7 +484,7 @@ func (r *RegistryClient) CheckImageUpdatesDetailed(ctx context.Context, imageRef
 		return ImageUpdateCheck{
 			LatestVersion: currentTag,
 			AvailableTags: []string{currentTag},
-		}, tagsErr
+		}, nil, tagsErr
 	}
 
 	floating := IsFloatingTag(currentTag)
@@ -506,13 +521,21 @@ func (r *RegistryClient) CheckImageUpdatesDetailed(ctx context.Context, imageRef
 		resolvedVersion = r.resolveDigestMatchingTag(ctx, host, repo, currentDigest, resolvedToken, probes)
 	}
 
+	// Only reorder the menu. Recommendations and digest probes use version order.
+	var prepareTags func(context.Context) []string
+	if len(availableTags) > 1 {
+		prepareTags = func(ctx context.Context) []string {
+			dates := r.sortTagsByDate(ctx, host, repo, resolvedToken, currentTag, latestVersion, availableTags)
+			return dates.defaultTags(availableTags, currentTag, latestVersion)
+		}
+	}
 	return ImageUpdateCheck{
 		LatestVersion:   latestVersion,
 		AvailableTags:   availableTags,
 		RemoteDigest:    remoteDigest,
 		ResolvedVersion: resolvedVersion,
 		Outdated:        outdated,
-	}, nil
+	}, prepareTags, nil
 }
 
 func (r *RegistryClient) CheckImageUpdates(ctx context.Context, imageRef string, currentDigest string) (latestVersion string, availableTags []string, remoteDigest string, outdated bool, err error) {
