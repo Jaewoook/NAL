@@ -176,7 +176,8 @@ disable_unit_if_present() {
     local unit="$1" unit_out
     unit_out="$(systemctl list-unit-files "$unit" --no-legend 2>/dev/null || true)"
     if grep -q "^${unit}[[:space:]]" <<< "$unit_out"; then
-        systemctl disable --now "$unit" &>/dev/null || true
+        systemctl stop "$unit" &>/dev/null || true
+        systemctl disable "$unit" &>/dev/null || true
     fi
 }
 

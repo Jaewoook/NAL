@@ -32,3 +32,8 @@ func ResolveAgentSystemdUnitPathForRootForTest(root string, euid int) (string, b
 func SystemdEnvPathForUnitForTest(unitPath string) string {
 	return systemdEnvPathForUnit(unitPath)
 }
+
+// StartAgentSystemdForRootForTest exposes Linux/DSM systemd agent startup to external package tests.
+func StartAgentSystemdForRootForTest(root string, euid int) error {
+	return startAgentSystemd(root, euid)
+}

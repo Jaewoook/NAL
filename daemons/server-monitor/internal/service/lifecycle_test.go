@@ -159,6 +159,11 @@ func TestUninstallServiceLaunchd(t *testing.T) {
 func TestSystemdLifecycle(t *testing.T) {
 	commandsRun := []string{}
 	SetCommandRunner(func(name string, args ...string) ([]byte, error) {
+		for _, arg := range args {
+			if arg == "--now" {
+				t.Fatalf("unexpected --now flag passed to %s: %v", name, args)
+			}
+		}
 		commandsRun = append(commandsRun, name+" "+strings.Join(args, " "))
 		if name == "systemctl" && args[0] == "status" {
 			return []byte("Active: active (running)"), nil
@@ -182,6 +187,21 @@ func TestSystemdLifecycle(t *testing.T) {
 	}
 	if !strings.Contains(status, "active (running)") {
 		t.Errorf("expected status output, got: %s", status)
+	}
+
+	wantCommands := []string{
+		"systemctl start server-monitor.service",
+		"systemctl stop server-monitor.service",
+		"systemctl restart server-monitor.service",
+		"systemctl status server-monitor.service",
+	}
+	if len(commandsRun) != len(wantCommands) {
+		t.Fatalf("unexpected systemctl calls (%d): %v", len(commandsRun), commandsRun)
+	}
+	for i, want := range wantCommands {
+		if commandsRun[i] != want {
+			t.Fatalf("command[%d] = %q, want %q (all: %v)", i, commandsRun[i], want, commandsRun)
+		}
 	}
 }
 
@@ -213,8 +233,15 @@ func TestSystemdSynologyDSMDefaultUnitPathAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var uninstallCalls []string
 	backend := &systemdBackend{
 		run: func(name string, args ...string) ([]byte, error) {
+			for _, arg := range args {
+				if arg == "--now" {
+					t.Fatalf("unexpected --now flag passed to %s: %v", name, args)
+				}
+			}
+			uninstallCalls = append(uninstallCalls, name+" "+strings.Join(args, " "))
 			return []byte("ok"), nil
 		},
 		systemRoot: dsmRoot,
@@ -228,6 +255,19 @@ func TestSystemdSynologyDSMDefaultUnitPathAndUninstall(t *testing.T) {
 	}
 	if _, err := os.Stat(wantDSM); !os.IsNotExist(err) {
 		t.Fatalf("expected DSM unit file %q to be removed", wantDSM)
+	}
+	wantUninstallCalls := []string{
+		"systemctl stop server-monitor.service",
+		"systemctl disable server-monitor.service",
+		"systemctl daemon-reload",
+	}
+	if len(uninstallCalls) != len(wantUninstallCalls) {
+		t.Fatalf("unexpected uninstall systemctl calls (%d): %v", len(uninstallCalls), uninstallCalls)
+	}
+	for i, want := range wantUninstallCalls {
+		if uninstallCalls[i] != want {
+			t.Fatalf("uninstall call[%d] = %q, want %q (all: %v)", i, uninstallCalls[i], want, uninstallCalls)
+		}
 	}
 }
 
