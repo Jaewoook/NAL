@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.nal.server-monitor</string>
+	<key>CFBundleName</key>
+	<string>Server Monitor</string>
+	<key>CFBundleDisplayName</key>
+	<string>Server Monitor</string>
+	<key>CFBundleExecutable</key>
+	<string>server-monitor</string>
+	<key>CFBundleVersion</key>
+	<string>dev</string>
+	<key>CFBundleShortVersionString</key>
+	<string>dev</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Server Monitor queries peer hosts on the local network for system health metrics.</string>
+</dict>
+</plist>

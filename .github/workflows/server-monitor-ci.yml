@@ -69,3 +69,16 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: go build -o /tmp/server-monitor ./cmd/server-monitor
+
+      - name: Verify Makefile build
+        run: |
+          make build VERSION=ci-test
+          ./server-monitor version | grep -qx 'ci-test'
+          if [ "$(uname -s)" = "Darwin" ]; then
+            sig="$(codesign -dvv server-monitor 2>&1)"
+            echo "$sig"
+            echo "$sig" | grep -q '^Identifier=com\.nal\.server-monitor$'
+            echo "$sig" | grep -q '^Info\.plist entries=7$'
+            otool -l server-monitor | grep -q 'cmd LC_UUID'
+          fi
+          rm -f server-monitor
