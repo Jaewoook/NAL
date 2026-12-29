@@ -60,12 +60,23 @@ type MemoryHealthConfig struct {
 	CooldownMinutes  int     `yaml:"cooldown_minutes"`
 }
 
-// DiskHealthConfig configures disk usage alerting.
+// DiskPurgeConfig configures opt-in on-demand disk purge execution triggered
+// via CLI (`server-monitor purge`), Slack (`/server-monitor purge`), or the
+// authenticated peer HTTP `POST /purge` endpoint.
+type DiskPurgeConfig struct {
+	Enabled         bool     `yaml:"enabled"`
+	Command         []string `yaml:"command"`
+	TimeoutSeconds  int      `yaml:"timeout_seconds"`
+	CooldownMinutes int      `yaml:"cooldown_minutes"`
+}
+
+// DiskHealthConfig configures disk usage alerting and optional disk purge.
 type DiskHealthConfig struct {
-	Enabled          bool    `yaml:"enabled"`
-	ThresholdPercent float64 `yaml:"threshold_percent"`
-	MountPoint       string  `yaml:"mount_point"`
-	CooldownMinutes  int     `yaml:"cooldown_minutes"`
+	Enabled          bool            `yaml:"enabled"`
+	ThresholdPercent float64         `yaml:"threshold_percent"`
+	MountPoint       string          `yaml:"mount_point"`
+	CooldownMinutes  int             `yaml:"cooldown_minutes"`
+	Purge            DiskPurgeConfig `yaml:"purge"`
 }
 
 // TemperatureHealthConfig configures CPU and GPU thermal alerting.
@@ -153,15 +164,16 @@ type SlackSocketPeerConfig struct {
 // listener. It is independent from notifications.slack: outgoing webhook
 // alerting keeps working whether or not commands are enabled.
 type SlackSocketConfig struct {
-	Enabled        bool                     `yaml:"enabled"`
-	AppToken       string                   `yaml:"app_token"`
-	BotToken       string                   `yaml:"bot_token"`
-	TeamID         string                   `yaml:"team_id"`
-	AllowedUsers   []string                 `yaml:"allowed_users"`
-	AllowedChans   []string                 `yaml:"allowed_channels"`
-	Command        SlackSocketCommandConfig `yaml:"command"`
-	Peers          []SlackSocketPeerConfig  `yaml:"peers"`
-	PeerTimeoutSec int                      `yaml:"peer_timeout_seconds"`
+	Enabled             bool                     `yaml:"enabled"`
+	AppToken            string                   `yaml:"app_token"`
+	BotToken            string                   `yaml:"bot_token"`
+	TeamID              string                   `yaml:"team_id"`
+	AllowedUsers        []string                 `yaml:"allowed_users"`
+	AllowedChans        []string                 `yaml:"allowed_channels"`
+	Command             SlackSocketCommandConfig `yaml:"command"`
+	Peers               []SlackSocketPeerConfig  `yaml:"peers"`
+	PeerTimeoutSec      int                      `yaml:"peer_timeout_seconds"`
+	PeerPurgeTimeoutSec int                      `yaml:"peer_purge_timeout_seconds"`
 }
 
 // EmailConfig defines SMTP settings for email alerting.
@@ -255,6 +267,12 @@ func DefaultConfig() *Config {
 				ThresholdPercent: 85.0,
 				MountPoint:       "/",
 				CooldownMinutes:  60,
+				Purge: DiskPurgeConfig{
+					Enabled:         false,
+					Command:         nil,
+					TimeoutSeconds:  120,
+					CooldownMinutes: 5,
+				},
 			},
 			Temperature: TemperatureHealthConfig{
 				Enabled:             true,
@@ -298,15 +316,16 @@ func DefaultConfig() *Config {
 				WebhookURL: "",
 			},
 			Commands: SlackSocketConfig{
-				Enabled:        false,
-				AppToken:       "",
-				BotToken:       "",
-				TeamID:         "",
-				AllowedUsers:   nil,
-				AllowedChans:   nil,
-				Command:        SlackSocketCommandConfig{Name: "/server-monitor"},
-				Peers:          nil,
-				PeerTimeoutSec: 15,
+				Enabled:             false,
+				AppToken:            "",
+				BotToken:            "",
+				TeamID:              "",
+				AllowedUsers:        nil,
+				AllowedChans:        nil,
+				Command:             SlackSocketCommandConfig{Name: "/server-monitor"},
+				Peers:               nil,
+				PeerTimeoutSec:      15,
+				PeerPurgeTimeoutSec: 150,
 			},
 			Email: EmailConfig{
 				Enabled:   false,
@@ -396,6 +415,10 @@ func ValidateAndApplyDefaults(cfg *Config) {
 	defaultFloat(&cfg.Health.Disk.ThresholdPercent, def.Health.Disk.ThresholdPercent)
 	defaultString(&cfg.Health.Disk.MountPoint, def.Health.Disk.MountPoint)
 	defaultInt(&cfg.Health.Disk.CooldownMinutes, def.Health.Disk.CooldownMinutes)
+	defaultInt(&cfg.Health.Disk.Purge.TimeoutSeconds, def.Health.Disk.Purge.TimeoutSeconds)
+	if cfg.Health.Disk.Purge.CooldownMinutes < 0 {
+		cfg.Health.Disk.Purge.CooldownMinutes = def.Health.Disk.Purge.CooldownMinutes
+	}
 
 	defaultFloat(&cfg.Health.Temperature.CPUThresholdCelsius, def.Health.Temperature.CPUThresholdCelsius)
 	defaultFloat(&cfg.Health.Temperature.GPUThresholdCelsius, def.Health.Temperature.GPUThresholdCelsius)
@@ -415,6 +438,7 @@ func ValidateAndApplyDefaults(cfg *Config) {
 
 	defaultString(&cfg.Notifications.Commands.Command.Name, def.Notifications.Commands.Command.Name)
 	defaultInt(&cfg.Notifications.Commands.PeerTimeoutSec, def.Notifications.Commands.PeerTimeoutSec)
+	defaultInt(&cfg.Notifications.Commands.PeerPurgeTimeoutSec, def.Notifications.Commands.PeerPurgeTimeoutSec)
 
 	defaultString(&cfg.Logging.FilePath, def.Logging.FilePath)
 	defaultInt(&cfg.Logging.MaxSizeMB, def.Logging.MaxSizeMB)

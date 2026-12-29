@@ -1,6 +1,7 @@
-// Package metricsapi provides the shared read-only metrics JSON contract,
-// an opt-in authenticated HTTP /metrics server for peer hosts, and an
-// authenticated HTTP client used by the Slack status listener to poll peers.
+// Package metricsapi provides the shared metrics JSON contract, an opt-in
+// authenticated HTTP server (/metrics and opt-in POST /purge) for peer hosts,
+// and an authenticated HTTP client used by the Slack listener to query peers
+// and trigger configured disk purges.
 package metricsapi
 
 import (
@@ -14,31 +15,37 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jaewoook/server-monitor/internal/collector"
 	"github.com/jaewoook/server-monitor/internal/config"
+	"github.com/jaewoook/server-monitor/internal/diskpurge"
 	"github.com/jaewoook/server-monitor/internal/models"
 )
 
 const (
 	// MetricsPath is the HTTP route serving point-in-time host metrics.
 	MetricsPath = "/metrics"
+	// PurgePath is the opt-in HTTP route triggering a configured disk purge.
+	PurgePath = "/purge"
 	// DefaultListenAddr is the safe loopback default bind address.
 	DefaultListenAddr = "127.0.0.1:9109"
 	// MaxResponseBytes bounds the peer JSON response body size.
 	MaxResponseBytes = 256 * 1024
 
-	defaultCollectTimeout = 10 * time.Second
-	defaultFetchTimeout   = 15 * time.Second
-	defaultShutdownGrace  = 5 * time.Second
-	defaultMaxConcurrent  = 4
-	serverReadHeaderTime  = 5 * time.Second
-	serverReadTimeout     = 10 * time.Second
-	serverWriteTimeout    = 15 * time.Second
-	serverIdleTimeout     = 60 * time.Second
-	serverMaxHeaderBytes  = 64 * 1024
+	defaultCollectTimeout    = 10 * time.Second
+	defaultFetchTimeout      = 15 * time.Second
+	defaultPurgeFetchTimeout = 150 * time.Second
+	purgeWriteDeadlineBuffer = 30 * time.Second
+	defaultShutdownGrace     = 5 * time.Second
+	defaultMaxConcurrent     = 4
+	serverReadHeaderTime     = 5 * time.Second
+	serverReadTimeout        = 10 * time.Second
+	serverWriteTimeout       = 15 * time.Second
+	serverIdleTimeout        = 60 * time.Second
+	serverMaxHeaderBytes     = 64 * 1024
 )
 
 // DiskPayload is the stable JSON wire contract for one mounted filesystem
@@ -145,6 +152,7 @@ type handlerConfig struct {
 	collect        CollectorFunc
 	collectTimeout time.Duration
 	maxConcurrent  int
+	purgeRunner    *diskpurge.Runner
 	logger         *log.Logger
 }
 
@@ -161,6 +169,11 @@ func WithCollectTimeout(d time.Duration) HandlerOption {
 // WithMaxConcurrent overrides the maximum number of concurrent metric scrapes.
 func WithMaxConcurrent(n int) HandlerOption {
 	return func(c *handlerConfig) { c.maxConcurrent = n }
+}
+
+// WithPurgeRunner attaches an opt-in diskpurge.Runner to serve POST /purge.
+func WithPurgeRunner(r *diskpurge.Runner) HandlerOption {
+	return func(c *handlerConfig) { c.purgeRunner = r }
 }
 
 // WithLogger routes operational warnings to l. Auth tokens are never logged.
@@ -260,7 +273,76 @@ func NewHandler(hostname, authToken string, opts ...HandlerOption) (http.Handler
 		_, _ = w.Write(body)
 	})
 
+	mux.HandleFunc(PurgePath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !authorizeBearer(r.Header.Get("Authorization"), token) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="server-monitor"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		// Discard any client-supplied body without parsing; purge commands are
+		// strictly defined by local operator YAML, never by remote callers.
+		if r.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
+		}
+
+		purgeTimeout := diskpurge.DefaultTimeout
+		if hc.purgeRunner != nil {
+			purgeTimeout = hc.purgeRunner.Timeout()
+		}
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(purgeTimeout + purgeWriteDeadlineBuffer))
+
+		var res diskpurge.Result
+		if hc.purgeRunner == nil {
+			res = diskpurge.Result{
+				Hostname: hostname,
+				Status:   diskpurge.StatusNotConfigured,
+				Message:  "disk purge is not enabled on this host",
+			}
+		} else {
+			res = hc.purgeRunner.Run(r.Context())
+		}
+		logf("[metrics-api] disk purge finished: status=%s duration=%dms", res.Status, res.DurationMs)
+
+		body, err := json.Marshal(res)
+		if err != nil {
+			logf("[metrics-api] failed to encode purge result: %v", err)
+			http.Error(w, "failed to encode purge result", http.StatusInternalServerError)
+			return
+		}
+
+		statusCode := purgeHTTPStatus(res.Status)
+		if res.Status == diskpurge.StatusCooldown && res.CooldownRemainingSecs > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(res.CooldownRemainingSecs))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(statusCode)
+		_, _ = w.Write(body)
+	})
+
 	return mux, nil
+}
+
+func purgeHTTPStatus(status string) int {
+	switch status {
+	case diskpurge.StatusOK:
+		return http.StatusOK
+	case diskpurge.StatusNotConfigured:
+		return http.StatusNotImplemented
+	case diskpurge.StatusBusy:
+		return http.StatusConflict
+	case diskpurge.StatusCooldown:
+		return http.StatusTooManyRequests
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 // Run starts the opt-in authenticated HTTP /metrics server and blocks until
@@ -273,8 +355,12 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 		ctx = context.Background()
 	}
 
-	allOpts := make([]HandlerOption, 0, len(opts)+2)
-	allOpts = append(allOpts, WithCollector(defaultCollector(cfg)), WithLogger(logger))
+	allOpts := make([]HandlerOption, 0, len(opts)+3)
+	allOpts = append(allOpts,
+		WithCollector(defaultCollector(cfg)),
+		WithPurgeRunner(diskpurge.NewRunner(cfg)),
+		WithLogger(logger),
+	)
 	allOpts = append(allOpts, opts...)
 
 	handler, err := NewHandler(cfg.Server.Name, cfg.MetricsAPI.AuthToken, allOpts...)
@@ -298,6 +384,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 
 	srv := &http.Server{
 		Handler:           handler,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: serverReadHeaderTime,
 		ReadTimeout:       serverReadTimeout,
 		WriteTimeout:      serverWriteTimeout,
@@ -306,7 +393,11 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 	}
 
 	if logger != nil {
-		logger.Printf("[metrics-api] serving authenticated %s on %s", MetricsPath, ln.Addr().String())
+		if cfg.Health.Disk.Purge.Enabled {
+			logger.Printf("[metrics-api] serving authenticated %s and %s on %s", MetricsPath, PurgePath, ln.Addr().String())
+		} else {
+			logger.Printf("[metrics-api] serving authenticated %s on %s", MetricsPath, ln.Addr().String())
+		}
 	}
 
 	errCh := make(chan error, 1)
@@ -431,6 +522,119 @@ func Fetch(ctx context.Context, client *http.Client, rawURL, authToken string) (
 		return nil, fmt.Errorf("peer returned invalid metrics JSON: %v", err)
 	}
 	return &payload, nil
+}
+
+// PurgeURLFromMetricsURL derives the peer's POST /purge endpoint URL from its
+// configured /metrics URL so operators do not need to duplicate host URLs.
+func PurgeURLFromMetricsURL(rawURL string) (string, error) {
+	trimmedURL := strings.TrimSpace(rawURL)
+	if trimmedURL == "" {
+		return "", errors.New("peer URL is not configured")
+	}
+	parsed, err := url.Parse(trimmedURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return "", errors.New("invalid peer URL (must be http:// or https:// without embedded credentials)")
+	}
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	parsed.RawPath = ""
+
+	p := strings.TrimRight(parsed.Path, "/")
+	switch {
+	case strings.HasSuffix(p, PurgePath):
+		parsed.Path = p
+	case strings.HasSuffix(p, MetricsPath):
+		parsed.Path = strings.TrimSuffix(p, MetricsPath) + PurgePath
+	case p == "":
+		parsed.Path = PurgePath
+	default:
+		parsed.Path = p + PurgePath
+	}
+	return parsed.String(), nil
+}
+
+// TriggerPurge calls a peer's authenticated HTTP POST /purge endpoint (derived
+// from its configured /metrics URL) and returns its structured diskpurge.Result.
+// authToken is never included in returned errors.
+func TriggerPurge(ctx context.Context, client *http.Client, metricsOrPurgeURL, authToken string) (*diskpurge.Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	targetURL, err := PurgeURLFromMetricsURL(metricsOrPurgeURL)
+	if err != nil {
+		return nil, err
+	}
+
+	token := strings.TrimSpace(authToken)
+	if token == "" {
+		return nil, errors.New("peer auth_token is not configured")
+	}
+
+	httpClient := NewClient(defaultPurgeFetchTimeout, nil)
+	if client != nil {
+		cloned := *client
+		if cloned.CheckRedirect == nil {
+			cloned.CheckRedirect = noRedirect
+		}
+		httpClient = &cloned
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("could not build purge request: %s", redactToken(err.Error(), token))
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		if isTimeoutError(ctx, err) {
+			return nil, errors.New("purge request timed out")
+		}
+		return nil, fmt.Errorf("purge request failed: %s", redactToken(err.Error(), token))
+	}
+	defer resp.Body.Close()
+
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("purge endpoint rejected authentication (HTTP %d)", resp.StatusCode)
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("purge endpoint redirected unexpectedly (HTTP %d)", resp.StatusCode)
+	case resp.StatusCode == http.StatusNotFound:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("purge endpoint not supported by peer (HTTP %d)", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	if err != nil {
+		if isTimeoutError(ctx, err) {
+			return nil, errors.New("purge request timed out")
+		}
+		return nil, fmt.Errorf("failed to read purge response: %s", redactToken(err.Error(), token))
+	}
+	if len(body) > MaxResponseBytes {
+		return nil, errors.New("peer purge output too large")
+	}
+
+	switch resp.StatusCode {
+	case http.StatusOK,
+		http.StatusConflict,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusNotImplemented:
+		var result diskpurge.Result
+		if err := json.Unmarshal(body, &result); err == nil && result.Status != "" {
+			return &result, nil
+		}
+		if resp.StatusCode == http.StatusOK {
+			return nil, errors.New("peer returned invalid purge JSON")
+		}
+	}
+
+	return nil, fmt.Errorf("purge endpoint returned HTTP %d", resp.StatusCode)
 }
 
 func isTimeoutError(ctx context.Context, err error) bool {

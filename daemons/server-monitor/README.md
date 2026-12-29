@@ -188,6 +188,7 @@ status from Slack:
 /server-monitor disk [axis|atlas]         # Local mounted disk space usage
 /server-monitor usage [axis|atlas]        # CPU, RAM, disk, GPU utilization, uptime
 /server-monitor temperature [axis|atlas]  # CPU and GPU temperatures
+/server-monitor purge [axis|atlas]        # Run configured opt-in disk purge command
 ```
 
 Both hosts are reported by default. Replies are always **ephemeral** (visible
@@ -225,6 +226,15 @@ Setup:
    accelerator telemetry), load, and uptime. Nothing from Slack is ever
    interpolated into a URL or shell command, and redirects are disabled so
    bearer tokens cannot leak.
+
+   To enable on-demand disk purge (`/server-monitor purge [axis|atlas]` or
+   `server-monitor purge`), configure `health.disk.purge` in the target host's
+   private `config.yml` (`enabled: true` and an explicit `command` argv array
+   executed directly without a shell, e.g.
+   `["/usr/bin/tmutil", "thinlocalsnapshots", "/System/Volumes/Data", "100000000000", "4"]`
+   on macOS). Remote peers reuse the same `metrics_api` bearer authentication on
+   `POST /purge` (derived automatically from each peer's `/metrics` URL), and
+   hosts without `health.disk.purge.enabled` safely report `not configured`.
 5. Restart the daemon on Axis (`./server-monitor service restart`). The
    listener starts with `run` and reconnects with backoff on failures. On
    macOS 15+, when running as a user `LaunchAgent`, build with `make build`
@@ -283,6 +293,11 @@ health:
     threshold_percent: 85.0
     mount_point: "/"
     cooldown_minutes: 60
+    purge:
+      enabled: false            # Opt-in per host for `/server-monitor purge` and `POST /purge`
+      command: []               # Direct execve argv array (no shell)
+      timeout_seconds: 120
+      cooldown_minutes: 5
   temperature:
     enabled: true
     cpu_threshold_celsius: 75.0 # Alert if CPU exceeds 75°C
@@ -343,6 +358,7 @@ notifications:
         url: "http://192.168.0.4:9109/metrics"
         auth_token: "YOUR_SHARED_METRICS_TOKEN"
     peer_timeout_seconds: 15
+    peer_purge_timeout_seconds: 150
   email:
     enabled: false
     smtp_host: "smtp.gmail.com"
@@ -421,6 +437,7 @@ Usage:
 Commands:
   check              Perform a single system health check and print metrics
   metrics            Print current metrics as a single JSON object (read-only)
+  purge              Run the configured opt-in disk purge command and report reclaimed space
   test-alert         Send a test alert through configured notification channels
   run                Run the continuous monitoring daemon
   service <action>   Manage system service lifecycle (status, start, stop, restart, install, uninstall)
@@ -429,6 +446,8 @@ Global Flags:
   -config string     Path to config file (default: "config.yml")
 
 Command Flags:
+  purge:
+    -json            Print purge result as JSON
   test-alert:
     -channel string  Specific channel to test (telegram, discord, slack, email, webhook)
   service install:

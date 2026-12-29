@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jaewoook/server-monitor/internal/config"
+	"github.com/jaewoook/server-monitor/internal/diskpurge"
 	"github.com/jaewoook/server-monitor/internal/models"
 )
 
@@ -475,4 +477,323 @@ func TestFetchNormalizesNetAndBodyReadTimeouts(t *testing.T) {
 			t.Fatalf("expected timeout error on body read, got %v", err)
 		}
 	})
+}
+
+func TestPurgeURLFromMetricsURL(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{in: "http://192.168.0.4:9109/metrics", want: "http://192.168.0.4:9109/purge"},
+		{in: "http://192.168.0.4:9109/metrics/", want: "http://192.168.0.4:9109/purge"},
+		{in: "https://atlas.local/sub/metrics?foo=1", want: "https://atlas.local/sub/purge"},
+		{in: "http://192.168.0.4:9109/purge", want: "http://192.168.0.4:9109/purge"},
+		{in: "http://192.168.0.4:9109", want: "http://192.168.0.4:9109/purge"},
+		{in: "", wantErr: true},
+		{in: "ftp://192.168.0.4/metrics", wantErr: true},
+		{in: "http://user:pass@192.168.0.4:9109/metrics", wantErr: true},
+	}
+	for _, tc := range tests {
+		got, err := PurgeURLFromMetricsURL(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("PurgeURLFromMetricsURL(%q) = %q, want error", tc.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("PurgeURLFromMetricsURL(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("PurgeURLFromMetricsURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestPurgeEndpointAndTriggerPurge(t *testing.T) {
+	const secret = "atlas-purge-token"
+
+	t.Run("auth and method checks", func(t *testing.T) {
+		h, err := NewHandler("atlas", secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		reqGet := httptest.NewRequest(http.MethodGet, PurgePath, nil)
+		reqGet.Header.Set("Authorization", "Bearer "+secret)
+		recGet := httptest.NewRecorder()
+		h.ServeHTTP(recGet, reqGet)
+		if recGet.Code != http.StatusMethodNotAllowed || recGet.Header().Get("Allow") != http.MethodPost {
+			t.Fatalf("GET /purge = %d (Allow=%q), want 405/POST", recGet.Code, recGet.Header().Get("Allow"))
+		}
+
+		reqUnauth := httptest.NewRequest(http.MethodPost, PurgePath, nil)
+		recUnauth := httptest.NewRecorder()
+		h.ServeHTTP(recUnauth, reqUnauth)
+		if recUnauth.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth POST /purge = %d, want 401", recUnauth.Code)
+		}
+	})
+
+	t.Run("not configured returns 501 with structured result", func(t *testing.T) {
+		h, err := NewHandler("atlas", secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := NewClient(5*time.Second, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}))
+		res, err := TriggerPurge(context.Background(), client, "http://192.168.0.4:9109/metrics", secret)
+		if err != nil {
+			t.Fatalf("TriggerPurge failed: %v", err)
+		}
+		if res.Status != diskpurge.StatusNotConfigured || res.Hostname != "atlas" {
+			t.Errorf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("enabled runner executes purge and enforces cooldown", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.Server.Name = "atlas"
+		cfg.Health.Disk.Purge = config.DiskPurgeConfig{
+			Enabled:         true,
+			Command:         []string{"/usr/bin/true"},
+			TimeoutSeconds:  30,
+			CooldownMinutes: 5,
+		}
+		now := time.Date(2026, 12, 30, 2, 0, 0, 0, time.UTC)
+		const gib = uint64(1024 * 1024 * 1024)
+		calls := 0
+		runner := diskpurge.NewRunner(cfg,
+			diskpurge.WithClock(func() time.Time { return now }),
+			diskpurge.WithDiskUsage(func(context.Context, string) (*diskpurge.DiskSnapshot, error) {
+				calls++
+				if calls == 1 {
+					return &diskpurge.DiskSnapshot{MountPoint: "/", TotalBytes: 200 * gib, UsedBytes: 180 * gib, AvailableBytes: 20 * gib, UsedPercent: 90}, nil
+				}
+				return &diskpurge.DiskSnapshot{MountPoint: "/", TotalBytes: 200 * gib, UsedBytes: 150 * gib, AvailableBytes: 50 * gib, UsedPercent: 75}, nil
+			}),
+			diskpurge.WithCommandExec(func(context.Context, []string) (string, int, error) {
+				return "purged", 0, nil
+			}),
+		)
+
+		h, err := NewHandler("atlas", secret, WithPurgeRunner(runner))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := NewClient(5*time.Second, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method != http.MethodPost || req.URL.Path != PurgePath {
+				t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}))
+
+		res1, err := TriggerPurge(context.Background(), client, "http://192.168.0.4:9109/metrics", secret)
+		if err != nil {
+			t.Fatalf("first TriggerPurge failed: %v", err)
+		}
+		if res1.Status != diskpurge.StatusOK || res1.FreedBytes != int64(30*gib) {
+			t.Fatalf("unexpected first result: %+v", res1)
+		}
+
+		// Immediate second call hits cooldown (HTTP 429) and still returns structured Result.
+		res2, err := TriggerPurge(context.Background(), client, "http://192.168.0.4:9109/metrics", secret)
+		if err != nil {
+			t.Fatalf("second TriggerPurge failed: %v", err)
+		}
+		if res2.Status != diskpurge.StatusCooldown || res2.CooldownRemainingSecs <= 0 {
+			t.Fatalf("expected cooldown result, got %+v", res2)
+		}
+	})
+
+	t.Run("older peer returning 404 gives clear message", func(t *testing.T) {
+		client := NewClient(5*time.Second, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("404 page not found")),
+				Request:    req,
+			}, nil
+		}))
+		_, err := TriggerPurge(context.Background(), client, "http://192.168.0.4:9109/metrics", secret)
+		if err == nil || !strings.Contains(err.Error(), "not supported") {
+			t.Fatalf("expected unsupported error, got %v", err)
+		}
+	})
+
+	t.Run("wrong token redacted on error", func(t *testing.T) {
+		client := NewClient(5*time.Second, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("dial failed with top-secret-purge-token")
+		}))
+		_, err := TriggerPurge(context.Background(), client, "http://192.168.0.4:9109/metrics", "top-secret-purge-token")
+		if err == nil || strings.Contains(err.Error(), "top-secret-purge-token") {
+			t.Fatalf("token leaked in error: %v", err)
+		}
+	})
+
+	t.Run("non-JSON 500 and empty-status 200 return clean errors", func(t *testing.T) {
+		client500 := NewClient(5*time.Second, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("internal error")),
+				Request:    req,
+			}, nil
+		}))
+		if _, err := TriggerPurge(context.Background(), client500, "http://192.168.0.4:9109/metrics", secret); err == nil || !strings.Contains(err.Error(), "500") {
+			t.Errorf("expected HTTP 500 error, got %v", err)
+		}
+
+		clientEmpty200 := NewClient(5*time.Second, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+				Request:    req,
+			}, nil
+		}))
+		if _, err := TriggerPurge(context.Background(), clientEmpty200, "http://192.168.0.4:9109/metrics", secret); err == nil || !strings.Contains(err.Error(), "invalid purge JSON") {
+			t.Errorf("expected invalid purge JSON error, got %v", err)
+		}
+	})
+}
+
+func TestPurgeEndpointExtendsWriteDeadlinePastServerWriteTimeout(t *testing.T) {
+	const secret = "deadline-test-token"
+	cfg := config.DefaultConfig()
+	cfg.Server.Name = "atlas"
+	cfg.Health.Disk.Purge = config.DiskPurgeConfig{
+		Enabled:         true,
+		Command:         []string{"/usr/bin/true"},
+		TimeoutSeconds:  5,
+		CooldownMinutes: 0,
+	}
+	runner := diskpurge.NewRunner(cfg,
+		diskpurge.WithDiskUsage(func(context.Context, string) (*diskpurge.DiskSnapshot, error) {
+			return &diskpurge.DiskSnapshot{MountPoint: "/", TotalBytes: 100, UsedBytes: 50, AvailableBytes: 50, UsedPercent: 50}, nil
+		}),
+		diskpurge.WithCommandExec(func(context.Context, []string) (string, int, error) {
+			time.Sleep(150 * time.Millisecond)
+			return "slow-ok", 0, nil
+		}),
+	)
+
+	h, err := NewHandler("atlas", secret, WithPurgeRunner(runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	// Intentionally set WriteTimeout (50ms) shorter than the 150ms purge command
+	// to prove ResponseController.SetWriteDeadline extends it for POST /purge.
+	srv := &http.Server{
+		Handler:      h,
+		WriteTimeout: 50 * time.Millisecond,
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	client := NewClient(5*time.Second, nil)
+	res, err := TriggerPurge(context.Background(), client, "http://"+ln.Addr().String()+"/metrics", secret)
+	if err != nil {
+		t.Fatalf("TriggerPurge failed despite ResponseController deadline extension: %v", err)
+	}
+	if res.Status != diskpurge.StatusOK || res.Output != "slow-ok" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+}
+
+func TestRunShutdownCancelsInFlightPurge(t *testing.T) {
+	const secret = "shutdown-purge-token"
+	cfg := config.DefaultConfig()
+	cfg.Server.Name = "atlas"
+	cfg.MetricsAPI.Enabled = true
+	cfg.MetricsAPI.AuthToken = secret
+	cfg.Health.Disk.Purge = config.DiskPurgeConfig{
+		Enabled:         true,
+		Command:         []string{"/usr/bin/true"},
+		TimeoutSeconds:  30,
+		CooldownMinutes: 0,
+	}
+
+	// Pick a free port then release it for Run.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	_ = probe.Close()
+	cfg.MetricsAPI.ListenAddr = addr
+
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	runner := diskpurge.NewRunner(cfg,
+		diskpurge.WithDiskUsage(func(context.Context, string) (*diskpurge.DiskSnapshot, error) {
+			return &diskpurge.DiskSnapshot{MountPoint: "/", TotalBytes: 100, UsedBytes: 50, AvailableBytes: 50, UsedPercent: 50}, nil
+		}),
+		diskpurge.WithCommandExec(func(ctx context.Context, _ []string) (string, int, error) {
+			close(entered)
+			<-ctx.Done()
+			close(canceled)
+			return "", -1, ctx.Err()
+		}),
+	)
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- Run(runCtx, cfg, log.New(io.Discard, "", 0), WithPurgeRunner(runner))
+	}()
+
+	// Wait briefly for server to listen, then issue POST /purge.
+	client := NewClient(5*time.Second, nil)
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		for i := 0; i < 20; i++ {
+			_, err := TriggerPurge(context.Background(), client, "http://"+addr+"/metrics", secret)
+			if err == nil || !strings.Contains(err.Error(), "connection refused") {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		cancelRun()
+		t.Fatal("in-flight purge never started")
+	}
+
+	// Cancel daemon context; BaseContext must propagate cancellation to the purge immediately.
+	cancelRun()
+
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("daemon shutdown did not cancel in-flight purge request")
+	}
+
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("Run returned error on clean shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not exit cleanly after canceling in-flight purge")
+	}
+	<-reqDone
 }

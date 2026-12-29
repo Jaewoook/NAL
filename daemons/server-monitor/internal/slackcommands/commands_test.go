@@ -18,6 +18,7 @@ import (
 	"github.com/slack-go/slack/socketmode"
 
 	"github.com/jaewoook/server-monitor/internal/config"
+	"github.com/jaewoook/server-monitor/internal/diskpurge"
 	"github.com/jaewoook/server-monitor/internal/metricsapi"
 	"github.com/jaewoook/server-monitor/internal/models"
 )
@@ -100,6 +101,9 @@ func TestParseSubcommand(t *testing.T) {
 		{text: "disk atlas", wantKind: "disk", wantFilter: "atlas"},
 		{text: "usage", wantKind: "usage"},
 		{text: "temperature atlas", wantKind: "temperature", wantFilter: "atlas"},
+		{text: "purge", wantKind: "purge"},
+		{text: "purge axis", wantKind: "purge", wantFilter: "axis"},
+		{text: "PURGE atlas", wantKind: "purge", wantFilter: "atlas"},
 		{text: "  RAM   Axis ", wantKind: "ram", wantFilter: "axis"},
 		{text: "", wantErr: true},
 		{text: "network", wantErr: true},
@@ -912,6 +916,242 @@ func TestHandleDiskSubcommandAndEdgeCases(t *testing.T) {
 		}
 		if !strings.Contains(got, "_+3 more mount(s)_") {
 			t.Errorf("expected overflow summary for >%d mounts, got:\n%s", maxSlackDisksPerHost, got)
+		}
+	})
+}
+
+func TestHandlePurgeSubcommand(t *testing.T) {
+	const gib = uint64(1024 * 1024 * 1024)
+
+	t.Run("all hosts reports local ok and unconfigured peer safely", func(t *testing.T) {
+		cfg := testConfig()
+		cfg.Health.Disk.Purge = config.DiskPurgeConfig{
+			Enabled:         true,
+			Command:         []string{"/usr/bin/tmutil", "thinlocalsnapshots", "/System/Volumes/Data", "100000000000", "4"},
+			TimeoutSeconds:  60,
+			CooldownMinutes: 5,
+		}
+		calls := 0
+		localRunner := diskpurge.NewRunner(cfg,
+			diskpurge.WithDiskUsage(func(context.Context, string) (*diskpurge.DiskSnapshot, error) {
+				calls++
+				if calls == 1 {
+					return &diskpurge.DiskSnapshot{MountPoint: "/", TotalBytes: 228 * gib, UsedBytes: 206 * gib, AvailableBytes: 22 * gib, UsedPercent: 90.2}, nil
+				}
+				return &diskpurge.DiskSnapshot{MountPoint: "/", TotalBytes: 228 * gib, UsedBytes: 170 * gib, AvailableBytes: 58 * gib, UsedPercent: 74.1}, nil
+			}),
+			diskpurge.WithCommandExec(func(context.Context, []string) (string, int, error) {
+				return "Thinned local snapshots", 0, nil
+			}),
+		)
+
+		// Peer runs metricsapi without purge enabled (501 -> not_configured).
+		peerAPI, err := metricsapi.NewHandler("atlas", "atlas-test-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewHandler(cfg,
+			WithPurgeRunner(localRunner),
+			WithHTTPTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				peerAPI.ServeHTTP(rec, req)
+				return rec.Result(), nil
+			})),
+		)
+
+		var got string
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "purge"},
+			func(_ context.Context, ch, u, text string) error {
+				if ch != "C222" || u != "U111" {
+					t.Errorf("reply not ephemeral to invoker: ch=%q u=%q", ch, u)
+				}
+				got = text
+				return nil
+			})
+
+		for _, want := range []string{
+			"*Disk purge*",
+			"*axis*",
+			"Status: completed",
+			"Disk (/): 90.2% → 74.1% (36.0 GiB freed, 58.0 GiB free)",
+			"*atlas*",
+			"Status: not configured",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("purge reply missing %q:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("peer filter invokes remote POST /purge end-to-end", func(t *testing.T) {
+		peerCfg := config.DefaultConfig()
+		peerCfg.Server.Name = "atlas"
+		peerCfg.Health.Disk.Purge = config.DiskPurgeConfig{
+			Enabled:         true,
+			Command:         []string{"/usr/bin/true"},
+			TimeoutSeconds:  60,
+			CooldownMinutes: 5,
+		}
+		peerCalls := 0
+		peerRunner := diskpurge.NewRunner(peerCfg,
+			diskpurge.WithDiskUsage(func(context.Context, string) (*diskpurge.DiskSnapshot, error) {
+				peerCalls++
+				if peerCalls == 1 {
+					return &diskpurge.DiskSnapshot{MountPoint: "/", TotalBytes: 500 * gib, UsedBytes: 450 * gib, AvailableBytes: 50 * gib, UsedPercent: 90.0}, nil
+				}
+				return &diskpurge.DiskSnapshot{MountPoint: "/", TotalBytes: 500 * gib, UsedBytes: 400 * gib, AvailableBytes: 100 * gib, UsedPercent: 80.0}, nil
+			}),
+			diskpurge.WithCommandExec(func(context.Context, []string) (string, int, error) {
+				return "done", 0, nil
+			}),
+		)
+		peerAPI, err := metricsapi.NewHandler("atlas", "atlas-test-token", metricsapi.WithPurgeRunner(peerRunner))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		localCalled := false
+		h := NewHandler(testConfig(),
+			WithLocalPurger(func(context.Context) (*diskpurge.Result, error) {
+				localCalled = true
+				return nil, nil
+			}),
+			WithHTTPTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodPost || req.URL.Path != metricsapi.PurgePath {
+					t.Errorf("unexpected peer request: %s %s", req.Method, req.URL.Path)
+				}
+				rec := httptest.NewRecorder()
+				peerAPI.ServeHTTP(rec, req)
+				return rec.Result(), nil
+			})),
+		)
+
+		var got string
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "purge atlas"},
+			func(_ context.Context, _, _, text string) error {
+				got = text
+				return nil
+			})
+		if localCalled {
+			t.Error("local purge should not run when host filter is atlas")
+		}
+		for _, want := range []string{"*atlas*", "Disk (/): 90.0% → 80.0% (50.0 GiB freed, 100.0 GiB free)"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("peer purge reply missing %q:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("cooldown, busy, failure and token redaction formatting", func(t *testing.T) {
+		h := NewHandler(testConfig(),
+			WithLocalPurger(func(context.Context) (*diskpurge.Result, error) {
+				return &diskpurge.Result{
+					Hostname:              "axis",
+					Status:                diskpurge.StatusCooldown,
+					CooldownRemainingSecs: 125,
+				}, nil
+			}),
+			WithPeerPurger(func(context.Context, config.SlackSocketPeerConfig) (*diskpurge.Result, error) {
+				return &diskpurge.Result{
+					Hostname:   "atlas",
+					Status:     diskpurge.StatusFailed,
+					DurationMs: 2500,
+					Message:    "purge command exited with code 1",
+					Output:     "error with xoxb-secret-leak\nline2",
+				}, nil
+			}),
+		)
+		var got string
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "purge"},
+			func(_ context.Context, _, _, text string) error {
+				got = text
+				return nil
+			})
+		for _, want := range []string{
+			"in cooldown (2m 5s remaining)",
+			"Status: failed (purge command exited with code 1, 2.5s)",
+			"Details: error with [redacted] line2",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("purge formatting missing %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "xoxb-secret-leak") {
+			t.Errorf("token leaked in purge reply:\n%s", got)
+		}
+	})
+
+	t.Run("unauthorized purge invocation is rejected without executing", func(t *testing.T) {
+		called := false
+		h := NewHandler(testConfig(),
+			WithLocalPurger(func(context.Context) (*diskpurge.Result, error) {
+				called = true
+				return &diskpurge.Result{Status: diskpurge.StatusOK}, nil
+			}),
+		)
+		h.Handle(context.Background(),
+			Invocation{TeamID: "T999", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "purge"},
+			func(context.Context, string, string, string) error {
+				t.Error("should not reply to unauthorized purge")
+				return nil
+			})
+		if called {
+			t.Error("unauthorized purge executed command")
+		}
+	})
+
+	t.Run("nil context, busy, missing snapshots, negative delta, and multiline error", func(t *testing.T) {
+		h := NewHandler(testConfig(),
+			WithLocalPurger(func(context.Context) (*diskpurge.Result, error) {
+				return &diskpurge.Result{
+					Hostname:   "axis",
+					Status:     diskpurge.StatusOK,
+					MountPoint: "/",
+					DurationMs: 420,
+				}, nil
+			}),
+			WithPeerPurger(func(context.Context, config.SlackSocketPeerConfig) (*diskpurge.Result, error) {
+				return nil, errors.New("dial failed\nsecond line with xapp-secret-123")
+			}),
+		)
+		var got string
+		// Intentionally pass nil context to verify nil-safety.
+		h.Handle(nil, //nolint:staticcheck // explicit nil-context defensive test
+			Invocation{TeamID: "T123", ChannelID: "C222", UserID: "U111", Command: "/server-monitor", Text: "purge"},
+			func(_ context.Context, _, _, text string) error {
+				got = text
+				return nil
+			})
+		for _, want := range []string{
+			"Status: completed (420ms)",
+			"Disk (/): _unavailable_",
+			"Error: dial failed second line with [redacted]",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("reply missing %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "xapp-secret-123") {
+			t.Errorf("token leaked in reply:\n%s", got)
+		}
+
+		// Busy and negative/zero freed delta formatting.
+		if s := formatFreedDelta(0); s != "0 B freed" {
+			t.Errorf("formatFreedDelta(0) = %q", s)
+		}
+		if s := formatFreedDelta(-2 * 1024 * 1024); s != "-2.0 MiB net" {
+			t.Errorf("formatFreedDelta(-2MiB) = %q", s)
+		}
+		busySection := formatPurgeHostSection(hostPurgeResult{
+			DisplayName: "axis",
+			Result:      &diskpurge.Result{Status: diskpurge.StatusBusy},
+		})
+		if !strings.Contains(busySection, "Status: already running") {
+			t.Errorf("unexpected busy section:\n%s", busySection)
 		}
 	})
 }

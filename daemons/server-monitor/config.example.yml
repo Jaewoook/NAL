@@ -53,6 +53,14 @@ health:
     threshold_percent: 85.0
     mount_point: "/"
     cooldown_minutes: 60
+    # Opt-in on-demand disk purge executed via `server-monitor purge`,
+    # Slack `/server-monitor purge [host]`, or peer `POST /purge`.
+    # Command is executed directly (execve argv array, no shell).
+    purge:
+      enabled: false
+      command: []                  # e.g. ["/usr/bin/tmutil", "thinlocalsnapshots", "/System/Volumes/Data", "100000000000", "4"]
+      timeout_seconds: 120
+      cooldown_minutes: 5
 
   # Thermal monitoring (CPU & GPU average temperature)
   temperature:
@@ -143,6 +151,7 @@ notifications:
         url: "http://192.168.0.4:9109/metrics"
         auth_token: ""  # Shared bearer token matching the peer's metrics_api.auth_token
     peer_timeout_seconds: 15
+    peer_purge_timeout_seconds: 150
 
   # Email (SMTP)
   email:

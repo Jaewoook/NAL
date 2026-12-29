@@ -16,6 +16,7 @@ const usageText = `Usage: server-monitor <command> [options]
 Commands:
   check        Run a single point-in-time health check and print formatted metrics
   metrics      Print current metrics as a single JSON object (read-only; used by peers)
+  purge        Run the configured opt-in disk purge command and report reclaimed space
   test-alert   Send a test notification to verify channel credentials and connectivity
   run          Start the continuous background monitoring daemon
   service      Manage OS background service lifecycle
@@ -27,6 +28,10 @@ Options for check:
 
 Options for metrics:
   -config string   Path to configuration file (default "config.yml")
+
+Options for purge:
+  -config string   Path to configuration file (default "config.yml")
+  -json            Print purge result as JSON
 
 Options for test-alert:
   -config string   Path to configuration file (default "config.yml")
@@ -108,6 +113,8 @@ func runApp(args []string, stdout, stderr io.Writer, opts ...AppOption) int {
 		return runCheck(args[1:], stdout, stderr)
 	case "metrics":
 		return runMetrics(args[1:], stdout, stderr)
+	case "purge":
+		return runPurge(args[1:], stdout, stderr, &appCfg)
 	case "test-alert":
 		return runTestAlert(args[1:], stdout, stderr, &appCfg)
 	case "run":

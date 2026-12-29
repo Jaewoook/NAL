@@ -75,7 +75,7 @@ var newListener = func(cfg *config.Config) listener {
 // Run starts the Slack Socket Mode slash-command listener and blocks until
 // ctx is canceled. It returns nil on clean cancellation and an error when
 // configuration is invalid or the connection fails fatally.
-func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
+func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Option) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -90,7 +90,10 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 		return errors.New("notifications.slack_commands requires team_id")
 	}
 
-	handler := NewHandler(cfg, WithLogger(logger))
+	allOpts := make([]Option, 0, len(opts)+1)
+	allOpts = append(allOpts, WithLogger(logger))
+	allOpts = append(allOpts, opts...)
+	handler := NewHandler(cfg, allOpts...)
 	logf := func(format string, args ...any) {
 		if logger != nil {
 			logger.Printf(format, args...)
@@ -212,7 +215,10 @@ func stripTokenFromError(err error) error {
 	if err == nil {
 		return nil
 	}
-	msg := err.Error()
+	return errors.New(stripTokens(err.Error()))
+}
+
+func stripTokens(msg string) string {
 	for _, prefix := range []string{"xox", "xapp-"} {
 		for {
 			i := strings.Index(msg, prefix)
@@ -220,11 +226,11 @@ func stripTokenFromError(err error) error {
 				break
 			}
 			end := i + len(prefix)
-			for end < len(msg) && msg[end] != ' ' && msg[end] != '"' && msg[end] != '\'' && msg[end] != '\n' {
+			for end < len(msg) && msg[end] != ' ' && msg[end] != '"' && msg[end] != '\'' && msg[end] != '\n' && msg[end] != '\r' && msg[end] != '\t' {
 				end++
 			}
 			msg = msg[:i] + "[redacted]" + msg[end:]
 		}
 	}
-	return errors.New(msg)
+	return msg
 }
