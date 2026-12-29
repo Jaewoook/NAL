@@ -29,13 +29,20 @@ Axis Docker Compose configuration for the standalone **`threat-herald`** autonom
    ```sh
    cp services/threat-herald/.env.example services/threat-herald/.env
    chmod 600 services/threat-herald/.env
-   # Fill in THREAT_HERALD_DB_PASS, LLM_API_KEY, SLACK_BOT_TOKEN, SLACK_CHANNEL_ID
+   # Fill in THREAT_HERALD_DB_PASS, LLM_API_KEY, SLACK_BOT_TOKEN, and the 5 Slack channel IDs:
+   #   SLACK_CHANNEL_VULNERABILITY (#threat-vulns)
+   #   SLACK_CHANNEL_INCIDENT (#threat-incidents)
+   #   SLACK_CHANNEL_SUPPLY_CHAIN (#threat-supply-chain)
+   #   SLACK_CHANNEL_RESEARCH (#threat-research)
+   #   SLACK_CHANNEL_GENERAL (#threat-general)
+   #   DEFAULT_SLACK_CHANNEL_ID (optional fallback)
    ```
 
-4. **Dry-run and start**:
+4. **Dry-run, verify Slack channels, and start**:
 
    ```sh
    docker compose --project-directory services/threat-herald run --rm threat-herald check-config
+   docker compose --project-directory services/threat-herald run --rm threat-herald test-slack
    docker compose --project-directory services/threat-herald run --rm threat-herald run-once --dry-run
    ./manage-service start threat-herald
    ```
