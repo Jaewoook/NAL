@@ -1,0 +1,236 @@
+name: AI Gateway Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/aigateway/config.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aigateway-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy AI Gateway Config to Axis
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Enforce main branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Error: AI Gateway Deploy can only run on refs/heads/main (got '${{ github.ref }}')." >&2
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML
+        run: python -m pip install 'PyYAML==6.0.3'
+
+      - name: Pre-flight validate services/aigateway/config.yaml
+        run: |
+          python services/aigateway/scripts/validate-config.py \
+            services/aigateway/config.yaml \
+            --parser pyyaml \
+            --check-dependents
+
+      - name: Trigger signed Axis deploy webhook and wait for completion
+        env:
+          WEBHOOK_URL: ${{ secrets.AIGATEWAY_DEPLOY_WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.AIGATEWAY_DEPLOY_WEBHOOK_SECRET }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        run: |
+          python - <<'PYEOF'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import secrets
+          import sys
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          webhook_url = os.environ.get("WEBHOOK_URL", "").strip().rstrip("/")
+          webhook_secret = os.environ.get("WEBHOOK_SECRET", "").strip()
+
+          if not webhook_url or not webhook_secret:
+              print(
+                  "Error: Repository secrets AIGATEWAY_DEPLOY_WEBHOOK_URL and "
+                  "AIGATEWAY_DEPLOY_WEBHOOK_SECRET must be configured. "
+                  "See daemons/aigateway-deploy/README.md for setup instructions.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          if not webhook_url.startswith("https://"):
+              print("Error: AIGATEWAY_DEPLOY_WEBHOOK_URL must use https://", file=sys.stderr)
+              sys.exit(1)
+
+          base_url = webhook_url[:-len("/deploy")] if webhook_url.endswith("/deploy") else webhook_url
+          deploy_url = f"{base_url}/deploy"
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          ref = os.environ["GITHUB_REF"]
+          sha = os.environ["GITHUB_SHA"]
+          actor = os.environ.get("GITHUB_ACTOR", "")
+          run_id = os.environ.get("GITHUB_RUN_ID", "0")
+          run_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+          server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+          run_url = f"{server_url}/{repo}/actions/runs/{run_id}"
+
+          def signed_request(method: str, url: str, body_bytes: bytes, timeout: float = 30.0):
+              parsed_url = urllib.parse.urlsplit(url)
+              timestamp = str(int(time.time()))
+              nonce = f"gh-{run_id}-{run_attempt}-{secrets.token_hex(8)}"
+              signing_input = (
+                  f"{method.upper()}\n{parsed_url.path}\n{timestamp}.{nonce}.".encode("utf-8")
+                  + body_bytes
+              )
+              signature = "sha256=" + hmac.new(
+                  webhook_secret.encode("utf-8"), signing_input, hashlib.sha256
+              ).hexdigest()
+              headers = {
+                  "User-Agent": "nal-aigateway-deploy-action/1.0",
+                  "X-Deploy-Timestamp": timestamp,
+                  "X-Deploy-Nonce": nonce,
+                  "X-Deploy-Signature": signature,
+              }
+              if method.upper() == "POST":
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(
+                  url,
+                  data=body_bytes if method.upper() == "POST" else None,
+                  headers=headers,
+                  method=method.upper(),
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as resp:
+                      code = getattr(resp, "status", 200)
+                      raw = resp.read().decode("utf-8", errors="replace")
+              except urllib.error.HTTPError as exc:
+                  code = exc.code
+                  raw = exc.read().decode("utf-8", errors="replace")
+              parsed_json = None
+              try:
+                  parsed_json = json.loads(raw)
+              except json.JSONDecodeError:
+                  pass
+              return code, parsed_json, raw
+
+          payload = {
+              "repository": repo,
+              "ref": ref,
+              "sha": sha,
+              "actor": actor,
+              "run_url": run_url,
+          }
+          raw_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+          try:
+              http_status, parsed, resp_body = signed_request("POST", deploy_url, raw_body, timeout=30.0)
+          except (urllib.error.URLError, TimeoutError, OSError) as exc:
+              print(f"Error: Failed to reach Axis deploy webhook: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if http_status == 202 and isinstance(parsed, dict) and parsed.get("job_id"):
+              job_id = str(parsed["job_id"])
+              poll_url = f"{base_url}/deploy/{job_id}"
+              print(f"Deploy job accepted (job_id={job_id}); polling for completion...")
+              deadline = time.monotonic() + 240.0
+              consecutive_net_errors = 0
+              last_stage = ""
+              while time.monotonic() < deadline:
+                  time.sleep(3.0)
+                  try:
+                      poll_code, poll_json, poll_raw = signed_request("GET", poll_url, b"", timeout=20.0)
+                      consecutive_net_errors = 0
+                  except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                      consecutive_net_errors += 1
+                      print(f"Transient poll error ({consecutive_net_errors}/3): {exc}", file=sys.stderr)
+                      if consecutive_net_errors >= 3:
+                          sys.exit(1)
+                      continue
+
+                  if poll_code != 200 or not isinstance(poll_json, dict):
+                      http_status = poll_code
+                      parsed = poll_json
+                      resp_body = poll_raw
+                      break
+
+                  stage = str(poll_json.get("stage") or "")
+                  if stage and stage != last_stage:
+                      print(f"  stage: {stage}")
+                      last_stage = stage
+
+                  if poll_json.get("done") is True:
+                      http_status = int(poll_json.get("http_status", 500))
+                      parsed = poll_json.get("result")
+                      resp_body = json.dumps(parsed, ensure_ascii=False)
+                      break
+              else:
+                  print("Error: Timed out waiting for Axis deploy job completion (240s).", file=sys.stderr)
+                  sys.exit(1)
+
+          print(f"Axis deploy result HTTP status: {http_status}")
+          if parsed is not None:
+              print(json.dumps(parsed, indent=2, ensure_ascii=False))
+          else:
+              print(resp_body[:2000])
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if summary_path:
+              lines = ["### AI Gateway Deploy Result", ""]
+              lines.append(f"- **HTTP Status**: `{http_status}`")
+              lines.append(f"- **Commit**: `{sha[:12]}`")
+              if isinstance(parsed, dict):
+                  lines.append(f"- **Status**: `{parsed.get('status', 'unknown')}`")
+                  diff = parsed.get("diff") or {}
+                  if diff.get("added"):
+                      lines.append("- **Added models**: " + ", ".join(f"`{m}`" for m in diff["added"]))
+                  if diff.get("updated"):
+                      lines.append("- **Updated models**: " + ", ".join(f"`{m}`" for m in diff["updated"]))
+                  if diff.get("removed"):
+                      lines.append("- **Removed models**: " + ", ".join(f"`{m}`" for m in diff["removed"]))
+                  if parsed.get("models"):
+                      lines.append(f"- **Active models**: `{len(parsed['models'])}`")
+                  if parsed.get("errors"):
+                      lines.append("")
+                      lines.append("#### Validation / Deploy Errors")
+                      for err in parsed["errors"]:
+                          lines.append(f"- {err}")
+                  if parsed.get("omlx_available_models") and parsed.get("status") == "validation_failed":
+                      lines.append("")
+                      lines.append("#### Currently Available Atlas oMLX Models")
+                      for model_id in parsed["omlx_available_models"]:
+                          lines.append(f"- `{model_id}`")
+                  if parsed.get("error"):
+                      lines.append(f"- **Error**: `{parsed['error']}`")
+                  if "rollback_ok" in parsed:
+                      lines.append(f"- **Automatic rollback**: `{'succeeded' if parsed['rollback_ok'] else 'FAILED'}`")
+              lines.append("")
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines))
+
+          if http_status != 200:
+              sys.exit(1)
+          PYEOF
