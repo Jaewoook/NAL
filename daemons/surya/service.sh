@@ -12,6 +12,7 @@ log_dir="$HOME/Library/Logs/surya"
 python="$data_dir/venv/bin/python"
 cache_dir="$data_dir/huggingface"
 port=8768
+owner="$data_dir/.marker-runner-owned"
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -100,6 +101,7 @@ PY
     plutil -lint "$staged" >/dev/null
 
     stop
+    rm -f "$owner"
     mv -f "$staged" "$plist"
     if [[ -f "$legacy_plist" ]]; then
         mv -f "$legacy_plist" "$data_dir/$label.previous.plist"
@@ -138,11 +140,23 @@ esac
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail 'Surya MLX requires Apple Silicon macOS.'
 
 case "${1:-status}" in
+    runner-start)
+        if ! is_loaded; then
+            touch "$owner"
+            start
+        fi
+        ;;
+    runner-stop)
+        if [[ -f "$owner" ]]; then
+            stop
+            rm -f "$owner"
+        fi
+        ;;
     install) install_service ;;
-    uninstall) stop; rm -f "$plist" "$legacy_plist" ;;
-    start) start ;;
-    stop) stop ;;
-    restart) restart ;;
+    uninstall) stop; rm -f "$owner" "$plist" "$legacy_plist" ;;
+    start) rm -f "$owner"; start ;;
+    stop) stop; rm -f "$owner" ;;
+    restart) rm -f "$owner"; restart ;;
     status) status ;;
     logs) exec tail -n 50 -f "$log_dir/surya.log" "$log_dir/surya.err.log" ;;
     *) fail 'Unknown action. Run service.sh --help.' ;;

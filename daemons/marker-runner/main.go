@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,18 +23,40 @@ import (
 	"time"
 )
 
+type capabilities struct {
+	Version string
+	Modes   []string
+}
+
+// Atlas uses Apple Silicon. In the Indra pipeline auto selects fast on MPS.
+// Older fast pipelines can still call the VLM on scans and equations.
+func (c capabilities) needsSurya(mode string) bool {
+	switch mode {
+	case "no_ocr", "indra":
+		return false
+	case "fast", "auto":
+		return !slices.Contains(c.Modes, "indra")
+	default:
+		return true
+	}
+}
+
 type job struct {
-	ID       string `json:"id"`
-	Lease    string `json:"lease"`
-	Mode     string `json:"mode"`
-	MaxBytes int64  `json:"max_bytes"`
-	MaxPages int    `json:"max_pages"`
+	LeaseSeconds     int    `json:"lease_seconds"`
+	HeartbeatSeconds int    `json:"heartbeat_seconds"`
+	TimeoutSeconds   int    `json:"timeout_seconds"`
+	ID               string `json:"id"`
+	Lease            string `json:"lease"`
+	Mode             string `json:"mode"`
+	MaxBytes         int64  `json:"max_bytes"`
+	MaxPages         int    `json:"max_pages"`
 }
 
 var identifier = regexp.MustCompile("^[a-zA-Z0-9_-]{32}$")
-var markerModes = map[string]string{"fast": "fast", "balanced": "balanced", "auto": "balanced", "quality": "vllm"}
+var errRevoked = errors.New("assignment revoked")
 
 type runner struct {
+	capabilities
 	client                      *http.Client
 	axis, token, python, helper string
 	model                       *surya
@@ -49,6 +72,10 @@ func (r *runner) request(ctx context.Context, method, action string, j *job, bod
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+r.token)
+	if action == "claim" || action == "heartbeat" {
+		req.Header.Set("X-Marker-Version", r.Version)
+		req.Header.Set("X-Marker-Modes", strings.Join(r.Modes, ","))
+	}
 	if j != nil {
 		req.Header.Set("X-Job-Lease", j.Lease)
 	}
@@ -84,7 +111,9 @@ func (r *runner) claim(ctx context.Context) (*job, error) {
 	if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&j); err != nil {
 		return nil, err
 	}
-	if !identifier.MatchString(j.ID) || !identifier.MatchString(j.Lease) || j.MaxBytes <= 0 || j.MaxPages <= 0 || markerModes[j.Mode] == "" {
+	if !identifier.MatchString(j.ID) || !identifier.MatchString(j.Lease) || j.MaxBytes <= 0 || j.MaxPages <= 0 ||
+		j.LeaseSeconds <= 0 || j.HeartbeatSeconds <= 0 || j.HeartbeatSeconds*2 >= j.LeaseSeconds ||
+		j.TimeoutSeconds <= 0 || j.Mode == "" {
 		return nil, errors.New("invalid job assignment")
 	}
 	return &j, nil
@@ -98,6 +127,9 @@ func (r *runner) notify(ctx context.Context, j *job, action, failure string) err
 		return err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusNotFound {
+		return errRevoked
+	}
 	if res.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("%s returned %s", action, res.Status)
 	}
@@ -128,7 +160,7 @@ func (r *runner) download(ctx context.Context, j *job, dir string) error {
 	return closeErr
 }
 
-func (r *runner) execute(ctx context.Context, dir string, args ...string) error {
+func (r *runner) command(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, r.python, append([]string{r.helper}, args...)...)
 	cmd.Dir = dir
 	// The runner credential is read from a local file and never passed to Marker.
@@ -138,33 +170,45 @@ func (r *runner) execute(ctx context.Context, dir string, args ...string) error 
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 5 * time.Second
-	return cmd.Run()
+	return cmd
+}
+
+func (r *runner) discover(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	output, err := r.command(ctx, "", "capabilities").Output()
+	if err != nil {
+		return fmt.Errorf("inspect marker_single --help: %w", err)
+	}
+	if err := json.Unmarshal(output, &r.capabilities); err != nil || r.Version == "" || len(r.Modes) == 0 {
+		return errors.New("invalid Marker capabilities")
+	}
+	log.Printf("Marker %s supports %s", r.Version, strings.Join(r.Modes, ", "))
+	return nil
 }
 
 func (r *runner) convert(ctx context.Context, j *job, dir string) string {
+	if !slices.Contains(r.Modes, j.Mode) {
+		return "unsupported"
+	}
 	if err := r.download(ctx, j, dir); err != nil {
 		return "transfer"
 	}
-	mode := markerModes[j.Mode]
-	if err := r.execute(ctx, dir, "check", mode, strconv.Itoa(j.MaxPages)); err != nil {
+	mode := j.Mode
+	if err := r.command(ctx, dir, "check", mode, strconv.Itoa(j.MaxPages)).Run(); err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			switch exit.ExitCode() {
-			case 10:
-				return "invalid"
-			case 11:
-				return "unsupported"
-			}
+		if errors.As(err, &exit) && exit.ExitCode() == 10 {
+			return "invalid"
 		}
 		return "conversion"
 	}
-	if mode != "fast" {
+	if r.needsSurya(mode) {
 		if err := r.model.acquire(ctx); err != nil {
 			return "surya"
 		}
 		defer r.model.release()
 	}
-	if err := r.execute(ctx, dir, "convert", mode); err != nil {
+	if err := r.command(ctx, dir, "convert", mode).Run(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 12 {
 			return "output"
@@ -184,10 +228,44 @@ func (r *runner) convert(ctx context.Context, j *job, dir string) string {
 	switch res.StatusCode {
 	case 204:
 		return ""
+	case 507:
+		return "storage"
 	case 413, 422:
 		return "output"
 	default:
 		return "transfer"
+	}
+}
+
+// A transient network failure does not revoke a lease. Count from the
+// request start so that response latency cannot extend our local deadline.
+func (r *runner) heartbeat(ctx context.Context, cancel context.CancelFunc, j *job, interval, lease time.Duration) {
+	deadline := time.Now().Add(lease)
+	delay := interval
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(min(delay, time.Until(deadline))):
+		}
+		started := time.Now()
+		if !started.Before(deadline) {
+			cancel()
+			return
+		}
+		attempt, stop := context.WithDeadline(ctx, deadline)
+		err := r.notify(attempt, j, "heartbeat", "")
+		stop()
+		if errors.Is(err, errRevoked) {
+			cancel()
+			return
+		}
+		if err != nil {
+			delay = min(interval/2, 5*time.Second)
+			continue
+		}
+		deadline = started.Add(lease)
+		delay = interval
 	}
 }
 
@@ -200,23 +278,9 @@ func (r *runner) handle(ctx context.Context, j *job) {
 		return
 	}
 	defer os.RemoveAll(dir)
-	work, cancel := context.WithTimeout(ctx, 6*time.Hour)
+	work, cancel := context.WithTimeout(ctx, time.Duration(j.TimeoutSeconds)*time.Second)
 	defer cancel()
-	go func() {
-		tick := time.NewTicker(30 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-work.Done():
-				return
-			case <-tick.C:
-				if err := r.notify(work, j, "heartbeat", ""); err != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	go r.heartbeat(work, cancel, j, time.Duration(j.HeartbeatSeconds)*time.Second, time.Duration(j.LeaseSeconds)*time.Second)
 	failure := r.convert(work, j, dir)
 	if failure != "" && ctx.Err() == nil {
 		if err := r.notify(ctx, j, "fail", failure); err != nil {
@@ -289,6 +353,13 @@ func main() {
 	r := &runner{client: client, axis: axis, token: token, python: python, helper: filepath.Join(dir, "task.py"), model: model}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	model.cleanup = func(ctx context.Context) error {
+		return r.command(ctx, "", "cleanup").Run()
+	}
+	model.reconcile()
+	if err := r.discover(ctx); err != nil {
+		log.Fatal(err)
+	}
 	defer model.shutdown()
 	workers := number("MARKER_MAX_CONCURRENT", 2)
 	var group sync.WaitGroup

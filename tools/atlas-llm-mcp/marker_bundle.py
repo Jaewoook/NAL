@@ -1,10 +1,15 @@
 """Validate and publish an Axis result without overwriting workspace files."""
 
+import os
 from pathlib import Path
 import re
 import shutil
 from urllib.parse import quote
 from zipfile import ZipFile
+
+
+def bundle_limit() -> int:
+    return int(os.getenv("MARKER_MAX_BUNDLE_MIB", "1024")) * 1024**2
 
 
 def checked_name(value: str) -> str:
@@ -21,11 +26,12 @@ def publish(archive: Path, folder: str, filename: str, target: Path) -> Path:
         raise ValueError("Invalid Markdown filename.")
     stage = archive.parent / "output"
     stage.mkdir()
+    limit = bundle_limit()
     total = 0
     with ZipFile(archive) as bundle:
         for entry in bundle.infolist():
             total += entry.file_size
-            if total > 1024**3 or len(bundle.filelist) > 20000:
+            if total > limit or len(bundle.filelist) > 20000:
                 raise ValueError("Oversized conversion bundle.")
             prefix = folder + "/"
             name = entry.filename.removeprefix(prefix)

@@ -179,19 +179,25 @@ Run `/atlas-convert-pdf` or `/atlas-convert-pdf --help` for local help. In Codex
 ```text
 /atlas-convert-pdf <pdf-path> [mode] [output-path]
 /atlas-convert-pdf reports/scan.pdf balanced
-/atlas-convert-pdf "papers/lab notes.pdf" quality ./notes/
+/atlas-convert-pdf "papers/lab notes.pdf" vllm ./notes/
 /atlas-convert-pdf report.pdf fast ./summary.md
 ```
 
 The skill announces the mode, destination and relevant caveats once before uploading to Axis. It proceeds automatically and asks before switching an unavailable mode.
 
-| Mode | Best suited to |
+| Native mode | User guidance |
 | --- | --- |
-| `quality` | Full-page vision OCR for difficult scans, equations and complex layouts. Usually the slowest option. |
-| `balanced`, `auto` | Mixed PDFs. Both select OCR by page content. |
-| `fast` | Simple digital PDFs where speed matters most. |
+| `vllm` | Quality. Full-page vision OCR for difficult scans, tables and equations. Usually slowest. |
+| `balanced` | Adaptive OCR. Routes complex content to the vision model. |
+| `fast` | Speed. Lightweight layout and OCR with Indra on Marker 2.2.1. Older versions may need vision inference. |
+| `no_ocr` | Text only. Uses embedded text and skips OCR. Scans may be empty. |
+| `auto` | Device default. Marker 2.2.1 selects `fast` on Apple Silicon or CPU and `balanced` on CUDA. |
+| `indra` | Speed. Native alias of `fast` on Marker 2.2.1. |
+| `surya`, `accurate` | Quality. Native aliases of `vllm` on Marker 2.2.1. |
 
-The Axis default is normally `quality`. Marker 2.1.0 supports vision-assisted OCR through `balanced` and lacks full-page `quality` mode. Unlock encrypted PDFs first. The default limits are 100 MiB and 500 pages. Large jobs may take several minutes. Verify important numbers and equations against the original.
+The Axis default is normally `vllm` (quality). Marker 2.1.0 supports vision-assisted OCR through `balanced` and lacks full-page `vllm` mode. Unlock encrypted PDFs first. The default limits are 100 MiB and 500 pages. Large jobs may take several minutes. Verify important numbers and equations against the original.
+
+The client checks the runner’s advertised modes before upload. If a submission returns `interrupted`, retry with the receipt’s document ID, output path, workspace and mode. Keep the local bundle extraction limit (`MARKER_MAX_BUNDLE_MIB`, default 1024) aligned with Axis.
 
 The client extracts a ZIP containing Markdown, images and metadata into a timestamped directory beside the PDF. You can choose a new directory or an exact `.md` file inside the workspace. Its parent must exist. An explicit `summary.md` destination puts images and metadata in `summary.assets/`. Axis retains its copy for 24 hours by default. [Marker configuration](../../services/marker-mcp/README.md)
 

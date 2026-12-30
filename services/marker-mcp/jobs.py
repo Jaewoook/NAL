@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -14,17 +15,14 @@ from typing import Literal, get_args
 from zipfile import ZipFile, ZIP_DEFLATED
 from zoneinfo import ZoneInfo
 
-Mode = Literal["quality", "balanced", "fast", "auto"]
-LEASE_SECONDS = 120
-MAX_ACTIVE = 12
-MAX_BUNDLE = 1024**3
+Mode = Literal["vllm", "balanced", "fast", "no_ocr", "auto", "indra", "surya", "accurate"]
 IMAGE = re.compile(r"images/[A-Za-z0-9_.-]+\.(?:png|jpe?g|webp|gif|tiff?)", re.I)
 
 
 @dataclass(frozen=True)
 class Settings:
     root: Path
-    mode: str = "quality"
+    mode: str = "vllm"
     max_mib: int = 100
     max_pages: int = 500
     retries: int = 3
@@ -32,6 +30,21 @@ class Settings:
     cleanup_seconds: int = 300
     timestamp: str = "%Y-%m-%d-%H-%M"
     timezone: str = "Asia/Seoul"
+
+    max_active: int = 12
+    upload_ttl: int = 1
+    queue_ttl: int = 24
+    failed_ttl: int = 24
+    timeout_hours: int = 6
+    lease_seconds: int = 120
+    heartbeat_seconds: int = 30
+    quota_gib: int = 50
+    min_free_gib: int = 10
+    bundle_mib: int = 1024
+
+    @property
+    def bundle_bytes(self):
+        return self.bundle_mib * 1024**2
 
     @classmethod
     def from_env(cls):
@@ -48,13 +61,27 @@ class Settings:
             int(os.getenv("MARKER_CLEANUP_INTERVAL_SECONDS", cls.cleanup_seconds)),
             os.getenv("MARKER_TIMESTAMP_FORMAT", cls.timestamp),
             os.getenv("MARKER_TIMEZONE", cls.timezone),
+            max_active=int(os.getenv("MARKER_MAX_ACTIVE_JOBS", cls.max_active)),
+            upload_ttl=int(os.getenv("MARKER_UPLOAD_TTL_HOURS", cls.upload_ttl)),
+            queue_ttl=int(os.getenv("MARKER_QUEUE_TTL_HOURS", cls.queue_ttl)),
+            failed_ttl=int(os.getenv("MARKER_FAILED_JOB_TTL_HOURS", cls.failed_ttl)),
+            timeout_hours=int(os.getenv("MARKER_JOB_TIMEOUT_HOURS", cls.timeout_hours)),
+            lease_seconds=int(os.getenv("MARKER_LEASE_SECONDS", cls.lease_seconds)),
+            heartbeat_seconds=int(os.getenv("MARKER_HEARTBEAT_SECONDS", cls.heartbeat_seconds)),
+            quota_gib=int(os.getenv("MARKER_STORAGE_QUOTA_GIB", cls.quota_gib)),
+            min_free_gib=int(os.getenv("MARKER_MIN_FREE_SPACE_GIB", cls.min_free_gib)),
+            bundle_mib=int(os.getenv("MARKER_MAX_BUNDLE_MIB", cls.bundle_mib)),
         )
 
     def __post_init__(self):
         if self.mode not in get_args(Mode) or self.retries < 0:
             raise ValueError("Invalid Marker default mode or retry count.")
-        if min(self.max_mib, self.max_pages, self.retention_hours, self.cleanup_seconds) < 1:
+        if min(self.max_mib, self.max_pages, self.retention_hours, self.cleanup_seconds,
+               self.max_active, self.upload_ttl, self.queue_ttl, self.failed_ttl, self.timeout_hours,
+               self.lease_seconds, self.heartbeat_seconds, self.quota_gib, self.bundle_mib) < 1:
             raise ValueError("Marker limits and timeouts must be positive.")
+        if self.min_free_gib < 0 or self.heartbeat_seconds * 2 >= self.lease_seconds:
+            raise ValueError("Free space must be nonnegative and lease must exceed two heartbeat intervals.")
         self.prefix()
 
     def prefix(self):
@@ -77,7 +104,7 @@ class Job:
     error: str = ""
 
 
-def extract_result(archive: Path, dest: Path, job: Job):
+def extract_result(archive: Path, dest: Path, job: Job, limit: int):
     """Accept only the fixed runner format. Never unpack user-supplied paths."""
     seen = set()
     total = 0
@@ -85,7 +112,7 @@ def extract_result(archive: Path, dest: Path, job: Job):
         for entry in bundle.infolist():
             name = entry.filename
             total += entry.file_size
-            if total > MAX_BUNDLE or len(seen) >= 20000 or name.casefold() in seen:
+            if total > limit or len(seen) >= 20000 or name.casefold() in seen:
                 raise ValueError("Invalid result size or duplicate entry.")
             seen.add(name.casefold())
             if name == "document.md":
@@ -130,18 +157,19 @@ class Queue:
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.jobs: dict[str, Job] = {}
         for path in self.state.glob("*.json"):
-            job = Job(**json.loads(path.read_text()))
-            if (path.stem != job.id or not re.fullmatch(r"[a-zA-Z0-9_-]{32}", job.id)
-                    or not job.folder or job.folder.startswith(".") or Path(job.folder).name != job.folder
-                    or Path(job.stem).name != job.stem):
-                raise ValueError("Invalid Marker queue record.")
+            try:
+                job = self.load(path)
+            except (ValueError, TypeError, RecursionError, OverflowError):
+                logging.exception("Quarantining invalid Marker record %s", path.name)
+                quarantine = self.state / "quarantine" / secrets.token_hex(12)
+                quarantine.mkdir(mode=0o700, parents=True)
+                pdf = path.with_suffix(".pdf")
+                if pdf.exists():
+                    pdf.rename(quarantine / pdf.name)
+                path.rename(quarantine / path.name)
+                continue
             self.jobs[job.id] = job
-            metadata = self.root / job.folder / "metadata.json"
-            if job.status == "running" and metadata.is_file():
-                # A crash after rename but before recording completion.
-                if json.loads(metadata.read_text()).get("document_id") == job.id:
-                    self.ready(job)
-            elif job.status in {"ready", "failed"}:
+            if job.status in {"ready", "failed"}:
                 self.pdf(job).unlink(missing_ok=True)
         for path in self.state.glob("*.pdf"):
             if path.stem not in self.jobs:
@@ -153,6 +181,34 @@ class Queue:
                 path.unlink()
         self.expire()
 
+    def load(self, path: Path) -> Job:
+        job = Job(**json.loads(path.read_text(encoding="utf-8")))
+        # Migrate jobs queued by the previous release without accepting the old CLI alias.
+        if job.mode == "quality":
+            job.mode = "vllm"
+        if (path.stem != job.id or not re.fullmatch(r"[a-zA-Z0-9_-]{32}", job.id)
+                or not isinstance(job.folder, str) or not job.folder or job.folder.startswith(".")
+                or Path(job.folder).name != job.folder or not isinstance(job.stem, str) or not job.stem
+                or Path(job.stem).name != job.stem or "\0" in job.folder + job.stem
+                or len(job.folder.encode()) > 255 or len(job.stem.encode()) > 150
+                or job.status not in {"uploaded", "queued", "running", "ready", "failed"}
+                or (job.mode not in get_args(Mode) and not (job.status == "uploaded" and job.mode == ""))
+                or type(job.attempts) is not int or job.attempts < 0
+                or not isinstance(job.error, str) or not isinstance(job.lease, str)
+                or (job.status == "running" and not re.fullmatch(r"[a-zA-Z0-9_-]{32}", job.lease))
+                or not math.isfinite(job.updated)):
+            raise ValueError("Invalid Marker queue record.")
+        metadata = self.root / job.folder / "metadata.json"
+        if job.status == "ready" and not metadata.is_file():
+            raise ValueError("Missing result metadata.")
+        if job.status in {"ready", "running"} and metadata.is_file():
+            data = json.loads(metadata.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("document_id") != job.id:
+                raise ValueError("Result ownership mismatch.")
+            if job.status == "running":
+                self.ready(job)
+        return job
+
     def pdf(self, job: Job) -> Path:
         return self.state / f"{job.id}.pdf"
 
@@ -163,7 +219,7 @@ class Queue:
         staged.replace(self.state / f"{job.id}.json")
         self.jobs[job.id] = job
 
-    def add(self, filename: str, source: Path) -> Job:
+    def add(self, filename: str, source: Path, mode: Mode | None = None) -> Job:
         name = Path(filename.replace("\\", "/")).stem
         stem = re.sub(r"[^\w .()-]", "_", name).strip(" .") or "document"
         stem = stem.encode()[:150].decode(errors="ignore").rstrip(" .")
@@ -174,7 +230,7 @@ class Queue:
         while folder.casefold() in reserved or (self.root / folder).exists():
             number += 1
             folder = f"{base}-{number}"
-        job = Job(secrets.token_urlsafe(24), stem, folder, time())
+        job = Job(secrets.token_urlsafe(24), stem, folder, time(), mode=mode or "")
         source.replace(self.pdf(job))
         try:
             self.save(job)
@@ -185,7 +241,7 @@ class Queue:
 
     def enqueue(self, job: Job, mode: Mode | None):
         if job.status == "uploaded":
-            job.mode = mode or self.settings.mode
+            job.mode = job.mode or mode or self.settings.mode
             job.status = "queued"
             self.save(job)
 
@@ -202,12 +258,14 @@ class Queue:
 
     def owns(self, job: Job, lease: str) -> bool:
         return (job.status == "running" and secrets.compare_digest(job.lease, lease)
-                and time() - job.updated < LEASE_SECONDS)
+                and time() - job.updated < self.settings.lease_seconds)
 
     def reap(self):
         for job in self.jobs.values():
-            if job.status == "running" and time() - job.updated >= LEASE_SECONDS:
+            if job.status == "running" and time() - job.updated >= self.settings.lease_seconds:
                 self.fail(job, "Atlas stopped responding.", True)
+            elif job.status == "queued" and time() - job.updated >= self.settings.queue_ttl * 3600:
+                self.fail(job, "Queue wait limit exceeded. Resubmit the PDF.", False)
 
     def fail(self, job: Job, message: str, retry: bool):
         job.lease = ""
@@ -230,7 +288,7 @@ class Queue:
             folder = self.root / job.folder
             if folder.is_dir():
                 metadata = json.loads((folder / "metadata.json").read_text())
-                if metadata.get("document_id") != job.id:
+                if not isinstance(metadata, dict) or metadata.get("document_id") != job.id:
                     raise ValueError("Result ownership mismatch.")
                 shutil.rmtree(folder)
         self.pdf(job).unlink(missing_ok=True)
@@ -239,12 +297,12 @@ class Queue:
 
     def expire(self):
         self.reap()
+        lifetimes = {"uploaded": self.settings.upload_ttl, "ready": self.settings.retention_hours,
+                     "failed": self.settings.failed_ttl}
         for job in list(self.jobs.values()):
             age = time() - job.updated
-            if job.status == "running":
-                continue
-            ttl = self.settings.retention_hours * 3600 if job.status == "ready" else 3600
-            if age >= ttl:
+            ttl = lifetimes.get(job.status)
+            if ttl is not None and age >= ttl * 3600:
                 try:
                     self.remove(job)
                 except (OSError, ValueError):

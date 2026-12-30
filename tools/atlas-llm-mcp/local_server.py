@@ -261,7 +261,7 @@ async def convert_pdf(
     """Convert a workspace PDF to Markdown and images. Optional mode overrides the Axis default.
 
     Give pdf_path on the first call. The default is a timestamped directory beside
-    the PDF. A custom output_path may be a directory or an exact .md path. If queued or running, give the returned document_id and output_path
+    the PDF. A custom output_path may be a directory or an exact .md path. If queued, running or interrupted, give the returned document_id and output_path
     on the next call. Choose an available output path inside the workspace.
     """
     client = MarkerClient.from_environment()
@@ -289,6 +289,9 @@ async def convert_pdf(
     receipt = {"status": result["status"], "document_id": document_id, "output_path": str(target)}
     if "mode" in result:
         receipt["mode"] = result["mode"]
+    if result["status"] == "interrupted":
+        receipt["error"] = "Request interrupted. Resume with document_id, output_path, workspace and mode."
+        receipt["workspace"] = str(root)
     if result["status"] != "ready":
         return receipt
     if target.exists():
@@ -302,7 +305,8 @@ async def convert_pdf(
                 receipt["output_path"] = str(saved)
                 return receipt
         except (httpx.HTTPError, OSError, BadZipFile, ValueError) as exc:
-            raise ValueError(f"Could not save bundle. Retry with document_id {document_id} and an available output path.") from exc
+            raise ValueError(f"Could not save bundle. Retry with document_id {document_id}, "
+                             f"output_path {target} or another available path, and workspace {root}.") from exc
 
     # Older Axis endpoints provide only a Markdown download.
     if target.suffix.lower() != ".md":
@@ -325,7 +329,7 @@ async def convert_pdf(
 
 
 @mcp.prompt(name="atlas-convert-pdf")
-def atlas_convert_pdf_prompt(pdf_path: str = "", output_path: str = "", mode: str = "") -> str:
+def atlas_convert_pdf_prompt(pdf_path: str = "", mode: str = "", output_path: str = "") -> str:
     """Show usage with no PDF or --help, or convert a workspace PDF through Atlas."""
     instructions = files("atlas_mcp_skills").joinpath("atlas-convert-pdf", "SKILL.md").read_text(encoding="utf-8")
     # Use the same user-facing reference as the installed slash command.

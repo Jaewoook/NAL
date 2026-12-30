@@ -6,7 +6,7 @@ import asyncio
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -15,7 +15,27 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-Mode = Literal["quality", "balanced", "fast", "auto"]
+from marker_bundle import bundle_limit
+
+Mode = Literal["vllm", "balanced", "fast", "no_ocr", "auto", "indra", "surya", "accurate"]
+
+
+def check_response(response: httpx.Response):
+    if response.is_success:
+        return
+    detail = {
+        413: "PDF exceeds the upload limit.",
+        429: "Conversion queue is full. Try again later.",
+        503: "Marker runner unavailable. Try again shortly.",
+        507: "Axis storage capacity exceeded.",
+    }.get(response.status_code, response.reason_phrase)
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and isinstance(payload.get("error"), str):
+        detail = payload["error"]
+    raise ValueError(f"Marker HTTP {response.status_code}: {detail}")
 
 
 @dataclass(frozen=True)
@@ -65,16 +85,28 @@ class MarkerClient:
             if pdf_path is not None:
                 if pdf_path.suffix.lower() != ".pdf" or not pdf_path.is_file():
                     raise ValueError("Select an existing .pdf file.")
-                response = await client.post(
-                    self.url.removesuffix("/mcp") + "/documents",
-                    content=_pdf_chunks(pdf_path),
-                    headers={"Content-Type": "application/pdf", "X-PDF-Name": quote(pdf_path.name)},
-                    timeout=300,
-                )
-                if response.status_code in {413, 415, 422, 429}:
-                    raise ValueError(response.json()["error"])
-                response.raise_for_status()
-                document_id = response.json()["document_id"]
+                documents = self.url.removesuffix("/mcp") + "/documents"
+                size = pdf_path.stat().st_size
+                headers = {"Content-Type": "application/pdf", "X-PDF-Name": quote(pdf_path.name),
+                           "Content-Length": str(size)}
+                info = await client.get(documents + "/capabilities")
+                if info.status_code not in {404, 405}:  # Older Markdown-only endpoints
+                    check_response(info)
+                    caps = info.json()
+                    mode = mode or caps["default_mode"]
+                    if mode not in get_args(Mode) or mode not in caps["modes"]:
+                        choices = ", ".join(caps["modes"])
+                        raise ValueError(f"Marker {caps['version']} cannot run {mode}. "
+                                         f"Available modes: {choices}. No PDF uploaded.")
+                    if size > caps["max_bytes"]:
+                        raise ValueError(f"PDF exceeds {caps['max_bytes'] // 1024**2} MiB. No PDF uploaded.")
+                    headers["X-Marker-Mode"] = mode
+                response = await client.post(documents, content=_pdf_chunks(pdf_path), headers=headers, timeout=300)
+                check_response(response)
+                submission = response.json()
+                document_id = submission["document_id"]
+            else:
+                submission = {"document_id": document_id}
 
             try:
                 async with streamable_http_client(self.url, http_client=client) as (read, write, _):
@@ -94,17 +126,26 @@ class MarkerClient:
                             if asyncio.get_running_loop().time() >= deadline:
                                 return data
                             await asyncio.sleep(1)
-            except Exception as exc:
-                raise ValueError(f"Marker MCP request failed. Retry with document_id {document_id}.") from exc
+            except Exception:
+                # The upload succeeded. Return a resumable receipt even if the first
+                # MCP request failed before Axis could enqueue the document.
+                receipt = {**submission, "status": "interrupted",
+                           "error": "Marker MCP request interrupted. Resume using this document_id."}
+                if mode:
+                    receipt["mode"] = mode
+                return receipt
 
     async def download_bundle(self, document_id: str, archive: Path) -> None:
         url = self.url.removesuffix("/mcp") + f"/documents/{document_id}/bundle"
         async with httpx.AsyncClient(trust_env=False, timeout=300) as client:
             async with client.stream("GET", url, headers={"Authorization": f"Bearer {self.token}"}) as response:
                 response.raise_for_status()
+                limit = bundle_limit()
+                # Reserve ZIP headers for up to 20,000 entries and DEFLATE overhead.
+                wire_limit = limit + limit // 50 + 16 * 1024**2
                 with archive.open("xb") as output:
                     async for chunk in response.aiter_bytes(256 * 1024):
-                        if output.tell() + len(chunk) > 2 * 1024**3:
+                        if output.tell() + len(chunk) > wire_limit:
                             raise ValueError("Conversion archive exceeds the download limit.")
                         output.write(chunk)
 
@@ -141,7 +182,7 @@ async def convert_pdf(
 ) -> dict[str, Any]:
     """Convert a user-selected local PDF to Markdown through Marker MCP on Axis.
 
-    Give the absolute PDF path on the first call. If queued or running, call
+    Give the absolute PDF path on the first call. If queued, running or interrupted, call
     again with its document_id. For more Markdown, pass next_offset as offset.
     """
     client = MarkerClient.from_environment()

@@ -21,7 +21,7 @@ Status reports the model once it loads. Use the error log at `~/Library/Logs/sur
 
 ## Native CLI check
 
-The runner sets the MLX URL and disables automatic startup inside Marker. It sets `SURYA_GUIDED_LAYOUT=false` for the installed MLX backend. To test a scanned PDF manually, start Surya and wait for status to show the loaded model. Stop the service afterward.
+The runner tracks ownership using `.marker-runner-owned` in the data directory. Startup recovery and idle shutdown only unload a service started by the runner. Manually started instances require manual shutdown. The runner sets the MLX URL and disables automatic startup inside Marker. It sets `SURYA_GUIDED_LAYOUT=false` for the installed MLX backend. To test a scanned PDF manually, start Surya and wait for status to show the loaded model. Stop the service afterward.
 
 ```sh
 SURYA_INFERENCE_BACKEND=mlx \

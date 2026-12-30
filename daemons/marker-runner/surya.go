@@ -13,6 +13,7 @@ import (
 
 // One shared MLX process. Hold the lock through startup so only one bootstrap runs.
 type surya struct {
+	cleanup func(context.Context) error
 	mu      sync.Mutex
 	users   int
 	script  string
@@ -20,6 +21,14 @@ type surya struct {
 	idle    time.Duration
 	timer   *time.Timer
 	running bool
+}
+
+// Recover only helpers and launchd jobs owned by this runner after a crash.
+func (s *surya) reconcile() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running = true
+	s.stop()
 }
 
 func (s *surya) healthy(ctx context.Context) bool {
@@ -47,11 +56,11 @@ func (s *surya) acquire(ctx context.Context) error {
 	if !s.running || !s.healthy(ctx) {
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
-		if err := exec.CommandContext(ctx, s.script, "start").Run(); err != nil {
+		s.running = true
+		if err := exec.CommandContext(ctx, s.script, "runner-start").Run(); err != nil {
 			s.scheduleStop()
 			return err
 		}
-		s.running = true
 		for !s.healthy(ctx) {
 			select {
 			case <-ctx.Done():
@@ -97,7 +106,11 @@ func (s *surya) stop() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := exec.CommandContext(ctx, s.script, "stop").Run(); err != nil {
+	err := exec.CommandContext(ctx, s.script, "runner-stop").Run()
+	if s.cleanup != nil {
+		err = errors.Join(err, s.cleanup(ctx))
+	}
+	if err != nil {
 		log.Printf("Surya shutdown failed: %v", err)
 		s.scheduleStop()
 		return

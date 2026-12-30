@@ -368,6 +368,8 @@ class AgentToolsTest(unittest.TestCase):
     def test_pdf_prompt_preserves_request_and_validates_mode(self) -> None:
         request = {"pdf_path": "papers/연구 paper.pdf", "mode": "balanced", "output_path": "notes/new folder"}
         prompt = local_server.atlas_convert_pdf_prompt(**request)
+        self.assertEqual(local_server.atlas_convert_pdf_prompt(request["pdf_path"], "balanced",
+                                                              request["output_path"]), prompt)
         self.assertEqual(json.loads(prompt.splitlines()[-1]), request)
         self.assertIn("Before uploading", prompt)
         self.assertIn("ask before", prompt)
@@ -404,6 +406,41 @@ class AgentToolsTest(unittest.TestCase):
             client.delete_document.assert_awaited_once_with(document_id)
             with self.assertRaisesRegex(ValueError, "Output already exists"):
                 asyncio.run(local_server.convert_pdf("scan.pdf", "scan.md", workspace=str(workspace)))
+
+    def test_native_mode_preflight_and_proxy_errors(self):
+        client = agent.MarkerClient("http://test/mcp", "fixture")
+        caps = {"version": "2.1.0", "modes": ["balanced", "fast"], "default_mode": "vllm", "max_bytes": 1024}
+        with tempfile.TemporaryDirectory() as tmp, patch("marker_client.httpx.AsyncClient") as factory:
+            path = Path(tmp) / "scan.pdf"
+            path.write_bytes(b"%PDF-fixture")
+            http = factory.return_value.__aenter__.return_value
+            http.get.return_value = httpx.Response(200, json=caps)
+            with self.assertRaisesRegex(ValueError, "balanced, fast"):
+                asyncio.run(client.convert_pdf(pdf_path=path))
+            http.post.assert_not_awaited()
+            http.post.return_value = httpx.Response(413, text="<html>Request too large</html>")
+            with self.assertRaisesRegex(ValueError, "413.*upload limit"):
+                asyncio.run(client.convert_pdf(pdf_path=path, mode="fast"))
+
+    def test_interrupted_submission_keeps_receipt(self):
+        client = agent.MarkerClient("http://test/mcp", "fixture")
+        caps = {"version": "2.2.1", "modes": ["balanced", "vllm"], "default_mode": "vllm", "max_bytes": 1024}
+        with tempfile.TemporaryDirectory() as tmp, patch("marker_client.httpx.AsyncClient") as factory, patch(
+            "marker_client.streamable_http_client", side_effect=ConnectionError
+        ), patch.object(agent.MarkerClient, "from_environment", return_value=client):
+            root = Path(tmp).resolve()
+            (root / "scan.pdf").write_bytes(b"%PDF-fixture")
+            http = factory.return_value.__aenter__.return_value
+            http.get.return_value = httpx.Response(200, json=caps)
+            http.post.return_value = httpx.Response(201, json={"document_id": "a"*32, "folder": "timestamp-scan"})
+            for target in ("", "dest.md"):
+                result = asyncio.run(local_server.convert_pdf("scan.pdf", target, str(root), mode="balanced"))
+                self.assertEqual(http.post.await_args.kwargs["headers"]["X-Marker-Mode"], "balanced")
+                self.assertEqual(result["status"], "interrupted")
+                self.assertEqual(result["output_path"], str(root / (target or "timestamp-scan")))
+                self.assertEqual(result["mode"], "balanced")
+                self.assertEqual(result["workspace"], str(root))
+                self.assertEqual(result["document_id"], "a"*32)
 
     def test_image_encoding_validation_and_build_user_content(self) -> None:
         tiny_png = (

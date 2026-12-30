@@ -562,14 +562,18 @@ def build_tool_schemas(
                     "name": "convert_pdf",
                     "description": (
                         "Convert a workspace PDF to Markdown through Marker MCP on Axis. Give path on the first call. "
-                        "If queued or running, call again with document_id. To read more, use next_offset as offset."
+                        "If queued, running or interrupted, call again with document_id and the original mode. To read more, use next_offset as offset."
                     ),
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "path": {"type": "string", "description": "Path to a .pdf within the workspace."},
                             "mode": {"type": "string", "enum": list(get_args(Mode)),
-                                     "description": "Optional first-call override. Quality uses full-page vision OCR."},
+                                     "description": (
+                                         "Native Marker modes include vllm/surya/accurate for quality, balanced "
+                                         "for adaptive OCR, fast/indra for speed, no_ocr for text only "
+                                         "and auto for device defaults."
+                                     )},
                             "document_id": {"type": "string", "description": "ID from a previous conversion call."},
                             "offset": {"type": "integer", "minimum": 0},
                         },

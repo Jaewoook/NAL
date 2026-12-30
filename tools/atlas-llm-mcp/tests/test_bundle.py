@@ -1,4 +1,5 @@
 import asyncio
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -54,4 +55,14 @@ class BundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bundle path"):
             publish(archive, self.folder, "scan.md", self.root / self.folder)
         self.assertFalse((self.root / "outside.jpg").exists())
+        self.assertFalse((self.root / self.folder).exists())
+
+    def test_configured_extraction_limit(self):
+        archive = self.root / "test.zip"
+        with ZipFile(archive, "w") as output:
+            output.writestr(f"{self.folder}/scan.md", b"x" * (1024**2 + 1))
+            output.writestr(f"{self.folder}/metadata.json", "{}")
+        with patch.dict(os.environ, MARKER_MAX_BUNDLE_MIB="1"):
+            with self.assertRaisesRegex(ValueError, "Oversized"):
+                publish(archive, self.folder, "scan.md", self.root / self.folder)
         self.assertFalse((self.root / self.folder).exists())
