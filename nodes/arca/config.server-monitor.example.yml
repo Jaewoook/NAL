@@ -6,7 +6,7 @@
 #   install -m 600 nodes/arca/config.server-monitor.example.yml daemons/server-monitor/config.yml
 
 server:
-  name: "arca"
+  name: "Arca"
   check_interval_seconds: 5
 
 cpu:
@@ -65,6 +65,16 @@ heartbeat:
 digest:
   enabled: false
   interval_hours: 24
+
+# Opt-in authenticated HTTP /metrics server for peer queries from Axis
+# (e.g. `/server-monitor` Slack slash commands). Restrict TCP 9109 in DSM
+# Firewall to Axis (192.168.0.2) only before binding on a LAN address.
+metrics_api:
+  enabled: false
+  # Set to "0.0.0.0:9109" or "<arca-lan-ip>:9109" when enabled for Axis polling
+  listen_addr: "127.0.0.1:9109"
+  # Required when enabled; generate a random >= 32-char bearer token matching Axis's peers entry
+  auth_token: ""
 
 logging:
   enabled: true
