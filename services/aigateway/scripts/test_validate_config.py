@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,11 +18,17 @@ REPO_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.yaml"
 
 
 def load_validator_module():
-    loader = importlib.machinery.SourceFileLoader("validate_config", str(SCRIPT_PATH))
-    spec = importlib.util.spec_from_loader("validate_config", loader)
+    module_name = "validate_config"
+    loader = importlib.machinery.SourceFileLoader(module_name, str(SCRIPT_PATH))
+    spec = importlib.util.spec_from_loader(module_name, loader)
     assert spec is not None
     module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    sys.modules[module_name] = module
+    try:
+        loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 

@@ -272,12 +272,18 @@ def load_validator(script_path: Path) -> Any:
     """Dynamically load services/aigateway/scripts/validate-config.py."""
     if not script_path.is_file():
         raise RuntimeError(f"Validator script not found: {script_path}")
-    loader = importlib.machinery.SourceFileLoader("aigateway_validate_config", str(script_path))
-    spec = importlib.util.spec_from_loader("aigateway_validate_config", loader)
+    module_name = "aigateway_validate_config"
+    loader = importlib.machinery.SourceFileLoader(module_name, str(script_path))
+    spec = importlib.util.spec_from_loader(module_name, loader)
     if spec is None:
         raise RuntimeError(f"Unable to build module spec for {script_path}")
     module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    sys.modules[module_name] = module
+    try:
+        loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 
