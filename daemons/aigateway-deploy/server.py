@@ -64,6 +64,29 @@ SIGNATURE_RE = re.compile(r"^sha256=([0-9a-f]{64})$")
 SENSITIVE_LOG_RE = re.compile(
     r"(?i)(authorization:\s*bearer\s+[^\s\"']+|x-api-key:\s*[^\s\"']+|sk-[A-Za-z0-9_-]{8,}|postgresql://[^\s\"']+|postgres://[^\s\"']+)"
 )
+OMLX_DOCKER_MODES = {"auto", "always", "never"}
+DOCKER_OMLX_FETCH_SCRIPT = (
+    "import json, os, urllib.request; "
+    "url = os.environ['OMLX_CHECK_URL']; "
+    "key = os.environ.get('OMLX_CHECK_KEY', ''); "
+    "hdrs = {'Accept': 'application/json'}; "
+    "hdrs.update({'Authorization': 'Bearer ' + key} if key else {}); "
+    "req = urllib.request.Request(url, headers=hdrs, method='GET'); "
+    "resp = urllib.request.urlopen(req, timeout=10); "
+    "payload = json.loads(resp.read().decode('utf-8', errors='replace')); "
+    "data = payload.get('data') if isinstance(payload, dict) else None; "
+    "assert isinstance(data, list), 'oMLX response missing data list'; "
+    "print(json.dumps(sorted({item['id'].strip() for item in data if isinstance(item, dict) and isinstance(item.get('id'), str) and item['id'].strip()})))"
+)
+
+
+def is_local_network_block_error(message: str) -> bool:
+    """Detect macOS 15+ LaunchAgent Local Network privacy blocks (Errno 65)."""
+    lowered = message.lower()
+    return any(
+        needle in lowered
+        for needle in ("errno 65", "no route to host", "ehostunreach", "host is unreachable")
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -86,6 +109,7 @@ class DeployConfig:
     omlx_api_base: str
     omlx_api_key: str
     require_omlx_check: bool
+    omlx_check_via_docker: str
     health_timeout_seconds: int
     health_poll_interval_seconds: float
     replay_window_seconds: int
@@ -149,6 +173,12 @@ class DeployConfig:
                 "(e.g. http://192.168.0.4:8000/v1)"
             )
 
+        omlx_via_docker = (source.get("OMLX_CHECK_VIA_DOCKER") or "auto").strip().lower()
+        if omlx_via_docker not in OMLX_DOCKER_MODES:
+            raise ValueError(
+                f"Invalid OMLX_CHECK_VIA_DOCKER {omlx_via_docker!r}; expected one of {sorted(OMLX_DOCKER_MODES)}"
+            )
+
         health_timeout = int((source.get("HEALTH_TIMEOUT_SECONDS") or "").strip() or "90")
         health_poll = float((source.get("HEALTH_POLL_INTERVAL_SECONDS") or "").strip() or "2")
         replay_window = int((source.get("REPLAY_WINDOW_SECONDS") or "").strip() or "300")
@@ -182,6 +212,7 @@ class DeployConfig:
             omlx_api_base=omlx_api_base,
             omlx_api_key=(source.get("OMLX_API_KEY") or "omlx-local").strip(),
             require_omlx_check=require_omlx_check,
+            omlx_check_via_docker=omlx_via_docker,
             health_timeout_seconds=health_timeout,
             health_poll_interval_seconds=health_poll,
             replay_window_seconds=replay_window,
@@ -577,6 +608,63 @@ class DeployManager:
         combined = (proc.stderr or "") + ("\n" + proc.stdout if proc.stdout else "")
         return redact_text(combined.strip())[-2000:]
 
+    def _fetch_omlx_models_via_docker(self, omlx_url: str, api_key: str) -> list[str]:
+        """Query Atlas oMLX /v1/models from inside the running aigateway container.
+
+        Used as an automatic fallback on macOS 15+ where LaunchAgents can hit
+        Local Network privacy blocks (Errno 65: No route to host) to RFC1918
+        LAN addresses while OrbStack containers already have authorized LAN access.
+        """
+        endpoint = self.validator.normalize_omlx_models_url(omlx_url)
+        proc = self._run_docker(
+            [
+                "exec",
+                "-e",
+                f"OMLX_CHECK_URL={endpoint}",
+                "-e",
+                f"OMLX_CHECK_KEY={api_key}",
+                self.config.container_name,
+                "python3",
+                "-c",
+                DOCKER_OMLX_FETCH_SCRIPT,
+            ],
+            timeout=20,
+        )
+        if proc.returncode != 0:
+            detail = redact_text((proc.stderr or proc.stdout).strip())
+            raise RuntimeError(
+                f"Failed to reach oMLX endpoint {endpoint} via container "
+                f"{self.config.container_name!r} (exit {proc.returncode}): {detail}"
+            )
+        try:
+            parsed = json.loads(proc.stdout.strip())
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                f"Container oMLX probe for {endpoint} returned invalid JSON: {exc}"
+            ) from exc
+        if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
+            raise RuntimeError(f"Container oMLX probe for {endpoint} returned invalid model list")
+        return sorted(set(parsed))
+
+    def fetch_omlx_models(self, omlx_url: str) -> list[str]:
+        """Fetch Atlas oMLX model IDs directly, falling back to container network on Errno 65."""
+        mode = self.config.omlx_check_via_docker
+        if mode == "always":
+            return self._fetch_omlx_models_via_docker(omlx_url, self.config.omlx_api_key)
+        try:
+            return self.validator.fetch_omlx_models(
+                omlx_url, api_key=self.config.omlx_api_key, timeout=10.0
+            )
+        except RuntimeError as exc:
+            if mode == "auto" and is_local_network_block_error(str(exc)):
+                LOGGER.info(
+                    "Direct oMLX check hit macOS local network block (%s); retrying via container '%s'",
+                    exc,
+                    self.config.container_name,
+                )
+                return self._fetch_omlx_models_via_docker(omlx_url, self.config.omlx_api_key)
+            raise
+
     def _http_get(
         self, url: str, *, headers: dict[str, str] | None = None, timeout: float = 5.0
     ) -> tuple[int, str]:
@@ -850,11 +938,26 @@ class DeployManager:
                 )
                 validation = self.validator.validate_config_file(
                     candidate_tmp,
-                    omlx_url=omlx_url,
-                    omlx_api_key=self.config.omlx_api_key,
+                    omlx_url=None,
                 )
             finally:
                 candidate_tmp.unlink(missing_ok=True)
+
+            if validation.get("ok") and omlx_url:
+                validation["omlx_checked"] = True
+                try:
+                    available_models = self.fetch_omlx_models(omlx_url)
+                except RuntimeError as exc:
+                    validation["errors"].append(str(exc))
+                    validation["ok"] = False
+                else:
+                    validation["omlx_available_models"] = available_models
+                    omlx_errors = self.validator.validate_omlx_models(
+                        validation.get("models") or [], available_models
+                    )
+                    if omlx_errors:
+                        validation["errors"].extend(omlx_errors)
+                        validation["ok"] = False
 
             if not validation.get("ok"):
                 errors = list(validation.get("errors") or ["Validation failed"])

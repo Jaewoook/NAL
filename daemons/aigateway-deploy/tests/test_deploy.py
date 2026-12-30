@@ -149,20 +149,8 @@ class FakeDeployManager(deploy_server.DeployManager):
         self.recreate_results = list(recreate_results or [])
         self.recreate_calls = 0
 
-        class StubValidator:
-            @staticmethod
-            def validate_config_file(path: Path, **vkwargs: Any) -> dict[str, Any]:
-                omlx_url = vkwargs.pop("omlx_url", None)
-                res = validator.validate_config_file(path, omlx_url=None)
-                if omlx_url and res["ok"]:
-                    res["omlx_checked"] = True
-                    res["omlx_available_models"] = list(omlx_models)
-                    omlx_errs = validator.validate_omlx_models(res["models"], omlx_models)
-                    res["errors"].extend(omlx_errs)
-                    res["ok"] = len(res["errors"]) == 0
-                return res
-
-        self.validator = StubValidator()
+    def fetch_omlx_models(self, omlx_url: str) -> list[str]:
+        return list(self.omlx_models)
 
     def recreate_gateway(self) -> tuple[bool, str]:
         self.recreate_calls += 1
@@ -672,6 +660,66 @@ class DeployServerTest(unittest.TestCase):
             io.BytesIO(b"0\r\n\r\n"),
         )
         self.assertEqual(err_code, 400)
+
+    def test_omlx_docker_fallback_on_macos_errno_65(self) -> None:
+        cfg = self.make_config()
+        mgr = deploy_server.DeployManager(cfg, validator_module=validator)
+        errno65_err = RuntimeError(
+            "Failed to reach oMLX endpoint http://192.168.0.4:8000/v1/models: "
+            "<urlopen error [Errno 65] No route to host>"
+        )
+        docker_ok = subprocess.CompletedProcess(
+            args=["docker"],
+            returncode=0,
+            stdout='["GLM-5.3-Flash-oQ2e-mtp", "Muse-Glimmer-1.5-30B-oQ4e"]\n',
+            stderr="",
+        )
+
+        # mode=auto falls back to docker exec on Errno 65
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=errno65_err),
+            mock.patch.object(mgr, "_run_docker", return_value=docker_ok) as docker_mock,
+        ):
+            models = mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            self.assertEqual(models, ["GLM-5.3-Flash-oQ2e-mtp", "Muse-Glimmer-1.5-30B-oQ4e"])
+            docker_mock.assert_called_once()
+
+        # Non-local-network error (e.g. HTTP 401) must NOT retry via docker
+        auth_err = RuntimeError("oMLX endpoint http://192.168.0.4:8000/v1/models returned HTTP 401")
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=auth_err),
+            mock.patch.object(mgr, "_run_docker") as docker_mock,
+        ):
+            with self.assertRaises(RuntimeError):
+                mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            docker_mock.assert_not_called()
+
+        # mode=never disables fallback even on Errno 65
+        never_cfg = deploy_server.DeployConfig(
+            **{**deploy_server.dataclasses.asdict(cfg), "omlx_check_via_docker": "never"}
+        )
+        never_mgr = deploy_server.DeployManager(never_cfg, validator_module=validator)
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=errno65_err),
+            mock.patch.object(never_mgr, "_run_docker") as docker_mock,
+        ):
+            with self.assertRaises(RuntimeError):
+                never_mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            docker_mock.assert_not_called()
+
+        # mode=always uses docker directly without calling direct HTTP
+        always_cfg = deploy_server.DeployConfig(
+            **{**deploy_server.dataclasses.asdict(cfg), "omlx_check_via_docker": "always"}
+        )
+        always_mgr = deploy_server.DeployManager(always_cfg, validator_module=validator)
+        with (
+            mock.patch.object(validator, "fetch_omlx_models") as direct_mock,
+            mock.patch.object(always_mgr, "_run_docker", return_value=docker_ok) as docker_mock,
+        ):
+            models = always_mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            self.assertEqual(models, ["GLM-5.3-Flash-oQ2e-mtp", "Muse-Glimmer-1.5-30B-oQ4e"])
+            direct_mock.assert_not_called()
+            docker_mock.assert_called_once()
 
 
 if __name__ == "__main__":
