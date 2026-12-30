@@ -40,7 +40,201 @@ class BundleTest(unittest.TestCase):
         path = Path(saved["output_path"])
         self.assertEqual(path.read_text(), "![graph](images/image.jpg)")
         self.assertEqual((path.parent / "images/image.jpg").read_bytes(), b"fixture")
-        client.delete_document.assert_not_awaited()
+
+    def test_pure_mcp_chunked_download_retries_and_verifies_sha256(self):
+        import base64
+        import hashlib
+        from types import SimpleNamespace
+        import marker_client
+
+        raw_archive = self.root / "source.zip"
+        self.write_bundle(raw_archive)
+        payload = raw_archive.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        mid = len(payload) // 2
+        attempts = {"chunk1": 0}
+
+        class _FakeSession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return None
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self):
+                return SimpleNamespace(tools=[SimpleNamespace(name="marker-download_bundle_chunk")])
+
+            async def call_tool(self, name: str, args: dict):
+                self.assertEqual_name = name
+                offset = args["offset"]
+                if offset == 0:
+                    piece = payload[:mid]
+                    return SimpleNamespace(
+                        isError=False,
+                        structuredContent={
+                            "status": "ok",
+                            "offset": 0,
+                            "next_offset": mid,
+                            "total_bytes": len(payload),
+                            "sha256": digest,
+                            "eof": False,
+                            "data_base64": base64.b64encode(piece).decode("ascii"),
+                        },
+                        content=[],
+                    )
+                attempts["chunk1"] += 1
+                if attempts["chunk1"] == 1:
+                    raise ConnectionError("transient drop")
+                piece = payload[mid:]
+                return SimpleNamespace(
+                    isError=False,
+                    structuredContent={
+                        "status": "ok",
+                        "offset": mid,
+                        "next_offset": None,
+                        "total_bytes": len(payload),
+                        "sha256": digest,
+                        "eof": True,
+                        "data_base64": base64.b64encode(piece).decode("ascii"),
+                    },
+                    content=[],
+                )
+
+        class _FakeTransport:
+            def __init__(self, fail_exit: bool = False):
+                self.fail_exit = fail_exit
+                self.broken = False
+
+            async def __aenter__(self):
+                return (None, None, None)
+
+            async def __aexit__(self, exc_type, _exc, _tb):
+                # Simulate anyio TaskGroup raising ExceptionGroup during teardown after a transport drop.
+                if self.fail_exit and exc_type is not None:
+                    raise ExceptionGroup("tg", [ConnectionError("teardown error")])
+                return None
+
+        dest = self.root / "downloaded.zip"
+        client = marker_client.MarkerClient("https://aigateway.jaewook.dev/marker/mcp", "sk-test")
+        with patch(
+            "marker_client.streamable_http_client", side_effect=lambda *_a, **_kw: _FakeTransport(fail_exit=True)
+        ), patch("marker_client.ClientSession", side_effect=lambda *_a, **_kw: _FakeSession()), patch(
+            "marker_client.asyncio.sleep", new_callable=AsyncMock
+        ):
+            asyncio.run(client.download_bundle("a" * 32, dest))
+
+        self.assertEqual(attempts["chunk1"], 2)
+        self.assertEqual(dest.read_bytes(), payload)
+
+        # Also test multi-chunk upload reconnect + SHA-256 preservation when chunk 2 fails on attempt 1.
+        pdf = b"%PDF-1.7\n" + b"chunk-body\n" * 10
+        pdf_path = self.root / "retry.pdf"
+        pdf_path.write_bytes(pdf)
+        expected_pdf_sha = hashlib.sha256(pdf).hexdigest()
+        upload_state = {"received": bytearray(), "chunk2_fails": 0, "final_sha": ""}
+
+        class _UploadSession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return None
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self):
+                names = ("marker-get_capabilities", "marker-begin_pdf_upload", "marker-upload_pdf_chunk")
+                return SimpleNamespace(tools=[SimpleNamespace(name=n) for n in names])
+
+            async def call_tool(self, name: str, args: dict):
+                if name == "marker-get_capabilities":
+                    return SimpleNamespace(
+                        isError=False,
+                        structuredContent={
+                            "status": "ok",
+                            "version": "2.2.1",
+                            "modes": ["vllm"],
+                            "default_mode": "vllm",
+                            "max_bytes": 1024 * 1024,
+                            "chunk_bytes": 40,
+                        },
+                        content=[],
+                    )
+                if name == "marker-begin_pdf_upload":
+                    return SimpleNamespace(
+                        isError=False,
+                        structuredContent={
+                            "status": "uploading",
+                            "document_id": "b" * 32,
+                            "folder": self.folder,
+                            "mode": "vllm",
+                            "chunk_bytes": 40,
+                        },
+                        content=[],
+                    )
+                if name == "marker-upload_pdf_chunk":
+                    if args["offset"] == 40 and upload_state["chunk2_fails"] == 0:
+                        upload_state["chunk2_fails"] += 1
+                        raise ConnectionError("chunk 2 dropped")
+                    raw = base64.b64decode(args["data_base64"], validate=True)
+                    if args["offset"] == len(upload_state["received"]):
+                        upload_state["received"].extend(raw)
+                    if args.get("finalize"):
+                        upload_state["final_sha"] = args.get("sha256", "")
+                        return SimpleNamespace(
+                            isError=False,
+                            structuredContent={"status": "uploaded", "document_id": "b" * 32, "folder": self.folder},
+                            content=[],
+                        )
+                    return SimpleNamespace(
+                        isError=False,
+                        structuredContent={"status": "uploading", "next_offset": len(upload_state["received"])},
+                        content=[],
+                    )
+                raise AssertionError(name)
+
+        upload_session_cls = _UploadSession
+        upload_session_cls.folder = self.folder
+        with patch(
+            "marker_client.streamable_http_client", side_effect=lambda *_a, **_kw: _FakeTransport(fail_exit=True)
+        ), patch("marker_client.ClientSession", side_effect=lambda *_a, **_kw: upload_session_cls()), patch(
+            "marker_client.asyncio.sleep", new_callable=AsyncMock
+        ):
+            sub, chosen = asyncio.run(client._upload_pdf(pdf_path, "vllm"))
+        self.assertEqual(sub["document_id"], "b" * 32)
+        self.assertEqual(chosen, "vllm")
+        self.assertEqual(bytes(upload_state["received"]), pdf)
+        self.assertEqual(upload_state["final_sha"], expected_pdf_sha)
+        self.assertEqual(upload_state["chunk2_fails"], 1)
+
+        # Corrupted checksum must fail loudly
+        bad_dest = self.root / "corrupt.zip"
+
+        class _CorruptSession(_FakeSession):
+            async def call_tool(self, _name: str, _args: dict):
+                return SimpleNamespace(
+                    isError=False,
+                    structuredContent={
+                        "status": "ok",
+                        "offset": 0,
+                        "next_offset": None,
+                        "total_bytes": len(payload),
+                        "sha256": "0" * 64,
+                        "eof": True,
+                        "data_base64": base64.b64encode(payload).decode("ascii"),
+                    },
+                    content=[],
+                )
+
+        with patch("marker_client.streamable_http_client", return_value=_FakeTransport()), patch(
+            "marker_client.ClientSession", return_value=_CorruptSession()
+        ):
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                asyncio.run(client.download_bundle("a" * 32, bad_dest))
 
     def test_custom_markdown_path(self):
         archive = self.root / "result.zip"

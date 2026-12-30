@@ -184,7 +184,7 @@ Start, stop, or restart one or more services with:
       <td>AI Gateway</td>
       <td align="center">Service</td>
       <td align="center"><a href="https://aigateway.jaewook.dev">https://aigateway.jaewook.dev</a></td>
-      <td>Centralized LiteLLM inference proxy, OpenAI/Anthropic protocol translator, and SSO API key portal (<a href="./services/aigateway"><code>services/aigateway</code></a>)</td>
+      <td>Centralized LiteLLM LLM &amp; unified MCP gateway (<code>/v1</code>, <code>/mcp</code>, <code>/&lt;alias&gt;/mcp</code>), OpenAI/Anthropic protocol translator, and SSO API key portal (<a href="./services/aigateway"><code>services/aigateway</code></a>)</td>
       <td>Stable</td>
     </tr>
     <tr>
@@ -204,8 +204,8 @@ Start, stop, or restart one or more services with:
     <tr>
       <td>Marker MCP</td>
       <td align="center">Service</td>
-      <td align="center"><code>127.0.0.1:8766/mcp</code> on Axis</td>
-      <td>PDF-to-Markdown MCP endpoint on Axis with the <a href="./daemons/marker-runner">outbound Atlas runner</a> (<a href="./services/marker-mcp"><code>services/marker-mcp</code></a>)</td>
+      <td align="center"><code>https://aigateway.jaewook.dev/marker/mcp</code> (via AI Gateway)</td>
+      <td>Internal Pure MCP PDF-to-Markdown service on Axis (<code>172.22.0.16:8766/mcp</code> on <code>nginx_network</code>) with the <a href="./daemons/marker-runner">outbound Atlas runner</a> (<a href="./services/marker-mcp"><code>services/marker-mcp</code></a>)</td>
       <td>Experimental</td>
     </tr>
     <tr>

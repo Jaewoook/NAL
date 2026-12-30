@@ -10,10 +10,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from contextlib import suppress
 from importlib.resources import files
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 from typing import Any, get_args
 from zipfile import BadZipFile
 
@@ -266,7 +265,7 @@ async def convert_pdf(
     """
     client = MarkerClient.from_environment()
     if client is None:
-        raise ValueError("Configure the Marker token in the atlas-llm MCP environment.")
+        raise ValueError("Configure ATLAS_API_KEY (or MARKER_MCP_TOKEN) in the atlas-llm MCP environment.")
     root = Path(workspace or DEFAULT_WORKSPACE or os.getcwd()).expanduser().resolve()
     if not root.is_dir():
         raise ValueError("Workspace directory does not exist.")
@@ -296,36 +295,18 @@ async def convert_pdf(
         return receipt
     if target.exists():
         raise ValueError(f"Output already exists: {target}. Resume {document_id} with another output_path.")
-    if folder:
-        try:
-            with TemporaryDirectory(dir=target.parent) as stage:
-                archive = Path(stage) / "result.zip"
-                await client.download_bundle(document_id, archive)
-                saved = publish(archive, folder, result["filename"], target)
-                receipt["output_path"] = str(saved)
-                return receipt
-        except (httpx.HTTPError, OSError, BadZipFile, ValueError) as exc:
-            raise ValueError(f"Could not save bundle. Retry with document_id {document_id}, "
-                             f"output_path {target} or another available path, and workspace {root}.") from exc
-
-    # Older Axis endpoints provide only a Markdown download.
-    if target.suffix.lower() != ".md":
-        raise ValueError("Choose a .md destination for this Markdown-only server.")
+    if not folder:
+        raise ValueError("Marker returned a ready conversion without a result folder.")
     try:
-        markdown = await client.download_markdown(document_id)
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False) as temp:
-            temp_path = Path(temp.name)
-            try:
-                temp.write(markdown)
-                temp.close()
-                target.hardlink_to(temp_path)
-            finally:
-                temp_path.unlink()
-    except (httpx.HTTPError, OSError) as exc:
-        raise ValueError(f"Could not save Markdown. Retry with document_id {document_id} and an available output path.") from exc
-    with suppress(httpx.HTTPError):
-        await client.delete_document(document_id)
-    return receipt
+        with TemporaryDirectory(dir=target.parent) as stage:
+            archive = Path(stage) / "result.zip"
+            await client.download_bundle(document_id, archive)
+            saved = publish(archive, folder, result["filename"], target)
+            receipt["output_path"] = str(saved)
+            return receipt
+    except (httpx.HTTPError, OSError, BadZipFile, ValueError) as exc:
+        raise ValueError(f"Could not save bundle. Retry with document_id {document_id}, "
+                         f"output_path {target} or another available path, and workspace {root}.") from exc
 
 
 @mcp.prompt(name="atlas-convert-pdf")

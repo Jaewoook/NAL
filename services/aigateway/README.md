@@ -9,7 +9,8 @@ The AI Gateway (`aigateway`, powered by LiteLLM Proxy) provides a unified, centr
 - **SSO & RBAC**: Strict Authentik Generic OIDC SSO enforcement for the AI Gateway Admin UI with automatic redirection and all password/environment logins disabled.
 - **Database Persistence**: Stores keys, team permissions, model metadata, and usage tracking in PostgreSQL (`services/db`).
 - **Local Isolation**: Port `4000` is bound locally to `127.0.0.1` and exposed to the internal Docker network `nginx_network` at `172.22.0.14`.
-- **PDF workflows**: `atlas-llm-mcp` can send converted Markdown to LiteLLM for analysis. The [Marker MCP service](../marker-mcp/README.md) on Axis queues PDF conversions for the [Atlas runner](../../daemons/marker-runner).
+- **Unified MCP Gateway**: Aggregates internal MCP servers under `/mcp` and server-scoped `/<alias>/mcp` (such as `/marker/mcp`) using the same LiteLLM virtual API keys and per-key `mcp_access_groups` permissions.
+- **PDF workflows**: `atlas-llm-mcp` reuses `aigateway.jaewook.dev` and the user's LiteLLM virtual key for both LLM inference (`/v1`) and PDF conversion (`/marker/mcp`), backed by the [Marker MCP service](../marker-mcp/README.md) on Axis and the [Atlas runner](../../daemons/marker-runner).
 
 ---
 
@@ -63,6 +64,7 @@ Key configuration variables:
 | `GENERIC_AUTHORIZATION_ENDPOINT` | Authentik OIDC Authorization Endpoint | `https://auth.jaewook.dev/application/o/authorize/` |
 | `GENERIC_TOKEN_ENDPOINT` | Authentik OIDC Token Endpoint | `https://auth.jaewook.dev/application/o/token/` |
 | `GENERIC_USERINFO_ENDPOINT` | Authentik OIDC UserInfo Endpoint | `https://auth.jaewook.dev/application/o/userinfo/` |
+| `MARKER_MCP_TOKEN` | Internal bearer token shared with `services/marker-mcp` on `nginx_network` (min 32 chars) | `marker-internal-token-change-me-32chars` |
 | `PROXY_BASE_URL` | Public base URL of AI Gateway | `https://aigateway.jaewook.dev` |
 
 ---
@@ -169,3 +171,48 @@ Checks performed:
    - Axis 데몬은 `main` 커밋에서 `config.yaml`을 직접 가져와 ① 정적 검증 ② Atlas oMLX `/v1/models` 실존 여부 확인 ③ 격리 경로 반영 및 `aigateway` 재시작 ④ `/health/liveliness`·`/health/readiness`·`/v1/models` 헬스체크를 수행합니다.
    - 모델이 oMLX에 없으면 컨테이너를 건드리지 않고 배포를 차단하며, 재시작 후 헬스체크에 실패하면 이전 설정으로 **자동 롤백**하고 GitHub Actions 및 Slack으로 결과를 알립니다.
    - **주의 (`STORE_MODEL_IN_DB=True`)**: `config.yaml`에 정의된 모델은 파일이 단일 진실 공급원(SoT)입니다. 같은 모델을 Admin UI에서 중복 등록하지 말고 항상 `services/aigateway/config.yaml` PR로만 추가·수정·삭제하세요. 또한 `services/llm/guest-config.yaml` 또는 `services/threat-herald/threat-herald.yaml`이 참조하는 모델을 제거·개명할 때는 해당 설정도 같은 PR에서 함께 업데이트해야 CI가 통과합니다.
+
+---
+
+## 7. Unified MCP Gateway
+
+AI Gateway exposes LiteLLM's native Streamable HTTP MCP endpoints on `https://aigateway.jaewook.dev` with no extra hostname or custom reverse-proxy routes:
+
+- `https://aigateway.jaewook.dev/mcp` — aggregated MCP endpoint across all servers authorized for the caller's virtual key (tools are prefixed as `<alias>-<tool_name>`, e.g. `marker-convert_pdf`).
+- `https://aigateway.jaewook.dev/<alias>/mcp` — server-scoped MCP endpoint for a single registered server (e.g. `https://aigateway.jaewook.dev/marker/mcp`).
+
+### Access control
+
+MCP servers default to `allow_all_keys: false` with explicit `access_groups` so restricted or inference-only keys (such as `sk-openwebui-guest`) cannot invoke MCP backends. To grant a virtual key access to Marker, add `"marker"` to its MCP access groups in the AI Gateway Admin UI or via the key update API:
+
+```bash
+curl -fsS -X POST http://127.0.0.1:4000/key/update \
+  -H "Authorization: Bearer <LITELLM_MASTER_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"key": "<VIRTUAL_KEY>", "object_permission": {"mcp_access_groups": ["marker"]}}'
+```
+
+### Registering additional MCP servers
+
+Add future internal MCP backends under `mcp_servers:` in `config.yaml` and attach their containers to `nginx_network`:
+
+```yaml
+mcp_servers:
+  myserver:
+    url: "http://my-mcp:8080/mcp"
+    transport: "http"
+    auth_type: "bearer_token"
+    authentication_token: "os.environ/MY_MCP_TOKEN"
+    alias: "myserver"
+    description: "Short description of the MCP server"
+    timeout: 60
+    access_groups:
+      - "myserver"
+    allow_all_keys: false
+```
+
+Guidelines for new `mcp_servers` entries:
+- Do not include `-` in the server key or `alias`; LiteLLM uses `-` as its default tool prefix separator.
+- Reference upstream credentials via `os.environ/...` and add matching non-secret placeholders to `.env.example`.
+- Keep `allow_all_keys: false` and assign an explicit `access_groups` entry.
+- Keep individual Streamable HTTP JSON-RPC request payloads well below LiteLLM's default 4 MiB request body limit.

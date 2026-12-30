@@ -3,8 +3,11 @@ services:
     build:
       context: ./services/marker-mcp
       target: axis
+    container_name: marker-mcp
     restart: unless-stopped
     init: true
+    expose:
+      - 8766
     ports:
       - "127.0.0.1:8766:8766"
     volumes:
@@ -14,7 +17,7 @@ services:
         bind:
           create_host_path: false
     environment:
-      MARKER_MCP_TOKEN: ${MARKER_MCP_TOKEN:?Set the client token}
+      MARKER_MCP_TOKEN: ${MARKER_MCP_TOKEN:?Set the internal MCP token shared with AI Gateway}
       MARKER_WORKER_TOKEN: ${MARKER_WORKER_TOKEN:?Set the private runner token}
       MARKER_STORAGE_PATH: /data/pdf-convert
       MARKER_DEFAULT_MODE: ${MARKER_DEFAULT_MODE:-vllm}
@@ -39,8 +42,16 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    networks:
+      default:
+        ipv4_address: 172.22.0.16
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=2)"]
       interval: 30s
       timeout: 5s
       retries: 3
+
+networks:
+  default:
+    external: true
+    name: nginx_network

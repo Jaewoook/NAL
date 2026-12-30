@@ -379,14 +379,23 @@ class AgentToolsTest(unittest.TestCase):
         self.assertIn("Unknown mode", invalid)
         self.assertNotIn("document_id", invalid)
 
-    def test_convert_pdf_resumes_and_saves_full_markdown_inside_workspace(self) -> None:
+    def test_convert_pdf_resumes_and_saves_bundle_inside_workspace(self) -> None:
         document_id = "a" * 32
+        folder = "2026-12-31-03-30-scan"
         client = AsyncMock()
         client.convert_pdf.side_effect = [
-            {"status": "queued", "document_id": document_id},
-            {"status": "ready", "document_id": document_id, "markdown": "#"},
+            {"status": "queued", "document_id": document_id, "folder": folder, "filename": "scan.md"},
+            {"status": "ready", "document_id": document_id, "folder": folder, "filename": "scan.md", "markdown": "#"},
         ]
-        client.download_markdown.return_value = "# Complete Markdown\n"
+
+        def write_bundle(_doc: str, archive: Path) -> None:
+            from zipfile import ZipFile
+
+            with ZipFile(archive, "w") as out:
+                out.writestr(f"{folder}/scan.md", "# Complete Markdown\n")
+                out.writestr(f"{folder}/metadata.json", "{}")
+
+        client.download_bundle.side_effect = write_bundle
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             local_server.MarkerClient, "from_environment", return_value=client
         ):
@@ -397,50 +406,185 @@ class AgentToolsTest(unittest.TestCase):
 
             queued = asyncio.run(local_server.convert_pdf("scan.pdf", workspace=str(workspace)))
             self.assertEqual(queued["status"], "queued")
-            self.assertFalse((workspace / "scan.md").exists())
+            self.assertEqual(queued["output_path"], str(workspace / folder))
+            self.assertFalse((workspace / folder).exists())
             saved = asyncio.run(local_server.convert_pdf(
                 output_path=queued["output_path"], workspace=str(workspace), document_id=document_id
             ))
             self.assertEqual(saved["status"], "ready")
-            self.assertEqual((workspace / "scan.md").read_text(), "# Complete Markdown\n")
-            client.delete_document.assert_awaited_once_with(document_id)
+            self.assertEqual((workspace / folder / "scan.md").read_text(), "# Complete Markdown\n")
             with self.assertRaisesRegex(ValueError, "Output already exists"):
-                asyncio.run(local_server.convert_pdf("scan.pdf", "scan.md", workspace=str(workspace)))
+                asyncio.run(local_server.convert_pdf("scan.pdf", folder, workspace=str(workspace)))
 
-    def test_native_mode_preflight_and_proxy_errors(self):
-        client = agent.MarkerClient("http://test/mcp", "fixture")
-        caps = {"version": "2.1.0", "modes": ["balanced", "fast"], "default_mode": "vllm", "max_bytes": 1024}
-        with tempfile.TemporaryDirectory() as tmp, patch("marker_client.httpx.AsyncClient") as factory:
+    def test_marker_client_reuses_aigateway_key_and_url(self) -> None:
+        import marker_client
+
+        self.assertEqual(
+            marker_client.derive_marker_mcp_url("https://aigateway.jaewook.dev/v1"),
+            "https://aigateway.jaewook.dev/marker/mcp",
+        )
+        self.assertEqual(
+            marker_client.derive_marker_mcp_url("https://aigateway.jaewook.dev/v1/"),
+            "https://aigateway.jaewook.dev/marker/mcp",
+        )
+        self.assertEqual(
+            marker_client.derive_marker_mcp_url("http://127.0.0.1:4000/v1"),
+            "http://127.0.0.1:4000/marker/mcp",
+        )
+        self.assertEqual(
+            marker_client.derive_marker_mcp_url("https://aigateway.jaewook.dev/mcp"),
+            "https://aigateway.jaewook.dev/mcp",
+        )
+
+        with tempfile.TemporaryDirectory() as fake_home, patch.object(Path, "home", return_value=Path(fake_home)):
+            with patch.dict("os.environ", {}, clear=True):
+                self.assertIsNone(marker_client.MarkerClient.from_environment())
+
+            with patch.dict(
+                "os.environ",
+                {"ATLAS_API_KEY": "sk-user-virtual", "ATLAS_GATEWAY_URL": "https://aigateway.jaewook.dev/v1"},
+                clear=True,
+            ):
+                client = marker_client.MarkerClient.from_environment()
+                self.assertIsNotNone(client)
+                assert client is not None
+                self.assertEqual(client.url, "https://aigateway.jaewook.dev/marker/mcp")
+                self.assertEqual(client.token, "sk-user-virtual")
+
+            with patch.dict(
+                "os.environ",
+                {"ATLAS_API_KEY": "sk-user-virtual", "MARKER_MCP_URL": "https://aigateway.jaewook.dev/mcp"},
+                clear=True,
+            ):
+                client = marker_client.MarkerClient.from_environment()
+                assert client is not None
+                self.assertEqual(client.url, "https://aigateway.jaewook.dev/mcp")
+                self.assertEqual(client.token, "sk-user-virtual")
+
+            with patch.dict(
+                "os.environ",
+                {"MARKER_MCP_TOKEN": "direct-internal-token"},
+                clear=True,
+            ):
+                client = marker_client.MarkerClient.from_environment()
+                assert client is not None
+                self.assertEqual(client.url, "http://127.0.0.1:8766/mcp")
+                self.assertEqual(client.token, "direct-internal-token")
+
+            with patch.dict(
+                "os.environ",
+                {"ATLAS_API_KEY": "sk-user-virtual", "MARKER_MCP_DISABLED": "true"},
+                clear=True,
+            ):
+                self.assertIsNone(marker_client.MarkerClient.from_environment())
+
+    def test_native_mode_preflight_prefixed_tools_and_proxy_errors(self) -> None:
+        import marker_client
+        from types import SimpleNamespace
+
+        # Prefixed tool name resolution (LiteLLM aggregated /mcp vs direct /mcp)
+        prefixed = [
+            "marker-get_capabilities",
+            "marker-begin_pdf_upload",
+            "marker-upload_pdf_chunk",
+            "marker-convert_pdf",
+            "marker-download_bundle_chunk",
+        ]
+        self.assertEqual(marker_client._resolve_tool_name(prefixed, "convert_pdf"), "marker-convert_pdf")
+        self.assertEqual(marker_client._resolve_tool_name(["convert_pdf"], "convert_pdf"), "convert_pdf")
+        with self.assertRaisesRegex(ValueError, "marker.*MCP access"):
+            marker_client._resolve_tool_name([], "convert_pdf")
+
+        # Non-JSON proxy HTML errors (413 / 403) inside ExceptionGroup unwrap cleanly
+        req = httpx.Request("POST", "https://aigateway.jaewook.dev/marker/mcp")
+        html_413 = httpx.HTTPStatusError(
+            "413", request=req, response=httpx.Response(413, text="<html>Request too large</html>", request=req)
+        )
+        err = marker_client._unwrap_exception(ExceptionGroup("tg", [html_413]))
+        self.assertIsNotNone(err)
+        self.assertRegex(str(err), r"413.*upload limit")
+
+        html_403 = httpx.HTTPStatusError(
+            "403", request=req, response=httpx.Response(403, text="<html>Forbidden</html>", request=req)
+        )
+        err403 = marker_client._unwrap_exception(ExceptionGroup("tg", [html_403]))
+        self.assertRegex(str(err403), r"403.*marker")
+
+        # TextContent JSON fallback when gateway omits structuredContent
+        text_only = SimpleNamespace(
+            isError=False,
+            structuredContent=None,
+            content=[SimpleNamespace(text='{"status": "ok", "version": "2.2.1"}')],
+        )
+        self.assertEqual(marker_client._extract_payload(text_only), {"status": "ok", "version": "2.2.1"})
+
+        # Mode preflight rejects unsupported mode before begin_pdf_upload is called
+        client = agent.MarkerClient("https://aigateway.jaewook.dev/marker/mcp", "sk-fixture")
+        caps = {
+            "status": "ok",
+            "version": "2.1.0",
+            "modes": ["balanced", "fast"],
+            "default_mode": "vllm",
+            "max_bytes": 1024,
+            "chunk_bytes": 512,
+        }
+        called: list[str] = []
+
+        class _FakeSession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return None
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self):
+                return SimpleNamespace(tools=[SimpleNamespace(name=n) for n in prefixed])
+
+            async def call_tool(self, name: str, _args: dict[str, Any]):
+                called.append(name)
+                if name == "marker-get_capabilities":
+                    return SimpleNamespace(isError=False, structuredContent=caps, content=[])
+                raise AssertionError(f"Unexpected tool call: {name}")
+
+        class _FakeTransport:
+            async def __aenter__(self):
+                return (None, None, None)
+
+            async def __aexit__(self, *_a):
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "marker_client.streamable_http_client", return_value=_FakeTransport()
+        ), patch("marker_client.ClientSession", return_value=_FakeSession()):
             path = Path(tmp) / "scan.pdf"
             path.write_bytes(b"%PDF-fixture")
-            http = factory.return_value.__aenter__.return_value
-            http.get.return_value = httpx.Response(200, json=caps)
             with self.assertRaisesRegex(ValueError, "balanced, fast"):
                 asyncio.run(client.convert_pdf(pdf_path=path))
-            http.post.assert_not_awaited()
-            http.post.return_value = httpx.Response(413, text="<html>Request too large</html>")
-            with self.assertRaisesRegex(ValueError, "413.*upload limit"):
-                asyncio.run(client.convert_pdf(pdf_path=path, mode="fast"))
+            self.assertEqual(called, ["marker-get_capabilities"])
 
-    def test_interrupted_submission_keeps_receipt(self):
-        client = agent.MarkerClient("http://test/mcp", "fixture")
-        caps = {"version": "2.2.1", "modes": ["balanced", "vllm"], "default_mode": "vllm", "max_bytes": 1024}
-        with tempfile.TemporaryDirectory() as tmp, patch("marker_client.httpx.AsyncClient") as factory, patch(
+    def test_interrupted_submission_keeps_receipt(self) -> None:
+        client = agent.MarkerClient("https://aigateway.jaewook.dev/marker/mcp", "sk-fixture")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            agent.MarkerClient,
+            "_upload_pdf",
+            new_callable=AsyncMock,
+            return_value=({"document_id": "a" * 32, "folder": "timestamp-scan"}, "balanced"),
+        ) as upload_mock, patch(
             "marker_client.streamable_http_client", side_effect=ConnectionError
         ), patch.object(agent.MarkerClient, "from_environment", return_value=client):
             root = Path(tmp).resolve()
             (root / "scan.pdf").write_bytes(b"%PDF-fixture")
-            http = factory.return_value.__aenter__.return_value
-            http.get.return_value = httpx.Response(200, json=caps)
-            http.post.return_value = httpx.Response(201, json={"document_id": "a"*32, "folder": "timestamp-scan"})
             for target in ("", "dest.md"):
                 result = asyncio.run(local_server.convert_pdf("scan.pdf", target, str(root), mode="balanced"))
-                self.assertEqual(http.post.await_args.kwargs["headers"]["X-Marker-Mode"], "balanced")
+                self.assertEqual(upload_mock.await_args.args[1], "balanced")
                 self.assertEqual(result["status"], "interrupted")
                 self.assertEqual(result["output_path"], str(root / (target or "timestamp-scan")))
                 self.assertEqual(result["mode"], "balanced")
                 self.assertEqual(result["workspace"], str(root))
-                self.assertEqual(result["document_id"], "a"*32)
+                self.assertEqual(result["document_id"], "a" * 32)
 
     def test_image_encoding_validation_and_build_user_content(self) -> None:
         tiny_png = (

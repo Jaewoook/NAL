@@ -1,5 +1,6 @@
 """Single-process Axis queue. All job state transitions run on the ASGI event loop."""
 
+from collections.abc import Collection
 from dataclasses import asdict, dataclass
 from datetime import datetime
 import json
@@ -17,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 Mode = Literal["vllm", "balanced", "fast", "no_ocr", "auto", "indra", "surya", "accurate"]
 IMAGE = re.compile(r"images/[A-Za-z0-9_.-]+\.(?:png|jpe?g|webp|gif|tiff?)", re.I)
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,9 @@ class Job:
     attempts: int = 0
     lease: str = ""
     error: str = ""
+    size_bytes: int = 0
+    received_bytes: int = 0
+    sha256: str = ""
 
 
 def extract_result(archive: Path, dest: Path, job: Job, limit: int):
@@ -159,20 +164,41 @@ class Queue:
         for path in self.state.glob("*.json"):
             try:
                 job = self.load(path)
-            except (ValueError, TypeError, RecursionError, OverflowError):
+            except (ValueError, TypeError, RecursionError, OverflowError, OSError):
                 logging.exception("Quarantining invalid Marker record %s", path.name)
                 quarantine = self.state / "quarantine" / secrets.token_hex(12)
                 quarantine.mkdir(mode=0o700, parents=True)
-                pdf = path.with_suffix(".pdf")
-                if pdf.exists():
-                    pdf.rename(quarantine / pdf.name)
+                for related in (
+                    path.with_suffix(".pdf"),
+                    path.with_suffix(".part"),
+                    self.state / f"{path.stem}.bundle.zip",
+                ):
+                    if related.exists():
+                        related.rename(quarantine / related.name)
                 path.rename(quarantine / path.name)
                 continue
             self.jobs[job.id] = job
             if job.status in {"ready", "failed"}:
                 self.pdf(job).unlink(missing_ok=True)
+                self.part(job).unlink(missing_ok=True)
+            elif job.status in {"uploaded", "queued", "running"}:
+                self.part(job).unlink(missing_ok=True)
+                self.bundle(job).unlink(missing_ok=True)
+            elif job.status == "uploading":
+                self.pdf(job).unlink(missing_ok=True)
+                self.bundle(job).unlink(missing_ok=True)
         for path in self.state.glob("*.pdf"):
-            if path.stem not in self.jobs:
+            job = self.jobs.get(path.stem)
+            if job is None or job.status not in {"uploaded", "queued", "running"}:
+                path.unlink()
+        for path in self.state.glob("*.part"):
+            job = self.jobs.get(path.stem)
+            if job is None or job.status != "uploading":
+                path.unlink()
+        for path in self.state.glob("*.bundle.zip"):
+            doc_id = path.name.removesuffix(".bundle.zip")
+            job = self.jobs.get(doc_id)
+            if job is None or job.status != "ready":
                 path.unlink()
         for path in self.state.glob(".tmp-*"):
             if path.is_dir():
@@ -186,18 +212,35 @@ class Queue:
         # Migrate jobs queued by the previous release without accepting the old CLI alias.
         if job.mode == "quality":
             job.mode = "vllm"
+        max_bytes = self.settings.max_mib * 1024**2
         if (path.stem != job.id or not re.fullmatch(r"[a-zA-Z0-9_-]{32}", job.id)
                 or not isinstance(job.folder, str) or not job.folder or job.folder.startswith(".")
                 or Path(job.folder).name != job.folder or not isinstance(job.stem, str) or not job.stem
                 or Path(job.stem).name != job.stem or "\0" in job.folder + job.stem
                 or len(job.folder.encode()) > 255 or len(job.stem.encode()) > 150
-                or job.status not in {"uploaded", "queued", "running", "ready", "failed"}
-                or (job.mode not in get_args(Mode) and not (job.status == "uploaded" and job.mode == ""))
+                or job.status not in {"uploading", "uploaded", "queued", "running", "ready", "failed"}
+                or (job.mode not in get_args(Mode)
+                    and not (job.status in {"uploading", "uploaded"} and job.mode == ""))
                 or type(job.attempts) is not int or job.attempts < 0
                 or not isinstance(job.error, str) or not isinstance(job.lease, str)
                 or (job.status == "running" and not re.fullmatch(r"[a-zA-Z0-9_-]{32}", job.lease))
+                or type(job.size_bytes) is not int or not 0 <= job.size_bytes <= max_bytes
+                or type(job.received_bytes) is not int or job.received_bytes < 0
+                or (job.size_bytes > 0 and job.received_bytes > job.size_bytes)
+                or not isinstance(job.sha256, str)
+                or (job.sha256 and not SHA256_HEX.fullmatch(job.sha256))
                 or not math.isfinite(job.updated)):
             raise ValueError("Invalid Marker queue record.")
+        if job.status == "uploading":
+            part = self.part(job)
+            if job.size_bytes < 1 or not part.is_file() or part.is_symlink():
+                raise ValueError("Missing upload staging file.")
+            actual = part.stat().st_size
+            if actual < job.received_bytes:
+                raise ValueError("Truncated upload staging file.")
+            if actual > job.received_bytes:
+                with part.open("r+b") as stream:
+                    stream.truncate(job.received_bytes)
         metadata = self.root / job.folder / "metadata.json"
         if job.status == "ready" and not metadata.is_file():
             raise ValueError("Missing result metadata.")
@@ -212,6 +255,12 @@ class Queue:
     def pdf(self, job: Job) -> Path:
         return self.state / f"{job.id}.pdf"
 
+    def part(self, job: Job) -> Path:
+        return self.state / f"{job.id}.part"
+
+    def bundle(self, job: Job) -> Path:
+        return self.state / f"{job.id}.bundle.zip"
+
     def save(self, job: Job):
         job.updated = time()
         staged = self.state / f".tmp-{job.id}"
@@ -219,7 +268,7 @@ class Queue:
         staged.replace(self.state / f"{job.id}.json")
         self.jobs[job.id] = job
 
-    def add(self, filename: str, source: Path, mode: Mode | None = None) -> Job:
+    def _reserve_folder(self, filename: str) -> tuple[str, str]:
         name = Path(filename.replace("\\", "/")).stem
         stem = re.sub(r"[^\w .()-]", "_", name).strip(" .") or "document"
         stem = stem.encode()[:150].decode(errors="ignore").rstrip(" .")
@@ -230,7 +279,50 @@ class Queue:
         while folder.casefold() in reserved or (self.root / folder).exists():
             number += 1
             folder = f"{base}-{number}"
-        job = Job(secrets.token_urlsafe(24), stem, folder, time(), mode=mode or "")
+        return stem, folder
+
+    def begin_upload(self, filename: str, size_bytes: int, mode: Mode | None = None) -> Job:
+        max_bytes = self.settings.max_mib * 1024**2
+        if not 1 <= size_bytes <= max_bytes:
+            raise ValueError(f"Upload exceeds {self.settings.max_mib} MiB.")
+        stem, folder = self._reserve_folder(filename)
+        job = Job(
+            secrets.token_urlsafe(24),
+            stem,
+            folder,
+            time(),
+            status="uploading",
+            mode=mode or "",
+            size_bytes=size_bytes,
+            received_bytes=0,
+        )
+        part = self.part(job)
+        part.write_bytes(b"")
+        try:
+            self.save(job)
+        except OSError:
+            part.unlink(missing_ok=True)
+            raise
+        return job
+
+    def finish_upload(self, job: Job, sha256: str):
+        self.part(job).replace(self.pdf(job))
+        job.status = "uploaded"
+        job.sha256 = sha256
+        self.save(job)
+
+    def add(self, filename: str, source: Path, mode: Mode | None = None) -> Job:
+        stem, folder = self._reserve_folder(filename)
+        size = source.stat().st_size
+        job = Job(
+            secrets.token_urlsafe(24),
+            stem,
+            folder,
+            time(),
+            mode=mode or "",
+            size_bytes=size,
+            received_bytes=size,
+        )
         source.replace(self.pdf(job))
         try:
             self.save(job)
@@ -277,11 +369,13 @@ class Queue:
         self.save(job)
         if job.status == "failed":
             self.pdf(job).unlink(missing_ok=True)
+            self.part(job).unlink(missing_ok=True)
 
     def ready(self, job: Job):
         job.status = "ready"
         self.save(job)
         self.pdf(job).unlink(missing_ok=True)
+        self.part(job).unlink(missing_ok=True)
 
     def remove(self, job: Job):
         if job.status == "ready":
@@ -292,18 +386,33 @@ class Queue:
                     raise ValueError("Result ownership mismatch.")
                 shutil.rmtree(folder)
         self.pdf(job).unlink(missing_ok=True)
+        self.part(job).unlink(missing_ok=True)
+        self.bundle(job).unlink(missing_ok=True)
         (self.state / f"{job.id}.json").unlink(missing_ok=True)
         del self.jobs[job.id]
 
-    def expire(self):
+    def expire(self, active_bundles: Collection[str] = ()):
         self.reap()
-        lifetimes = {"uploaded": self.settings.upload_ttl, "ready": self.settings.retention_hours,
-                     "failed": self.settings.failed_ttl}
+        lifetimes = {
+            "uploading": self.settings.upload_ttl,
+            "uploaded": self.settings.upload_ttl,
+            "ready": self.settings.retention_hours,
+            "failed": self.settings.failed_ttl,
+        }
+        now = time()
         for job in list(self.jobs.values()):
-            age = time() - job.updated
+            age = now - job.updated
             ttl = lifetimes.get(job.status)
             if ttl is not None and age >= ttl * 3600:
                 try:
                     self.remove(job)
                 except (OSError, ValueError):
                     logging.exception("Could not remove expired Marker result %s", job.id)
+                continue
+            if job.status == "ready" and job.id not in active_bundles:
+                bundle_path = self.bundle(job)
+                try:
+                    if bundle_path.is_file() and now - bundle_path.stat().st_mtime >= self.settings.upload_ttl * 3600:
+                        bundle_path.unlink(missing_ok=True)
+                except OSError:
+                    logging.exception("Could not evict idle Marker bundle cache %s", job.id)

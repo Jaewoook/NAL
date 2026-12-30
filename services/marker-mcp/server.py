@@ -1,7 +1,10 @@
 """Axis MCP, document storage and authenticated long polling for the Atlas runner."""
 
 import asyncio
+import base64
+import binascii
 from contextlib import asynccontextmanager, suppress
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -10,8 +13,8 @@ import secrets
 import shutil
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import Annotated, Any, get_args
-from urllib.parse import unquote
+from typing import Annotated, Any, Callable, get_args
+import weakref
 from zipfile import BadZipFile, ZipFile
 
 from mcp.server.fastmcp import FastMCP
@@ -28,6 +31,13 @@ from starlette.routing import Mount, Route
 from jobs import Mode, Queue, Settings, extract_result, make_bundle
 
 logger = logging.getLogger(__name__)
+# 1.5 MiB raw -> exactly 2.0 MiB base64 JSON, staying well below LiteLLM's 4 MiB MCP body limit.
+CHUNK_BYTES = 1536 * 1024
+MAX_CHUNK_BYTES = 2 * 1024 * 1024
+MAX_BASE64_CHARS = ((MAX_CHUNK_BYTES + 2) // 3) * 4
+DOC_ID_RE = re.compile(r"[A-Za-z0-9_-]{32}")
+SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+
 FAILURES = {
     "unsupported": "Installed Marker lacks the selected mode. Check available modes and resubmit.",
     "invalid": "Cannot open this PDF. Check its contents, encryption and page count.",
@@ -52,6 +62,35 @@ def tree_size(root: Path, state: Path | None = None) -> int:
     return total
 
 
+def write_part_chunk(path: Path, offset: int, data: bytes) -> None:
+    with path.open("r+b") as stream:
+        stream.seek(offset)
+        stream.write(data)
+        stream.truncate(offset + len(data))
+        stream.flush()
+
+
+def read_slice(path: Path, offset: int, count: int) -> bytes:
+    with path.open("rb") as stream:
+        stream.seek(offset)
+        return stream.read(count)
+
+
+def has_pdf_header(path: Path) -> bool:
+    with path.open("rb") as stream:
+        return b"%PDF-" in stream.read(1024)
+
+
+def file_sha256(path: Path) -> tuple[int, str]:
+    digest = hashlib.sha256()
+    total = 0
+    with path.open("rb") as stream:
+        while block := stream.read(256 * 1024):
+            total += len(block)
+            digest.update(block)
+    return total, digest.hexdigest()
+
+
 class Storage:
     """Serialize capacity checks and account for simultaneous uploads, extraction and downloads."""
 
@@ -60,23 +99,42 @@ class Storage:
         self.reserved = 0
         self.lock = asyncio.Lock()
 
+    def pending_upload_bytes(self) -> int:
+        total = 0
+        for job in self.queue.jobs.values():
+            if job.status == "uploading":
+                try:
+                    on_disk = self.queue.part(job).stat().st_size
+                except FileNotFoundError:
+                    on_disk = 0
+                total += max(0, job.size_bytes - on_disk)
+        return total
+
+    async def _check_capacity_locked(self, size: int) -> None:
+        q = self.queue
+        # A previous transfer can publish and release its reservation during the scan.
+        # Count both active in-flight reservations and remaining unwritten chunked uploads.
+        needed = self.reserved + self.pending_upload_bytes() + size
+        used = await asyncio.to_thread(tree_size, q.root, q.state)
+        free = shutil.disk_usage(q.root).free
+        if (used + needed > q.settings.quota_gib * 1024**3
+                or free - needed < q.settings.min_free_gib * 1024**3):
+            raise HTTPException(507, "Axis storage limit reached. Try again after space is available.")
+
     @asynccontextmanager
     async def reserve(self, size: int):
-        q = self.queue
         async with self.lock:
-            # A previous transfer can publish and release its reservation
-            # during the scan. Count it even if the scan misses the rename.
-            needed = self.reserved + size
-            used = await asyncio.to_thread(tree_size, q.root, q.state)
-            free = shutil.disk_usage(q.root).free
-            if (used + needed > q.settings.quota_gib * 1024**3
-                    or free - needed < q.settings.min_free_gib * 1024**3):
-                raise HTTPException(507, "Axis storage limit reached. Try again after space is available.")
+            await self._check_capacity_locked(size)
             self.reserved += size
         try:
             yield
         finally:
             self.reserved -= size
+
+    async def reserve_upload(self, size: int, create_job: Callable[[], Any]) -> Any:
+        async with self.lock:
+            await self._check_capacity_locked(size)
+            return create_job()
 
 
 def expanded_size(archive: Path, limit: int) -> int:
@@ -132,8 +190,18 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
     storage = Storage(queue)
     available = asyncio.Event()
     version = ""
-    modes = ()
+    modes: tuple[str, ...] = ()
     seen = None
+    job_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+    bundle_meta: dict[str, tuple[int, str]] = {}
+    active_bundles: dict[str, int] = {}
+
+    def lock_for(document_id: str) -> asyncio.Lock:
+        lock = job_locks.get(document_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            job_locks[document_id] = lock
+        return lock
 
     def advertise(request: Request):
         nonlocal version, modes, seen
@@ -146,16 +214,12 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
             raise HTTPException(400, "Invalid Marker capabilities.")
         version, modes, seen = reported, choices, monotonic()
 
-    async def capabilities(_request: Request):
-        if seen is None or monotonic() - seen > max(90, settings.lease_seconds):
-            raise HTTPException(503, "Waiting for Atlas to report supported Marker modes. Try again shortly.")
-        return JSONResponse({"version": version, "modes": modes, "default_mode": settings.mode,
-                             "max_bytes": settings.max_mib * 1024**2, "max_pages": settings.max_pages})
-
-    uploading = 0
     mcp = FastMCP(
         "marker",
-        instructions="POST the PDF to /documents with a URL-encoded X-PDF-Name, then call convert_pdf.",
+        instructions=(
+            "Check get_capabilities, upload a PDF via begin_pdf_upload and upload_pdf_chunk, "
+            "queue/poll with convert_pdf, and retrieve the ZIP archive with download_bundle_chunk."
+        ),
         stateless_http=True,
         json_response=True,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -165,7 +229,11 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
         while True:
             await asyncio.sleep(settings.cleanup_seconds)
             try:
-                queue.expire()
+                queue.expire(active_bundles)
+                for doc_id in list(bundle_meta):
+                    job = queue.jobs.get(doc_id)
+                    if job is None or job.status != "ready" or not queue.bundle(job).is_file():
+                        bundle_meta.pop(doc_id, None)
             except (ValueError, OSError):
                 logger.exception("Could not clean up expired conversions")
 
@@ -180,30 +248,201 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
                 with suppress(asyncio.CancelledError):
                     await task
 
-    async def upload(request: Request):
-        nonlocal uploading
-        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/pdf":
-            raise HTTPException(415, "Use application/pdf.")
-        active = sum(job.status in {"uploaded", "queued", "running"} for job in queue.jobs.values())
-        if uploading + active >= settings.max_active:
-            raise HTTPException(429, "Conversion queue is full.")
-        mode = request.headers.get("x-marker-mode")
-        if mode is not None and (mode not in get_args(Mode) or modes and mode not in modes):
-            raise HTTPException(422, "Selected mode unavailable. Check supported Marker modes.")
-        size = transfer_size(request, settings.max_mib * 1024**2)
-        uploading += 1
+    @mcp.tool()
+    async def get_capabilities() -> dict[str, Any]:
+        """Return installed Marker version, supported native modes, limits and transfer chunk size."""
+        if seen is None or monotonic() - seen > max(90, settings.lease_seconds):
+            return {
+                "status": "unavailable",
+                "code": 503,
+                "error": "Waiting for Atlas to report supported Marker modes. Try again shortly.",
+            }
+        return {
+            "status": "ok",
+            "version": version,
+            "modes": list(modes),
+            "default_mode": settings.mode,
+            "max_bytes": settings.max_mib * 1024**2,
+            "max_pages": settings.max_pages,
+            "max_bundle_bytes": settings.bundle_bytes,
+            "chunk_bytes": CHUNK_BYTES,
+        }
+
+    @mcp.tool()
+    async def begin_pdf_upload(
+        filename: Annotated[str, Field(min_length=1, max_length=512)],
+        size_bytes: Annotated[int, Field(ge=1)],
+        mode: Mode | None = None,
+    ) -> dict[str, Any]:
+        """Reserve a conversion slot and storage capacity for a chunked PDF upload."""
+        max_bytes = settings.max_mib * 1024**2
+        if size_bytes > max_bytes:
+            return {"status": "error", "code": 413, "error": f"Upload exceeds {settings.max_mib} MiB."}
+        selected = mode or settings.mode
+        if selected not in get_args(Mode) or (modes and selected not in modes):
+            detail = (
+                f"Selected mode {selected} unavailable. Supported modes: {', '.join(modes)}."
+                if modes
+                else "Selected mode unavailable. Check supported Marker modes."
+            )
+            return {"status": "error", "code": 422, "error": detail}
+
+        def create_job():
+            active = sum(
+                job.status in {"uploading", "uploaded", "queued", "running"}
+                for job in queue.jobs.values()
+            )
+            if active >= settings.max_active:
+                raise HTTPException(429, "Conversion queue is full.")
+            return queue.begin_upload(filename, size_bytes, mode)
+
         try:
-            async with storage.reserve(size + 4096):
-                with TemporaryDirectory(dir=queue.state, prefix=".tmp-") as directory:
-                    path = Path(directory) / "input.pdf"
-                    await receive(request, path, size)
-                    with path.open("rb") as source:
-                        if b"%PDF-" not in source.read(1024):
-                            raise HTTPException(422, "Upload is missing a PDF header.")
-                    job = queue.add(unquote(request.headers.get("x-pdf-name", "document.pdf")), path, mode)
-                    return JSONResponse({"document_id": job.id, "folder": job.folder}, status_code=201)
-        finally:
-            uploading -= 1
+            job = await storage.reserve_upload(size_bytes + 4096, create_job)
+        except HTTPException as exc:
+            return {"status": "error", "code": exc.status_code, "error": str(exc.detail)}
+        return {
+            "status": "uploading",
+            "document_id": job.id,
+            "folder": job.folder,
+            "mode": job.mode or settings.mode,
+            "size_bytes": job.size_bytes,
+            "next_offset": 0,
+            "chunk_bytes": CHUNK_BYTES,
+        }
+
+    @mcp.tool()
+    async def upload_pdf_chunk(
+        document_id: str,
+        offset: Annotated[int, Field(ge=0)],
+        data_base64: str,
+        finalize: bool = False,
+        sha256: str = "",
+    ) -> dict[str, Any]:
+        """Upload a base64-encoded PDF chunk sequentially. Set finalize=true on the final chunk."""
+        if not DOC_ID_RE.fullmatch(document_id):
+            return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
+        if sha256 and not SHA256_RE.fullmatch(sha256):
+            return {"status": "error", "code": 400, "error": "Invalid SHA-256 digest format."}
+        if len(data_base64) > MAX_BASE64_CHARS:
+            return {
+                "status": "error",
+                "code": 413,
+                "error": f"Chunk exceeds maximum size of {MAX_CHUNK_BYTES} bytes.",
+            }
+        try:
+            raw = base64.b64decode(data_base64, validate=True) if data_base64 else b""
+        except (binascii.Error, ValueError):
+            return {"status": "error", "code": 400, "error": "Invalid base64 chunk data."}
+        if len(raw) > MAX_CHUNK_BYTES:
+            return {
+                "status": "error",
+                "code": 413,
+                "error": f"Chunk exceeds maximum size of {MAX_CHUNK_BYTES} bytes.",
+            }
+
+        lock = lock_for(document_id)
+        try:
+            async with lock:
+                job = queue.jobs.get(document_id)
+                if job is None:
+                    return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
+                if job.status != "uploading":
+                    if (finalize and sha256 and job.sha256
+                            and secrets.compare_digest(job.sha256, sha256.lower())):
+                        return {
+                            "status": job.status,
+                            "document_id": job.id,
+                            "folder": job.folder,
+                            "mode": job.mode or settings.mode,
+                            "size_bytes": job.size_bytes,
+                            "sha256": job.sha256,
+                        }
+                    return {"status": "error", "code": 409, "error": "Document upload is already finalized."}
+
+                if not raw and not (finalize and offset == job.size_bytes):
+                    return {"status": "error", "code": 400, "error": "Chunk data must be non-empty."}
+
+                part_path = queue.part(job)
+                if offset < job.received_bytes:
+                    if offset + len(raw) > job.received_bytes:
+                        return {
+                            "status": "error",
+                            "code": 409,
+                            "error": f"Overlapping chunk offset {offset}; expected {job.received_bytes}.",
+                            "next_offset": job.received_bytes,
+                        }
+                    if raw:
+                        existing = await asyncio.to_thread(read_slice, part_path, offset, len(raw))
+                        if not secrets.compare_digest(existing, raw):
+                            return {
+                                "status": "error",
+                                "code": 409,
+                                "error": f"Chunk data mismatch at offset {offset}.",
+                                "next_offset": job.received_bytes,
+                            }
+                elif offset > job.received_bytes:
+                    return {
+                        "status": "error",
+                        "code": 409,
+                        "error": f"Unexpected chunk offset {offset}; expected {job.received_bytes}.",
+                        "next_offset": job.received_bytes,
+                    }
+                elif offset + len(raw) > job.size_bytes:
+                    return {
+                        "status": "error",
+                        "code": 413,
+                        "error": "Chunk extends past declared upload size.",
+                        "next_offset": job.received_bytes,
+                    }
+                elif raw:
+                    await asyncio.to_thread(write_part_chunk, part_path, offset, raw)
+                    job.received_bytes = offset + len(raw)
+                    queue.save(job)
+                    if job.received_bytes >= min(job.size_bytes, 1024):
+                        if not await asyncio.to_thread(has_pdf_header, part_path):
+                            queue.remove(job)
+                            return {"status": "error", "code": 422, "error": "Upload is missing a PDF header."}
+
+                if not finalize:
+                    return {
+                        "status": "uploading",
+                        "document_id": job.id,
+                        "folder": job.folder,
+                        "received_bytes": job.received_bytes,
+                        "next_offset": job.received_bytes,
+                    }
+
+                if job.received_bytes != job.size_bytes:
+                    return {
+                        "status": "error",
+                        "code": 400,
+                        "error": f"Incomplete upload ({job.received_bytes} of {job.size_bytes} bytes received).",
+                        "next_offset": job.received_bytes,
+                    }
+                if not await asyncio.to_thread(has_pdf_header, part_path):
+                    queue.remove(job)
+                    return {"status": "error", "code": 422, "error": "Upload is missing a PDF header."}
+                actual_size, actual_sha = await asyncio.to_thread(file_sha256, part_path)
+                if actual_size != job.size_bytes:
+                    return {
+                        "status": "error",
+                        "code": 400,
+                        "error": "Upload size mismatch.",
+                        "next_offset": job.received_bytes,
+                    }
+                if sha256 and not secrets.compare_digest(actual_sha, sha256.lower()):
+                    return {"status": "error", "code": 422, "error": "Uploaded PDF checksum mismatch."}
+                queue.finish_upload(job, actual_sha)
+                return {
+                    "status": job.status,
+                    "document_id": job.id,
+                    "folder": job.folder,
+                    "mode": job.mode or settings.mode,
+                    "size_bytes": job.size_bytes,
+                    "sha256": actual_sha,
+                }
+        except FileNotFoundError:
+            return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
 
     @mcp.tool()
     async def convert_pdf(
@@ -214,23 +453,123 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
     ) -> dict[str, Any]:
         """Queue or poll conversion. Select a native Marker mode (vllm for quality) on the first call.
 
-        Poll with the same document_id. Read more text with next_offset or get the complete
-        Markdown and images from /documents/{document_id}/bundle when ready.
+        Poll with the same document_id. Read more text with next_offset or retrieve the complete
+        Markdown and images archive with download_bundle_chunk when ready.
         """
         job = queue.jobs.get(document_id)
         if job is None:
             return {"status": "failed", "error": "Document ID is unknown or expired."}
+        if job.status == "uploading":
+            return {
+                "status": "uploading",
+                "document_id": job.id,
+                "folder": job.folder,
+                "received_bytes": job.received_bytes,
+                "size_bytes": job.size_bytes,
+                "error": "Upload is incomplete. Finish uploading before converting.",
+            }
         if job.status == "uploaded":
+            selected = job.mode or mode or settings.mode
+            if modes and selected not in modes:
+                return {
+                    "status": "failed",
+                    "error": f"Selected mode {selected} unavailable. Supported modes: {', '.join(modes)}.",
+                }
             queue.enqueue(job, mode)
             available.set()
-        result = {"document_id": job.id, "status": job.status, "folder": job.folder,
-                  "filename": f"{job.stem}.md", "mode": job.mode}
+        result: dict[str, Any] = {
+            "document_id": job.id,
+            "status": job.status,
+            "folder": job.folder,
+            "filename": f"{job.stem}.md",
+            "mode": job.mode,
+        }
         if job.status == "failed":
             result["error"] = job.error
         if job.status == "ready":
             path = queue.root / job.folder / result["filename"]
             result.update(await asyncio.to_thread(read_chunk, path, offset, max_chars))
         return result
+
+    @mcp.tool()
+    async def download_bundle_chunk(
+        document_id: str,
+        offset: Annotated[int, Field(ge=0)] = 0,
+        max_bytes: Annotated[int, Field(ge=1, le=MAX_CHUNK_BYTES)] = CHUNK_BYTES,
+    ) -> dict[str, Any]:
+        """Download a base64-encoded chunk of the completed result ZIP bundle."""
+        if not DOC_ID_RE.fullmatch(document_id):
+            return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
+        lock = lock_for(document_id)
+        active_bundles[document_id] = active_bundles.get(document_id, 0) + 1
+        try:
+            async with lock:
+                job = queue.jobs.get(document_id)
+                if job is None:
+                    return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
+                if job.status != "ready":
+                    return {
+                        "status": "error",
+                        "code": 409,
+                        "error": job.error or "Document is still processing.",
+                    }
+                bundle_path = queue.bundle(job)
+                meta = bundle_meta.get(document_id)
+                if not bundle_path.is_file():
+                    bundle_meta.pop(document_id, None)
+                    folder = queue.root / job.folder
+                    size = await asyncio.to_thread(tree_size, folder)
+                    wire_limit = settings.bundle_bytes + settings.bundle_bytes // 50 + 16 * 1024**2
+                    try:
+                        async with storage.reserve(size + size // 50 + 16 * 1024**2):
+                            with TemporaryDirectory(dir=queue.state, prefix=".tmp-") as directory:
+                                staged = Path(directory) / "result.zip"
+                                await asyncio.to_thread(make_bundle, folder, f"{job.stem}.md", staged)
+                                total_bytes, sha256_hex = await asyncio.to_thread(file_sha256, staged)
+                                if total_bytes > wire_limit:
+                                    return {
+                                        "status": "error",
+                                        "code": 500,
+                                        "error": "Conversion archive exceeds the configured bundle limit.",
+                                    }
+                                staged.replace(bundle_path)
+                                meta = (total_bytes, sha256_hex)
+                                bundle_meta[document_id] = meta
+                    except HTTPException as exc:
+                        return {"status": "error", "code": exc.status_code, "error": str(exc.detail)}
+                elif meta is None:
+                    meta = await asyncio.to_thread(file_sha256, bundle_path)
+                    bundle_meta[document_id] = meta
+
+                total_bytes, sha256_hex = meta
+                if offset > total_bytes:
+                    return {"status": "error", "code": 416, "error": "Offset exceeds bundle size."}
+                with suppress(OSError):
+                    os.utime(bundle_path, None)
+                raw = await asyncio.to_thread(read_slice, bundle_path, offset, max_bytes)
+                next_pos = offset + len(raw)
+                eof = next_pos >= total_bytes
+                return {
+                    "status": "ok",
+                    "document_id": job.id,
+                    "folder": job.folder,
+                    "filename": f"{job.stem}.md",
+                    "offset": offset,
+                    "next_offset": None if eof else next_pos,
+                    "total_bytes": total_bytes,
+                    "sha256": sha256_hex,
+                    "eof": eof,
+                    "data_base64": base64.b64encode(raw).decode("ascii"),
+                }
+        except FileNotFoundError:
+            bundle_meta.pop(document_id, None)
+            return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
+        finally:
+            remaining = active_bundles.get(document_id, 0) - 1
+            if remaining > 0:
+                active_bundles[document_id] = remaining
+            else:
+                active_bundles.pop(document_id, None)
 
     async def claim(request: Request):
         advertise(request)
@@ -299,36 +638,6 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
             raise HTTPException(405, "Unknown runner operation.")
         return Response(status_code=204)
 
-    async def download(request: Request):
-        job = get_job(request)
-        if job.status != "ready":
-            raise HTTPException(409, job.error or "Document is still processing.")
-        folder = queue.root / job.folder
-        if request.path_params["kind"] == "markdown":
-            return FileResponse(folder / f"{job.stem}.md", media_type="text/markdown")
-        if request.path_params["kind"] != "bundle":
-            raise HTTPException(404, "Unknown format.")
-        # Hold the reservation until the stream ends, including disconnects.
-        class BundleResponse(Response):
-            async def __call__(self, scope, receive, send):
-                size = await asyncio.to_thread(tree_size, folder)
-                async with storage.reserve(size + size // 50 + 16 * 1024**2):
-                    with TemporaryDirectory(dir=queue.state, prefix=".tmp-") as directory:
-                        archive = Path(directory) / "result.zip"
-                        await asyncio.to_thread(make_bundle, folder, f"{job.stem}.md", archive)
-                        response = FileResponse(archive, media_type="application/zip", filename=f"{job.folder}.zip")
-                        await response(scope, receive, send)
-
-        return BundleResponse()
-
-    async def delete(request: Request):
-        job = queue.jobs.get(request.path_params["document_id"])
-        if job:
-            if job.status in {"queued", "running"}:
-                raise HTTPException(409, "Document is in use.")
-            queue.remove(job)
-        return Response(status_code=204)
-
     async def health(_request: Request):
         return PlainTextResponse("ok")
 
@@ -350,10 +659,6 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
     return Starlette(
         routes=[
             Route("/health", health),
-            Route("/documents/capabilities", capabilities),
-            Route("/documents", upload, methods=["POST"]),
-            Route("/documents/{document_id}", delete, methods=["DELETE"]),
-            Route("/documents/{document_id}/{kind}", download),
             Route("/runner/claim", claim, methods=["POST"]),
             Route("/runner/{document_id}/{action}", runner, methods=["GET", "POST", "PUT"]),
             Mount("/", app=mcp.streamable_http_app()),
