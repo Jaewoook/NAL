@@ -359,6 +359,32 @@ func TestRunRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestPurgeableMetricsJSON(t *testing.T) {
+	m := sampleMetrics()
+	m.DiskPurgeableBytes = new(uint64(104_613_846_474))
+	m.Disks[0].PurgeableBytes = m.DiskPurgeableBytes
+	m.Disks[1].PurgeableBytes = new(uint64)
+	p := FromSystemMetrics("axis", m)
+	*m.DiskPurgeableBytes = 999
+	if p.DiskPurgeableBytes == nil || *p.DiskPurgeableBytes != 104_613_846_474 ||
+		p.Disks[0].PurgeableBytes == nil || *p.Disks[0].PurgeableBytes != 104_613_846_474 {
+		t.Fatalf("FromSystemMetrics aliased purgeable pointers: %+v", p)
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"disk_purgeable_bytes":104613846474`, `"purgeable_bytes":104613846474`, `"purgeable_bytes":0`} {
+		if !bytes.Contains(data, []byte(field)) {
+			t.Errorf("missing %s in %s", field, data)
+		}
+	}
+	data, err = json.Marshal(FromSystemMetrics("atlas", sampleMetrics()))
+	if err != nil || bytes.Contains(data, []byte("purgeable")) {
+		t.Errorf("unavailable estimates must be omitted, got %s, %v", data, err)
+	}
+}
+
 func TestFromSystemMetricsNilSafe(t *testing.T) {
 	got := FromSystemMetrics("atlas", nil)
 	if got.Hostname != "atlas" {

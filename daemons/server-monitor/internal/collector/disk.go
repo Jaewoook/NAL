@@ -186,6 +186,43 @@ func (c *Collector) PopulateAllDisks(ctx context.Context, m *models.SystemMetric
 	c.populateAllDisksWith(ctx, m, disk.PartitionsWithContext, disk.UsageWithContext)
 }
 
+// PopulatePrimaryPurgeable lazily queries estimated purgeable space for the
+// primary mount point (macOS only) and attaches it to m. Called only when a
+// disk alert/recovery is actually dispatched or during on-demand status
+// queries so the frequent daemon loop never blocks on macOS CacheDelete IPC.
+func (c *Collector) PopulatePrimaryPurgeable(ctx context.Context, m *models.SystemMetrics) {
+	if m == nil || m.DiskFailed || m.DiskPurgeableBytes != nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	mount := m.DiskMountPoint
+	if mount == "" {
+		mount = c.primaryMountPoint()
+	}
+	m.DiskPurgeableBytes = diskPurgeable(ctx, mount)
+	if m.DiskPurgeableBytes != nil && len(m.Disks) > 0 {
+		if i := models.PrimaryDiskIndex(m.Disks, mount, m.DiskTotalBytes); i >= 0 {
+			m.Disks[i].PurgeableBytes = new(*m.DiskPurgeableBytes)
+		}
+	}
+}
+
+// PopulatePurgeable queries estimated purgeable space for the primary mount
+// and any additional mounted filesystems in m.Disks (macOS only). Used for
+// on-demand status queries (`/server-monitor disk`, `GET /metrics`, `metrics`).
+func (c *Collector) PopulatePurgeable(ctx context.Context, m *models.SystemMetrics) {
+	if m == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.PopulatePrimaryPurgeable(ctx, m)
+	populateSecondaryPurgeable(ctx, m)
+}
+
 func (c *Collector) populateAllDisksWith(
 	ctx context.Context,
 	metrics *models.SystemMetrics,
@@ -293,6 +330,9 @@ func (c *Collector) populateAllDisksWith(
 
 	sortDiskUsages(disks, primaryMount)
 	if len(disks) > 0 {
+		if i := models.PrimaryDiskIndex(disks, primaryMount, metrics.DiskTotalBytes); i >= 0 && !metrics.DiskFailed && metrics.DiskPurgeableBytes != nil {
+			disks[i].PurgeableBytes = new(*metrics.DiskPurgeableBytes)
+		}
 		metrics.Disks = disks
 	}
 }

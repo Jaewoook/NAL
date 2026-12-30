@@ -397,11 +397,11 @@ func formatHostSection(kind string, r hostResult) string {
 	case "ram":
 		fmt.Fprintf(&sb, "  • RAM: %s\n", formatRAM(m))
 	case "disk":
-		writeDiskLines(&sb, m, false)
+		writeDiskLines(&sb, m, false, true)
 	case "usage":
 		fmt.Fprintf(&sb, "  • CPU: %s\n", formatCPU(m))
 		fmt.Fprintf(&sb, "  • RAM: %s\n", formatRAM(m))
-		writeDiskLines(&sb, m, true)
+		writeDiskLines(&sb, m, true, false)
 		fmt.Fprintf(&sb, "  • GPU: %s\n", formatGPUUtil(m))
 		if m.UptimeSeconds > 0 {
 			fmt.Fprintf(&sb, "  • Uptime: %s\n", models.FormatUptime(m.UptimeSeconds))
@@ -426,7 +426,7 @@ func formatRAM(m *metricsapi.Payload) string {
 	return line
 }
 
-func writeDiskLines(sb *strings.Builder, m *metricsapi.Payload, prefixLabel bool) {
+func writeDiskLines(sb *strings.Builder, m *metricsapi.Payload, prefixLabel, includePurgeable bool) {
 	validDisks := make([]metricsapi.DiskPayload, 0, len(m.Disks))
 	for _, d := range m.Disks {
 		mp := sanitizeSlackInline(d.MountPoint)
@@ -464,6 +464,9 @@ func writeDiskLines(sb *strings.Builder, m *metricsapi.Payload, prefixLabel bool
 				models.FormatBytes(d.UsedBytes),
 				models.FormatBytes(d.TotalBytes),
 				models.FormatBytes(d.AvailableBytes))
+			if includePurgeable && d.PurgeableBytes != nil {
+				entry += " · " + models.FormatPurgeable(*d.PurgeableBytes)
+			}
 			if prefixLabel {
 				fmt.Fprintf(sb, "  • Disk (%s): %s\n", d.MountPoint, entry)
 			} else {
@@ -486,6 +489,9 @@ func writeDiskLines(sb *strings.Builder, m *metricsapi.Payload, prefixLabel bool
 			models.FormatBytes(m.DiskUsedBytes),
 			models.FormatBytes(m.DiskTotalBytes),
 			models.FormatBytes(m.DiskAvailableBytes))
+		if includePurgeable && m.DiskPurgeableBytes != nil {
+			line += " · " + models.FormatPurgeable(*m.DiskPurgeableBytes)
+		}
 	}
 	if primaryMount != "" {
 		if prefixLabel {

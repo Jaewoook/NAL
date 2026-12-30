@@ -155,14 +155,15 @@ func (c *Collector) CollectContext(ctx context.Context) (*models.SystemMetrics, 
 	return metrics, errors.Join(errs...)
 }
 
-// CollectStatusContext adds multi-mount disk usage and GPU utilization to an
-// on-demand status sample.
+// CollectStatusContext adds multi-mount disk usage, macOS purgeable space
+// estimates, and GPU utilization to an on-demand status sample.
 func (c *Collector) CollectStatusContext(ctx context.Context) (*models.SystemMetrics, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	metrics, err := c.CollectContext(ctx)
 	c.PopulateAllDisks(ctx, metrics)
+	c.PopulatePurgeable(ctx, metrics)
 	c.collectGPUUtilization(ctx, metrics)
 	return metrics, err
 }

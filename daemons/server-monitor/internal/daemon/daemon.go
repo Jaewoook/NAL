@@ -49,6 +49,13 @@ type DiskPopulator interface {
 	PopulateAllDisks(context.Context, *models.SystemMetrics)
 }
 
+// PrimaryPurgeablePopulator is an optional extension of MetricsCollector that
+// lazily populates estimated purgeable space for the primary mount only when
+// a disk alert or recovery is actually emitted.
+type PrimaryPurgeablePopulator interface {
+	PopulatePrimaryPurgeable(context.Context, *models.SystemMetrics)
+}
+
 // AnomalyDetector evaluates system metrics and emits raw condition events.
 type AnomalyDetector interface {
 	Evaluate(*models.SystemMetrics) []models.RawConditionEvent
@@ -336,6 +343,24 @@ func (d *Daemon) step(ctx context.Context) (metrics *models.SystemMetrics) {
 		alerts := d.alertMgr.ProcessEvents(events, metrics)
 		for _, a := range alerts {
 			alertCopy := a
+			if alertCopy.MetricName == models.RuleDisk && alertCopy.Purgeable == nil && !metrics.DiskFailed {
+				if populator, ok := d.collector.(PrimaryPurgeablePopulator); ok {
+					pctx := ctx
+					if pctx == nil {
+						pctx = context.Background()
+					}
+					var cancel context.CancelFunc
+					if d.collectTimeout > 0 {
+						pctx, cancel = context.WithTimeout(pctx, d.collectTimeout)
+					}
+					copied := *metrics
+					populator.PopulatePrimaryPurgeable(pctx, &copied)
+					if cancel != nil {
+						cancel()
+					}
+					alertCopy.SetPurgeable(copied.DiskMountPoint, copied.DiskPurgeableBytes)
+				}
+			}
 			if !d.dispatch(ctx, &alertCopy, fmt.Sprintf("alert %q", alertCopy.Title)) &&
 				ctx.Err() == nil && alertCopy.Level != models.AlertLevelResolved && alertCopy.MetricName != "" {
 				// All configured channels failed: shorten cooldown to a bounded retry backoff

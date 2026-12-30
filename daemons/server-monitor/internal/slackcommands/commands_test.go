@@ -779,6 +779,60 @@ func TestHandlerUsageUsesConfiguredCommandName(t *testing.T) {
 	}
 }
 
+func TestSlackPurgeableCapacity(t *testing.T) {
+	newPayload := func(t *testing.T) metricsapi.Payload {
+		t.Helper()
+		var payload metricsapi.Payload
+		if err := json.Unmarshal([]byte(`{
+			"disk_mount_point":"/","disk_percent":90,"disk_total_bytes":107374182400,
+			"disk_used_bytes":96636764160,"disk_available_bytes":10737418240,
+			"disk_purgeable_bytes":21474836480,
+			"disks":[
+				{"mount_point":"/","used_percent":90,"total_bytes":107374182400,
+				 "used_bytes":96636764160,"available_bytes":10737418240,"purgeable_bytes":21474836480},
+				{"mount_point":"/Volumes/Other","total_bytes":1073741824,"purgeable_bytes":0}
+			]}`), &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload
+	}
+
+	t.Run("disk includes purgeable estimates", func(t *testing.T) {
+		payload := newPayload(t)
+		host := hostResult{DisplayName: "axis", Metrics: &payload}
+		reply := formatHostSection("disk", host)
+		if !strings.Contains(reply, "90.0% (90.0 GiB / 100.0 GiB, 10.0 GiB free)") ||
+			strings.Count(reply, "Purgeable (estimated): 20.0 GiB") != 1 ||
+			!strings.Contains(reply, "Purgeable (estimated): 0 B") {
+			t.Fatalf("expected separate free space and per-mount estimates:\n%s", reply)
+		}
+		payload.Disks = nil
+		if got := formatHostSection("disk", host); !strings.Contains(got, "Purgeable (estimated): 20.0 GiB") {
+			t.Errorf("missing primary-only estimate:\n%s", got)
+		}
+		payload.DiskFailed = true
+		if got := formatHostSection("disk", host); strings.Contains(got, "Purgeable") {
+			t.Errorf("failed disk showed an estimate:\n%s", got)
+		}
+		host.Metrics = healthyMetrics("atlas")
+		if got := formatHostSection("disk", host); strings.Contains(got, "Purgeable") {
+			t.Errorf("legacy peer showed a fabricated estimate:\n%s", got)
+		}
+	})
+
+	t.Run("usage omits purgeable estimates", func(t *testing.T) {
+		payload := newPayload(t)
+		host := hostResult{DisplayName: "axis", Metrics: &payload}
+		if got := formatHostSection("usage", host); strings.Contains(got, "Purgeable") {
+			t.Errorf("usage reply must omit purgeable estimates:\n%s", got)
+		}
+		payload.Disks = nil
+		if got := formatHostSection("usage", host); strings.Contains(got, "Purgeable") {
+			t.Errorf("primary-only usage reply must omit purgeable estimates:\n%s", got)
+		}
+	})
+}
+
 func TestHandleDiskSubcommandAndEdgeCases(t *testing.T) {
 	t.Run("multi-mount disk reply", func(t *testing.T) {
 		axisMetrics := healthyMetrics("axis")

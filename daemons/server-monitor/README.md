@@ -195,6 +195,24 @@ only to the invoker), restricted to the configured `team_id` and optional
 `allowed_users` / `allowed_channels` lists, and each host section reports an
 explicit `unavailable` or per-host error instead of fabricated zeros.
 
+On macOS, `/server-monitor disk` shows **Purgeable (estimated)** for each
+mount that reports it, and Slack disk alerts and recoveries include the
+estimate for the monitored mount. For example,
+
+```text
+  • /: 65.6% (149.8 GiB / 228.3 GiB, 78.4 GiB free) · Purgeable (estimated): 97.4 GiB
+```
+
+The estimate is the difference between macOS capacity for important usage
+and ordinary available capacity. macOS may cache it, so the amount actually
+reclaimed can vary. Free space, usage percentages, and alert thresholds still
+use filesystem statistics. Reading this value never triggers a purge.
+
+The metrics CLI and `GET /metrics` expose optional `disk_purgeable_bytes`
+and `disks[].purgeable_bytes` fields. A measured zero appears as `0 B`.
+Slack omits the estimate for older peers, unsupported systems, and failed
+or timed-out lookups. No configuration change is required.
+
 Setup:
 
 1. Create a Slack app with **Socket Mode** and the `/server-monitor` slash

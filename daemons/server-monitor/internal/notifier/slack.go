@@ -99,6 +99,15 @@ func buildSlackPayload(alert *models.Alert) slackPayload {
 		details = fmt.Sprintf("Current: %s · Threshold: %s",
 			alert.FormatValue(alert.CurrentValue), alert.FormatValue(alert.ThresholdValue))
 	}
+	if alert.Purgeable != nil {
+		if details != "" {
+			details += "\n"
+		}
+		details += models.FormatPurgeable(alert.Purgeable.Bytes)
+		if alert.Purgeable.MountPoint != "" {
+			details += " (" + alert.Purgeable.MountPoint + ")"
+		}
+	}
 	if temperatures := alert.FormatTemperatures(); temperatures != "" {
 		if details != "" {
 			details += "\n"
