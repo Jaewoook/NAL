@@ -114,3 +114,57 @@ Checks performed:
 2. `test_openai_completion`: Validates `/v1/chat/completions` API responses.
 3. `test_anthropic_messages`: Validates `/v1/messages` protocol translation.
 4. `test_tool_definitions`: Validates OpenAI and Anthropic tool calling schemas and live execution.
+
+---
+
+## 6. 새 AI 모델 추가하기 (PR 머지 자동 배포 워크플로우)
+
+목표: 원하는 로컬 MLX 모델을 [`aigateway.jaewook.dev`](https://aigateway.jaewook.dev/)의 Models 목록에 안전하게 추가합니다.
+
+### 절차
+
+1. **[`ml.jaewook.dev`](https://ml.jaewook.dev/)에서 모델 다운로드**
+   - Atlas oMLX 대시보드에서 사용할 MLX 모델을 다운로드합니다.
+2. **실제 oMLX 모델 ID 확인**
+   - `ml.jaewook.dev` 대시보드(또는 Atlas oMLX `GET /v1/models`)에 표시되는 **정확한 모델 ID**를 확인합니다.
+   - 참고: HuggingFace Repo 이름이 `mlx-community/Qwen4-35B-A3B-oQ4e-mtp`여도 oMLX `/v1/models`에서는 보통 로컬 디렉터리 이름인 `Qwen4-35B-A3B-oQ4e-mtp`로 노출됩니다. 배포 단계에서 Axis가 실제 Atlas oMLX `/v1/models`와 대조하므로 일치하는 ID를 사용해야 합니다.
+3. **[`services/aigateway/config.yaml`](./config.yaml)에 모델 추가**
+   - 아래 **두 곳**을 모두 수정합니다:
+     1. `litellm_settings.public_model_groups`에 사용자에게 보여줄 `model_name` 추가
+     2. `model_list`에 동일한 `model_name`과 `litellm_params.model: "openai/<oMLX 모델 ID>"` 추가
+   ```yaml
+   litellm_settings:
+     public_model_groups:
+       # ... 기존 모델들 ...
+       - "Qwen 4 35B A3B (4Bit)"
+
+   model_list:
+     - model_name: "Qwen 4 35B A3B (4Bit)"
+       litellm_params:
+         model: "openai/Qwen4-35B-A3B-oQ4e-mtp"
+         api_base: "os.environ/ATLAS_OPEN_API_BASE"
+         api_key: "omlx-local"
+         temperature: 0.6
+         top_p: 0.95
+         input_cost_per_token: 0.00000075
+         output_cost_per_token: 0.00000375
+       model_info:
+         mode: "chat"
+         max_input_tokens: 131072
+         max_output_tokens: 16384
+         supports_reasoning: true
+         supports_function_calling: true
+         supports_vision: true
+   ```
+   - (선택) 로컬에서 사전 검증:
+     ```bash
+     python3 services/aigateway/scripts/validate-config.py services/aigateway/config.yaml
+     ```
+4. **커밋 및 PR 생성 (`github.com/Jaewoook/NAL`)**
+   - Conventional Commits 형식(예: `feat(aigateway): add Qwen 4 35B A3B model`)으로 커밋하고 PR을 생성합니다.
+   - PR이 열리면 **AI Gateway Config CI**가 YAML 문법, 중복 키, `public_model_groups` 정합성, `openai/` 접두사 및 시크릿 누출 여부를 자동 검사합니다.
+5. **PR 머지 → 자동 배포 완료**
+   - `main`에 머지되면 **AI Gateway Deploy** 워크플로우가 Axis의 [`daemons/aigateway-deploy`](../../daemons/aigateway-deploy/README.md) 서명 웹훅을 즉시 호출합니다.
+   - Axis 데몬은 `main` 커밋에서 `config.yaml`을 직접 가져와 ① 정적 검증 ② Atlas oMLX `/v1/models` 실존 여부 확인 ③ 격리 경로 반영 및 `aigateway` 재시작 ④ `/health/liveliness`·`/health/readiness`·`/v1/models` 헬스체크를 수행합니다.
+   - 모델이 oMLX에 없으면 컨테이너를 건드리지 않고 배포를 차단하며, 재시작 후 헬스체크에 실패하면 이전 설정으로 **자동 롤백**하고 GitHub Actions 및 Slack으로 결과를 알립니다.
+   - **주의 (`STORE_MODEL_IN_DB=True`)**: `config.yaml`에 정의된 모델은 파일이 단일 진실 공급원(SoT)입니다. 같은 모델을 Admin UI에서 중복 등록하지 말고 항상 `services/aigateway/config.yaml` PR로만 추가·수정·삭제하세요. 또한 `services/llm/guest-config.yaml` 또는 `services/threat-herald/threat-herald.yaml`이 참조하는 모델을 제거·개명할 때는 해당 설정도 같은 PR에서 함께 업데이트해야 CI가 통과합니다.
