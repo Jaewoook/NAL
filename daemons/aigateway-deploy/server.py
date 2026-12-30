@@ -66,26 +66,46 @@ SENSITIVE_LOG_RE = re.compile(
 )
 OMLX_DOCKER_MODES = {"auto", "always", "never"}
 DOCKER_OMLX_FETCH_SCRIPT = (
-    "import json, os, urllib.request; "
-    "url = os.environ['OMLX_CHECK_URL']; "
-    "key = os.environ.get('OMLX_CHECK_KEY', ''); "
+    "import json, sys, urllib.request; "
+    "cfg = json.load(sys.stdin); "
+    "url = cfg['url']; "
+    "key = cfg.get('api_key', ''); "
     "hdrs = {'Accept': 'application/json'}; "
     "hdrs.update({'Authorization': 'Bearer ' + key} if key else {}); "
     "req = urllib.request.Request(url, headers=hdrs, method='GET'); "
     "resp = urllib.request.urlopen(req, timeout=10); "
-    "payload = json.loads(resp.read().decode('utf-8', errors='replace')); "
+    "code = getattr(resp, 'status', 200); "
+    "code == 200 or sys.exit(f'unexpected HTTP {code}'); "
+    "payload = json.loads(resp.read(1024 * 1024).decode('utf-8', errors='replace')); "
+    "resp.close(); "
     "data = payload.get('data') if isinstance(payload, dict) else None; "
-    "assert isinstance(data, list), 'oMLX response missing data list'; "
+    "isinstance(data, list) or sys.exit('oMLX response missing data list'); "
     "print(json.dumps(sorted({item['id'].strip() for item in data if isinstance(item, dict) and isinstance(item.get('id'), str) and item['id'].strip()})))"
 )
 
 
 def is_local_network_block_error(message: str) -> bool:
-    """Detect macOS 15+ LaunchAgent Local Network privacy blocks (Errno 65)."""
+    """Detect macOS 15+ LaunchAgent Local Network privacy blocks (Errno 65/51/1)."""
+    lowered = message.lower()
+    if re.search(r"\berrno (?:1|51|65)\b", lowered):
+        return True
+    return any(
+        needle in lowered
+        for needle in (
+            "no route to host",
+            "ehostunreach",
+            "host is unreachable",
+            "network is unreachable",
+            "operation not permitted",
+        )
+    )
+
+
+def _is_container_unavailable_error(message: str) -> bool:
     lowered = message.lower()
     return any(
         needle in lowered
-        for needle in ("errno 65", "no route to host", "ehostunreach", "host is unreachable")
+        for needle in ("is not running", "no such container", "is restarting", "is paused")
     )
 
 
@@ -173,7 +193,7 @@ class DeployConfig:
                 "(e.g. http://192.168.0.4:8000/v1)"
             )
 
-        omlx_via_docker = (source.get("OMLX_CHECK_VIA_DOCKER") or "auto").strip().lower()
+        omlx_via_docker = ((source.get("OMLX_CHECK_VIA_DOCKER") or "").strip() or "auto").lower()
         if omlx_via_docker not in OMLX_DOCKER_MODES:
             raise ValueError(
                 f"Invalid OMLX_CHECK_VIA_DOCKER {omlx_via_docker!r}; expected one of {sorted(OMLX_DOCKER_MODES)}"
@@ -517,6 +537,7 @@ class DeployManager:
         args: list[str],
         *,
         env_extra: dict[str, str] | None = None,
+        stdin_text: str | None = None,
         timeout: int = 60,
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
@@ -528,6 +549,7 @@ class DeployManager:
                 cmd,
                 cwd=str(self.config.service_dir),
                 env=env,
+                input=stdin_text,
                 text=True,
                 capture_output=True,
                 timeout=timeout,
@@ -609,32 +631,58 @@ class DeployManager:
         return redact_text(combined.strip())[-2000:]
 
     def _fetch_omlx_models_via_docker(self, omlx_url: str, api_key: str) -> list[str]:
-        """Query Atlas oMLX /v1/models from inside the running aigateway container.
+        """Query Atlas oMLX /v1/models from the Docker/OrbStack network.
 
-        Used as an automatic fallback on macOS 15+ where LaunchAgents can hit
-        Local Network privacy blocks (Errno 65: No route to host) to RFC1918
-        LAN addresses while OrbStack containers already have authorized LAN access.
+        Passes URL and API key over stdin (never in process argv) to `docker exec -i`
+        against the running aigateway container; if that container is stopped or
+        missing, falls back to a one-shot `docker compose run --rm --no-deps -T`
+        so recovery PRs still work even when aigateway is down.
         """
         endpoint = self.validator.normalize_omlx_models_url(omlx_url)
+        stdin_payload = json.dumps({"url": endpoint, "api_key": api_key})
         proc = self._run_docker(
             [
                 "exec",
-                "-e",
-                f"OMLX_CHECK_URL={endpoint}",
-                "-e",
-                f"OMLX_CHECK_KEY={api_key}",
+                "-i",
                 self.config.container_name,
                 "python3",
                 "-c",
                 DOCKER_OMLX_FETCH_SCRIPT,
             ],
+            stdin_text=stdin_payload,
             timeout=20,
         )
+        if proc.returncode != 0 and _is_container_unavailable_error(
+            (proc.stderr or "") + "\n" + (proc.stdout or "")
+        ):
+            LOGGER.info(
+                "Container '%s' is unavailable for docker exec; probing oMLX via ephemeral compose container",
+                self.config.container_name,
+            )
+            proc = self._run_docker(
+                [
+                    "compose",
+                    "--project-directory",
+                    str(self.config.service_dir),
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "-T",
+                    "--entrypoint",
+                    "python3",
+                    "aigateway",
+                    "-c",
+                    DOCKER_OMLX_FETCH_SCRIPT,
+                ],
+                env_extra={"AIGATEWAY_CONFIG_PATH": str(self.config.active_config_path)},
+                stdin_text=stdin_payload,
+                timeout=30,
+            )
         if proc.returncode != 0:
             detail = redact_text((proc.stderr or proc.stdout).strip())
             raise RuntimeError(
-                f"Failed to reach oMLX endpoint {endpoint} via container "
-                f"{self.config.container_name!r} (exit {proc.returncode}): {detail}"
+                f"Failed to reach oMLX endpoint {endpoint} via Docker network "
+                f"(exit {proc.returncode}): {detail}"
             )
         try:
             parsed = json.loads(proc.stdout.strip())
@@ -1350,13 +1398,14 @@ def main() -> int:
     signal.signal(signal.SIGINT, _shutdown)
 
     LOGGER.info(
-        "Listening on http://%s:%d (repo=%s branch=%s config=%s omlx_check=%s)",
+        "Listening on http://%s:%d (repo=%s branch=%s config=%s omlx_check=%s omlx_via_docker=%s)",
         config.listen_host,
         config.listen_port,
         config.github_repo,
         config.github_branch,
         config.active_config_path,
         bool(config.omlx_api_base),
+        config.omlx_check_via_docker,
     )
     try:
         server.serve_forever()

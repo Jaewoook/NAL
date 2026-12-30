@@ -661,6 +661,14 @@ class DeployServerTest(unittest.TestCase):
         )
         self.assertEqual(err_code, 400)
 
+    def test_local_network_errno_matches_whole_number(self) -> None:
+        for code in (1, 51, 65, 13, 110, 111):
+            with self.subTest(code=code):
+                self.assertEqual(
+                    deploy_server.is_local_network_block_error(f"[Errno {code}]"),
+                    code in (1, 51, 65),
+                )
+
     def test_omlx_docker_fallback_on_macos_errno_65(self) -> None:
         cfg = self.make_config()
         mgr = deploy_server.DeployManager(cfg, validator_module=validator)
@@ -675,7 +683,7 @@ class DeployServerTest(unittest.TestCase):
             stderr="",
         )
 
-        # mode=auto falls back to docker exec on Errno 65
+        # mode=auto falls back to docker exec on Errno 65, passing credentials over stdin (not argv)
         with (
             mock.patch.object(validator, "fetch_omlx_models", side_effect=errno65_err),
             mock.patch.object(mgr, "_run_docker", return_value=docker_ok) as docker_mock,
@@ -683,6 +691,63 @@ class DeployServerTest(unittest.TestCase):
             models = mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
             self.assertEqual(models, ["GLM-5.3-Flash-oQ2e-mtp", "Muse-Glimmer-1.5-30B-oQ4e"])
             docker_mock.assert_called_once()
+            argv_passed = docker_mock.call_args.args[0]
+            self.assertNotIn("omlx-local", " ".join(argv_passed))
+            stdin_data = json.loads(docker_mock.call_args.kwargs["stdin_text"])
+            self.assertEqual(stdin_data["url"], "http://192.168.0.4:8000/v1/models")
+            self.assertEqual(stdin_data["api_key"], "omlx-local")
+
+        # When aigateway container is stopped, falls back to ephemeral docker compose run --rm --no-deps -T
+        stopped_err = subprocess.CompletedProcess(
+            args=["docker"],
+            returncode=1,
+            stdout="",
+            stderr="Error response from daemon: container aigateway is not running",
+        )
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=errno65_err),
+            mock.patch.object(mgr, "_run_docker", side_effect=[stopped_err, docker_ok]) as docker_mock,
+        ):
+            models = mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            self.assertEqual(models, ["GLM-5.3-Flash-oQ2e-mtp", "Muse-Glimmer-1.5-30B-oQ4e"])
+            self.assertEqual(docker_mock.call_count, 2)
+            second_argv = docker_mock.call_args_list[1].args[0]
+            self.assertIn("compose", second_argv)
+            self.assertIn("--no-deps", second_argv)
+            self.assertIn("-T", second_argv)
+
+        # HTTP 404 inside docker exec must NOT trigger ephemeral compose fallback
+        http_404_err = subprocess.CompletedProcess(
+            args=["docker"],
+            returncode=1,
+            stdout="",
+            stderr="urllib.error.HTTPError: HTTP Error 404: Not Found",
+        )
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=errno65_err),
+            mock.patch.object(mgr, "_run_docker", return_value=http_404_err) as docker_mock,
+        ):
+            with self.assertRaises(RuntimeError):
+                mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            docker_mock.assert_called_once()
+
+        # Whitespace-only OMLX_CHECK_VIA_DOCKER defaults to auto; invalid mode raises ValueError
+        ws_cfg = deploy_server.DeployConfig.from_env(
+            {
+                "DEPLOY_WEBHOOK_SECRET": TEST_SECRET,
+                "OMLX_API_BASE": "http://192.168.0.4:8000/v1",
+                "OMLX_CHECK_VIA_DOCKER": "   ",
+            }
+        )
+        self.assertEqual(ws_cfg.omlx_check_via_docker, "auto")
+        with self.assertRaises(ValueError):
+            deploy_server.DeployConfig.from_env(
+                {
+                    "DEPLOY_WEBHOOK_SECRET": TEST_SECRET,
+                    "OMLX_API_BASE": "http://192.168.0.4:8000/v1",
+                    "OMLX_CHECK_VIA_DOCKER": "bogus",
+                }
+            )
 
         # Non-local-network error (e.g. HTTP 401) must NOT retry via docker
         auth_err = RuntimeError("oMLX endpoint http://192.168.0.4:8000/v1/models returned HTTP 401")
