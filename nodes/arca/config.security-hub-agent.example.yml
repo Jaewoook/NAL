@@ -5,7 +5,7 @@
 # with owner-only permissions:
 #   install -m 600 nodes/arca/config.security-hub-agent.example.yml daemons/security-hub/config.agent.yml
 
-node_name: "arca"
+node_name: "Arca"
 agent_token: "replace-with-shared-lan-agent-secret"
 
 # Central Security Hub URL on Axis (outbound HTTP long-polling; no listening port required)

@@ -24,10 +24,10 @@ Host-level setup and deployment runbook for **Arca** (Synology DS925+, AMD Ryzen
 
 ## 1. DSM Firewall Rules
 
-Before starting `portainer-agent`, restrict its agent port in **Control Panel → Security → Firewall**:
+Before starting `portainer-agent` or enabling `server-monitor`'s `metrics_api`, restrict both LAN-only ports in **Control Panel → Security → Firewall**:
 
-- **Allow** TCP `9001` from **Axis (`192.168.0.2`)** only.
-- **Deny** TCP `9001` from all other sources.
+- **Allow** TCP `9001` (`portainer-agent`) and TCP `9109` (`server-monitor` `/metrics`, when enabled) from **Axis (`192.168.0.2`)** only.
+- **Deny** TCP `9001` and TCP `9109` from all other sources.
 
 ## 2. Docker Services (`portainer-agent` + `cloudflare-tunnel`)
 
@@ -86,7 +86,7 @@ make -C daemons/security-hub agent-linux-amd64
 make -C daemons/server-monitor build-linux-amd64
 ```
 
-Create `daemons/security-hub/build` on Arca and copy the built binaries using `scp -O` (legacy SCP avoids Synology SFTP's shared-folder chroot):
+Create `daemons/security-hub/build` on Arca and copy the built binaries using `scp -O` (legacy SCP avoids Synology SFTP's shared-folder chroot; if SSH uses a custom port on Arca, add `-p <port>` to `ssh` and `-P <port>` to `scp`):
 
 ```sh
 ssh <arca-user>@<arca-lan-ip> "mkdir -p /volume2/docker/NAL/daemons/security-hub/build"
@@ -107,7 +107,12 @@ chmod +x daemons/security-hub/build/security-hub-agent daemons/server-monitor/se
 
 install -m 600 nodes/arca/config.security-hub-agent.example.yml daemons/security-hub/config.agent.yml
 install -m 600 nodes/arca/config.server-monitor.example.yml daemons/server-monitor/config.yml
-# Edit both files to fill in agent_token and notification credentials
+# Edit both files (keeping mode 600):
+# - config.agent.yml: set agent_token and hub_url
+# - config.yml: keep health.disk.mount_point: "/volume2", enable notification
+#   channels, and if Axis polls Arca for `/server-monitor` Slack slash commands,
+#   enable metrics_api with listen_addr "0.0.0.0:9109" (or "<arca-lan-ip>:9109")
+#   and a random auth_token matching Axis's notifications.slack_commands.peers entry
 ```
 
 Test both binaries in foreground first:
@@ -118,7 +123,7 @@ Test both binaries in foreground first:
 (cd daemons/security-hub && sudo ./build/security-hub-agent agent scan)
 ```
 
-Switch to a full root login shell (`sudo -i`) to install and start the DSM systemd services (DSM 7 does not support `systemctl --user` or `--now`, and `sudo <cmd>` alone can fail to reach D-Bus):
+Switch to a full root login shell (`sudo -i`) to install and start the DSM systemd services (DSM 7 does not support `systemctl --user` or `--now`, and `sudo <cmd>` alone can fail to reach D-Bus). Pass `-user <arca-user>` for `server-monitor` so it runs as the owner of `config.yml` and the checkout directory:
 
 ```sh
 sudo -i
@@ -127,15 +132,17 @@ cd /volume2/docker/NAL
 ./manage-daemon.sh install security-hub-agent
 ./manage-daemon.sh start security-hub-agent
 
-./manage-daemon.sh install server-monitor
+./manage-daemon.sh install server-monitor -user <arca-user>
 systemctl enable server-monitor.service
 ./manage-daemon.sh start server-monitor
 ```
 
-Then open `https://securityhub.jaewook.dev` → **Manage Nodes** and approve **arca**.
+Then open `https://securityhub.jaewook.dev` → **Manage Nodes** and approve **Arca**.
 
 > [!NOTE]
-> DSM keeps `/etc/systemd/system/` across routine updates. If a major DSM upgrade ever clears custom unit enablement, re-run the `install`/`enable` commands above inside `sudo -i` (or add a root **Boot-up** Triggered Task in **Control Panel → Task Scheduler** that ensures both services are started).
+> - DSM keeps `/etc/systemd/system/` across routine updates. If a major DSM upgrade ever clears custom unit enablement, re-run the `install`/`enable` commands above inside `sudo -i` (or add a root **Boot-up** Triggered Task in **Control Panel → Task Scheduler** that ensures both services are started).
+> - After editing `daemons/security-hub/config.agent.yml` (`hub_url`, `node_name`, or `agent_token`), re-run `./manage-daemon.sh install security-hub-agent` before `./manage-daemon.sh restart security-hub-agent` so the generated unit flags and `/etc/security-hub/agent.env` pick up the new values.
+> - After editing `daemons/server-monitor/config.yml`, keep permissions at `600` (owned by `<arca-user>`) and run `./manage-daemon.sh restart server-monitor`.
 
 ### Verify & Rollback (Daemons)
 
@@ -145,6 +152,8 @@ Inside `sudo -i` from `/volume2/docker/NAL`:
 # Health check
 ./manage-daemon.sh status security-hub-agent
 ./manage-daemon.sh status server-monitor
+# Confirm server-monitor /metrics is reachable from Axis when metrics_api is enabled (run from Axis):
+# curl -fsS -H "Authorization: Bearer <metrics-api-auth-token>" http://<arca-lan-ip>:9109/metrics
 
 # Rollback
 ./manage-daemon.sh stop security-hub-agent
