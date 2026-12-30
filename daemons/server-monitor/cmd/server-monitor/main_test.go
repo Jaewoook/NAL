@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jaewoook/server-monitor/internal/config"
+	"github.com/jaewoook/server-monitor/internal/diskpurge"
 	"github.com/jaewoook/server-monitor/internal/metricsapi"
 	"github.com/jaewoook/server-monitor/internal/models"
 	"github.com/jaewoook/server-monitor/internal/service"
@@ -693,4 +694,103 @@ health:
 			t.Errorf("expected partial report on stdout to contain %q, got:\n%s", want, out)
 		}
 	}
+}
+
+func TestPurgeCommandNotConfigured(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yml")
+	if err := os.WriteFile(cfgPath, []byte("server:\n  name: purge-disabled\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runApp([]string{"purge", "-config", cfgPath}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("expected non-zero exit when purge is not enabled")
+	}
+	if !strings.Contains(stdout.String(), "Status:   not_configured") {
+		t.Errorf("unexpected stdout:\n%s", stdout.String())
+	}
+}
+
+func TestPurgeCommandEnabledJSONAndText(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yml")
+	cfgContent := `
+server:
+  name: "purge-cli-node"
+health:
+  disk:
+    mount_point: "/"
+    purge:
+      enabled: true
+      command:
+        - "/bin/echo"
+        - "cleaned-ok"
+      timeout_seconds: 15
+      cooldown_minutes: 0
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("text output", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := runApp([]string{"purge", "-config", cfgPath}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("expected exit 0, got %d (stderr: %s, stdout: %s)", code, stderr.String(), stdout.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{"Server Monitor: Disk Purge", "Server:   purge-cli-node", "Status:   ok", "Disk (/):", "cleaned-ok"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("purge stdout missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("json output", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := runApp([]string{"purge", "-config", cfgPath, "-json"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr.String())
+		}
+		var res diskpurge.Result
+		if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+			t.Fatalf("invalid JSON: %v\n%s", err, stdout.String())
+		}
+		if res.Status != diskpurge.StatusOK || res.Hostname != "purge-cli-node" || res.Output != "cleaned-ok" {
+			t.Errorf("unexpected JSON result: %+v", res)
+		}
+		if res.Before == nil || res.After == nil {
+			t.Errorf("expected before/after snapshots in result: %+v", res)
+		}
+	})
+
+	t.Run("rejects unexpected positional args", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := runApp([]string{"purge", "-config", cfgPath, "atlas"}, &stdout, &stderr)
+		if code == 0 {
+			t.Fatal("expected non-zero exit for extra positional argument")
+		}
+		if !strings.Contains(stderr.String(), "unexpected arguments") {
+			t.Errorf("expected unexpected arguments error on stderr, got: %s", stderr.String())
+		}
+	})
+
+	t.Run("respects canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var stdout, stderr bytes.Buffer
+		code := runApp([]string{"purge", "-config", cfgPath, "-json"}, &stdout, &stderr, WithContext(ctx))
+		if code == 0 {
+			t.Fatal("expected non-zero exit for canceled context")
+		}
+		var res diskpurge.Result
+		if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		if res.Status != diskpurge.StatusFailed || !strings.Contains(res.Message, "canceled") {
+			t.Errorf("unexpected canceled result: %+v", res)
+		}
+	})
 }

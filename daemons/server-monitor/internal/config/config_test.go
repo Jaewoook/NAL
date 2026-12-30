@@ -450,12 +450,98 @@ func TestSlackCommandsDefaults(t *testing.T) {
 	// Zero/blank values from YAML fall back to defaults.
 	cfg.Notifications.Commands.Command.Name = ""
 	cfg.Notifications.Commands.PeerTimeoutSec = 0
+	cfg.Notifications.Commands.PeerPurgeTimeoutSec = 0
 	ValidateAndApplyDefaults(cfg)
 	if cfg.Notifications.Commands.Command.Name != "/server-monitor" {
 		t.Errorf("command name default not applied: %q", cfg.Notifications.Commands.Command.Name)
 	}
 	if cfg.Notifications.Commands.PeerTimeoutSec != 15 {
 		t.Errorf("peer timeout default not applied: %d", cfg.Notifications.Commands.PeerTimeoutSec)
+	}
+	if cfg.Notifications.Commands.PeerPurgeTimeoutSec != 150 {
+		t.Errorf("peer purge timeout default not applied: %d", cfg.Notifications.Commands.PeerPurgeTimeoutSec)
+	}
+}
+
+func TestDiskPurgeConfigDefaultsAndYaml(t *testing.T) {
+	def := DefaultConfig()
+	if def.Health.Disk.Purge.Enabled {
+		t.Error("disk purge must be opt-in")
+	}
+	if def.Health.Disk.Purge.TimeoutSeconds != 120 {
+		t.Errorf("default timeout_seconds = %d, want 120", def.Health.Disk.Purge.TimeoutSeconds)
+	}
+	if def.Health.Disk.Purge.CooldownMinutes != 5 {
+		t.Errorf("default cooldown_minutes = %d, want 5", def.Health.Disk.Purge.CooldownMinutes)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	const yaml = `
+server:
+  name: axis
+health:
+  disk:
+    mount_point: "/"
+    purge:
+      enabled: true
+      command:
+        - "/usr/bin/tmutil"
+        - "thinlocalsnapshots"
+        - "/System/Volumes/Data"
+        - "100000000000"
+        - "4"
+      timeout_seconds: 90
+      cooldown_minutes: 0
+notifications:
+  slack_commands:
+    peer_purge_timeout_seconds: 180
+`
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Health.Disk.Purge
+	if !p.Enabled || len(p.Command) != 5 || p.Command[0] != "/usr/bin/tmutil" {
+		t.Fatalf("unexpected purge config: %+v", p)
+	}
+	if p.TimeoutSeconds != 90 {
+		t.Errorf("timeout_seconds = %d, want 90", p.TimeoutSeconds)
+	}
+	if p.CooldownMinutes != 0 {
+		t.Errorf("explicit cooldown_minutes 0 was not preserved: got %d", p.CooldownMinutes)
+	}
+	if cfg.Notifications.Commands.PeerPurgeTimeoutSec != 180 {
+		t.Errorf("peer_purge_timeout_seconds = %d, want 180", cfg.Notifications.Commands.PeerPurgeTimeoutSec)
+	}
+
+	// Negative / zero timeout falls back to defaults; negative cooldown falls back to default.
+	cfg.Health.Disk.Purge.TimeoutSeconds = -10
+	cfg.Health.Disk.Purge.CooldownMinutes = -1
+	ValidateAndApplyDefaults(cfg)
+	if cfg.Health.Disk.Purge.TimeoutSeconds != 120 {
+		t.Errorf("timeout_seconds fallback = %d, want 120", cfg.Health.Disk.Purge.TimeoutSeconds)
+	}
+	if cfg.Health.Disk.Purge.CooldownMinutes != 5 {
+		t.Errorf("cooldown_minutes fallback = %d, want 5", cfg.Health.Disk.Purge.CooldownMinutes)
+	}
+}
+
+func TestConfigExampleYamlParsesCleanly(t *testing.T) {
+	cfg, err := LoadConfig(filepath.Join("..", "..", "config.example.yml"))
+	if err != nil {
+		t.Fatalf("config.example.yml failed to load: %v", err)
+	}
+	if cfg.Health.Disk.Purge.Enabled {
+		t.Error("config.example.yml must keep health.disk.purge.enabled false")
+	}
+	if cfg.Health.Disk.Purge.TimeoutSeconds != 120 || cfg.Health.Disk.Purge.CooldownMinutes != 5 {
+		t.Errorf("unexpected purge defaults in config.example.yml: %+v", cfg.Health.Disk.Purge)
+	}
+	if cfg.Notifications.Commands.PeerPurgeTimeoutSec != 150 {
+		t.Errorf("peer_purge_timeout_seconds = %d, want 150", cfg.Notifications.Commands.PeerPurgeTimeoutSec)
 	}
 }
 

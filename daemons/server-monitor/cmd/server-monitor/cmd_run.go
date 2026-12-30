@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/jaewoook/server-monitor/internal/daemon"
+	"github.com/jaewoook/server-monitor/internal/diskpurge"
 	"github.com/jaewoook/server-monitor/internal/logger"
 	"github.com/jaewoook/server-monitor/internal/metricsapi"
 	"github.com/jaewoook/server-monitor/internal/notifier"
@@ -68,14 +69,15 @@ func runDaemon(args []string, stdout, stderr io.Writer, appCfg *appConfig) int {
 	}
 
 	var bgWG sync.WaitGroup
+	purgeRunner := diskpurge.NewRunner(cfg)
 
-	// Opt-in authenticated HTTP /metrics server (e.g. Atlas). Runs alongside
-	// the monitoring loop and shuts down cleanly when ctx is canceled.
+	// Opt-in authenticated HTTP /metrics (and /purge) server (e.g. Atlas).
+	// Runs alongside the monitoring loop and shuts down cleanly when ctx is canceled.
 	if cfg.MetricsAPI.Enabled {
 		bgWG.Add(1)
 		go func() {
 			defer bgWG.Done()
-			if err := metricsapi.Run(ctx, cfg, appLogger); err != nil && ctx.Err() == nil {
+			if err := metricsapi.Run(ctx, cfg, appLogger, metricsapi.WithPurgeRunner(purgeRunner)); err != nil && ctx.Err() == nil {
 				appLogger.Printf("[metrics-api] server stopped: %v", err)
 			}
 		}()
@@ -87,7 +89,7 @@ func runDaemon(args []string, stdout, stderr io.Writer, appCfg *appConfig) int {
 		bgWG.Add(1)
 		go func() {
 			defer bgWG.Done()
-			if err := slackcommands.Run(ctx, cfg, appLogger); err != nil && ctx.Err() == nil {
+			if err := slackcommands.Run(ctx, cfg, appLogger, slackcommands.WithPurgeRunner(purgeRunner)); err != nil && ctx.Err() == nil {
 				appLogger.Printf("[slack-commands] listener stopped: %v", err)
 			}
 		}()
