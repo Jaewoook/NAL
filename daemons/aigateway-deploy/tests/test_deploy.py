@@ -149,20 +149,8 @@ class FakeDeployManager(deploy_server.DeployManager):
         self.recreate_results = list(recreate_results or [])
         self.recreate_calls = 0
 
-        class StubValidator:
-            @staticmethod
-            def validate_config_file(path: Path, **vkwargs: Any) -> dict[str, Any]:
-                omlx_url = vkwargs.pop("omlx_url", None)
-                res = validator.validate_config_file(path, omlx_url=None)
-                if omlx_url and res["ok"]:
-                    res["omlx_checked"] = True
-                    res["omlx_available_models"] = list(omlx_models)
-                    omlx_errs = validator.validate_omlx_models(res["models"], omlx_models)
-                    res["errors"].extend(omlx_errs)
-                    res["ok"] = len(res["errors"]) == 0
-                return res
-
-        self.validator = StubValidator()
+    def fetch_omlx_models(self, omlx_url: str) -> list[str]:
+        return list(self.omlx_models)
 
     def recreate_gateway(self) -> tuple[bool, str]:
         self.recreate_calls += 1
@@ -672,6 +660,131 @@ class DeployServerTest(unittest.TestCase):
             io.BytesIO(b"0\r\n\r\n"),
         )
         self.assertEqual(err_code, 400)
+
+    def test_local_network_errno_matches_whole_number(self) -> None:
+        for code in (1, 51, 65, 13, 110, 111):
+            with self.subTest(code=code):
+                self.assertEqual(
+                    deploy_server.is_local_network_block_error(f"[Errno {code}]"),
+                    code in (1, 51, 65),
+                )
+
+    def test_omlx_docker_fallback_on_macos_errno_65(self) -> None:
+        cfg = self.make_config()
+        mgr = deploy_server.DeployManager(cfg, validator_module=validator)
+        errno65_err = RuntimeError(
+            "Failed to reach oMLX endpoint http://192.168.0.4:8000/v1/models: "
+            "<urlopen error [Errno 65] No route to host>"
+        )
+        docker_ok = subprocess.CompletedProcess(
+            args=["docker"],
+            returncode=0,
+            stdout='["GLM-5.3-Flash-oQ2e-mtp", "Muse-Glimmer-1.5-30B-oQ4e"]\n',
+            stderr="",
+        )
+
+        # mode=auto falls back to docker exec on Errno 65, passing credentials over stdin (not argv)
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=errno65_err),
+            mock.patch.object(mgr, "_run_docker", return_value=docker_ok) as docker_mock,
+        ):
+            models = mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            self.assertEqual(models, ["GLM-5.3-Flash-oQ2e-mtp", "Muse-Glimmer-1.5-30B-oQ4e"])
+            docker_mock.assert_called_once()
+            argv_passed = docker_mock.call_args.args[0]
+            self.assertNotIn("omlx-local", " ".join(argv_passed))
+            stdin_data = json.loads(docker_mock.call_args.kwargs["stdin_text"])
+            self.assertEqual(stdin_data["url"], "http://192.168.0.4:8000/v1/models")
+            self.assertEqual(stdin_data["api_key"], "omlx-local")
+
+        # When aigateway container is stopped, falls back to ephemeral docker compose run --rm --no-deps -T
+        stopped_err = subprocess.CompletedProcess(
+            args=["docker"],
+            returncode=1,
+            stdout="",
+            stderr="Error response from daemon: container aigateway is not running",
+        )
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=errno65_err),
+            mock.patch.object(mgr, "_run_docker", side_effect=[stopped_err, docker_ok]) as docker_mock,
+        ):
+            models = mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            self.assertEqual(models, ["GLM-5.3-Flash-oQ2e-mtp", "Muse-Glimmer-1.5-30B-oQ4e"])
+            self.assertEqual(docker_mock.call_count, 2)
+            second_argv = docker_mock.call_args_list[1].args[0]
+            self.assertIn("compose", second_argv)
+            self.assertIn("--no-deps", second_argv)
+            self.assertIn("-T", second_argv)
+
+        # HTTP 404 inside docker exec must NOT trigger ephemeral compose fallback
+        http_404_err = subprocess.CompletedProcess(
+            args=["docker"],
+            returncode=1,
+            stdout="",
+            stderr="urllib.error.HTTPError: HTTP Error 404: Not Found",
+        )
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=errno65_err),
+            mock.patch.object(mgr, "_run_docker", return_value=http_404_err) as docker_mock,
+        ):
+            with self.assertRaises(RuntimeError):
+                mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            docker_mock.assert_called_once()
+
+        # Whitespace-only OMLX_CHECK_VIA_DOCKER defaults to auto; invalid mode raises ValueError
+        ws_cfg = deploy_server.DeployConfig.from_env(
+            {
+                "DEPLOY_WEBHOOK_SECRET": TEST_SECRET,
+                "OMLX_API_BASE": "http://192.168.0.4:8000/v1",
+                "OMLX_CHECK_VIA_DOCKER": "   ",
+            }
+        )
+        self.assertEqual(ws_cfg.omlx_check_via_docker, "auto")
+        with self.assertRaises(ValueError):
+            deploy_server.DeployConfig.from_env(
+                {
+                    "DEPLOY_WEBHOOK_SECRET": TEST_SECRET,
+                    "OMLX_API_BASE": "http://192.168.0.4:8000/v1",
+                    "OMLX_CHECK_VIA_DOCKER": "bogus",
+                }
+            )
+
+        # Non-local-network error (e.g. HTTP 401) must NOT retry via docker
+        auth_err = RuntimeError("oMLX endpoint http://192.168.0.4:8000/v1/models returned HTTP 401")
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=auth_err),
+            mock.patch.object(mgr, "_run_docker") as docker_mock,
+        ):
+            with self.assertRaises(RuntimeError):
+                mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            docker_mock.assert_not_called()
+
+        # mode=never disables fallback even on Errno 65
+        never_cfg = deploy_server.DeployConfig(
+            **{**deploy_server.dataclasses.asdict(cfg), "omlx_check_via_docker": "never"}
+        )
+        never_mgr = deploy_server.DeployManager(never_cfg, validator_module=validator)
+        with (
+            mock.patch.object(validator, "fetch_omlx_models", side_effect=errno65_err),
+            mock.patch.object(never_mgr, "_run_docker") as docker_mock,
+        ):
+            with self.assertRaises(RuntimeError):
+                never_mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            docker_mock.assert_not_called()
+
+        # mode=always uses docker directly without calling direct HTTP
+        always_cfg = deploy_server.DeployConfig(
+            **{**deploy_server.dataclasses.asdict(cfg), "omlx_check_via_docker": "always"}
+        )
+        always_mgr = deploy_server.DeployManager(always_cfg, validator_module=validator)
+        with (
+            mock.patch.object(validator, "fetch_omlx_models") as direct_mock,
+            mock.patch.object(always_mgr, "_run_docker", return_value=docker_ok) as docker_mock,
+        ):
+            models = always_mgr.fetch_omlx_models("http://192.168.0.4:8000/v1")
+            self.assertEqual(models, ["GLM-5.3-Flash-oQ2e-mtp", "Muse-Glimmer-1.5-30B-oQ4e"])
+            direct_mock.assert_not_called()
+            docker_mock.assert_called_once()
 
 
 if __name__ == "__main__":
