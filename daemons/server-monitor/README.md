@@ -235,6 +235,11 @@ Setup:
    on macOS). Remote peers reuse the same `metrics_api` bearer authentication on
    `POST /purge` (derived automatically from each peer's `/metrics` URL), and
    hosts without `health.disk.purge.enabled` safely report `not configured`.
+   When enabling disk purge with Slack commands, set
+   `notifications.slack_commands.allowed_users` so only authorized operators can
+   invoke `purge`, restrict `metrics_api` port `9109` via host firewall rules,
+   and ensure `peer_purge_timeout_seconds` exceeds the slowest peer's
+   `health.disk.purge.timeout_seconds` plus 30 seconds.
 5. Restart the daemon on Axis (`./server-monitor service restart`). The
    listener starts with `run` and reconnects with backoff on failures. On
    macOS 15+, when running as a user `LaunchAgent`, build with `make build`

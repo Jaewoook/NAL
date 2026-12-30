@@ -797,3 +797,31 @@ func TestRunShutdownCancelsInFlightPurge(t *testing.T) {
 	}
 	<-reqDone
 }
+
+func TestRunLogsPurgeWarningWhenEnabledWithoutCommand(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Name = "atlas"
+	cfg.MetricsAPI.Enabled = true
+	cfg.MetricsAPI.ListenAddr = "127.0.0.1:0"
+	cfg.MetricsAPI.AuthToken = "test-startup-token"
+	cfg.Health.Disk.Purge.Enabled = true
+	cfg.Health.Disk.Purge.Command = nil
+
+	var logBuf bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	if err := Run(ctx, cfg, log.New(&logBuf, "", 0)); err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	logs := logBuf.String()
+	if strings.Contains(logs, "serving authenticated /metrics and /purge") {
+		t.Errorf("should not advertise active /purge when command is empty:\n%s", logs)
+	}
+	if !strings.Contains(logs, "warning: health.disk.purge.enabled is true but no purge command is configured") {
+		t.Errorf("expected startup warning for empty purge command:\n%s", logs)
+	}
+	if strings.Contains(logs, "test-startup-token") {
+		t.Errorf("auth token leaked into startup logs:\n%s", logs)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"math"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -134,8 +135,8 @@ func NewRunner(cfg *config.Config, opts ...Option) *Runner {
 		if strings.TrimSpace(cfg.Server.Name) != "" {
 			r.hostname = cfg.Server.Name
 		}
-		if strings.TrimSpace(cfg.Health.Disk.MountPoint) != "" {
-			r.mountPoint = cfg.Health.Disk.MountPoint
+		if mp := strings.TrimSpace(cfg.Health.Disk.MountPoint); mp != "" {
+			r.mountPoint = filepath.Clean(mp)
 		}
 		p := cfg.Health.Disk.Purge
 		r.enabled = p.Enabled
@@ -255,10 +256,13 @@ func (r *Runner) Run(ctx context.Context) Result {
 	r.running = true
 	r.mu.Unlock()
 
+	executed := false
 	defer func() {
 		r.mu.Lock()
 		r.running = false
-		r.lastRun = r.now()
+		if executed {
+			r.lastRun = r.now()
+		}
 		r.mu.Unlock()
 	}()
 
@@ -275,6 +279,17 @@ func (r *Runner) Run(ctx context.Context) Result {
 		res.Before = before
 	}
 
+	if err := ctx.Err(); err != nil {
+		res.Status = StatusFailed
+		if errors.Is(err, context.DeadlineExceeded) {
+			res.Message = "purge request timed out before execution"
+		} else {
+			res.Message = "purge request canceled before execution"
+		}
+		return res
+	}
+
+	executed = true
 	cmdCtx, cmdCancel := context.WithTimeout(ctx, r.timeout)
 	output, exitCode, execErr := r.execCmd(cmdCtx, append([]string(nil), r.command...))
 	parentErr := ctx.Err()
@@ -288,15 +303,18 @@ func (r *Runner) Run(ctx context.Context) Result {
 	res.Output = strings.TrimSpace(output)
 
 	// Measure post-purge disk usage with a fresh bounded context so a timed-out
-	// command still reports the resulting filesystem state.
-	afterCtx, afterCancel := context.WithTimeout(context.Background(), snapshotTimeout)
-	after, afterErr := r.diskUsage(afterCtx, r.mountPoint)
-	afterCancel()
-	if afterErr == nil && after != nil {
-		res.After = after
-	}
-	if res.Before != nil && res.After != nil {
-		res.FreedBytes = signedByteDelta(res.Before.AvailableBytes, res.After.AvailableBytes)
+	// command still reports the resulting filesystem state. Skip when the caller
+	// explicitly canceled (e.g. daemon shutdown) so shutdown is never delayed.
+	if !errors.Is(parentErr, context.Canceled) {
+		afterCtx, afterCancel := context.WithTimeout(context.Background(), snapshotTimeout)
+		after, afterErr := r.diskUsage(afterCtx, r.mountPoint)
+		afterCancel()
+		if afterErr == nil && after != nil {
+			res.After = after
+		}
+		if res.Before != nil && res.After != nil {
+			res.FreedBytes = signedByteDelta(res.Before.AvailableBytes, res.After.AvailableBytes)
+		}
 	}
 
 	if execErr != nil {
@@ -363,7 +381,8 @@ func defaultCommandExec(ctx context.Context, argv []string) (string, int, error)
 		return "", -1, errors.New("empty command")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	configureProcessGroup(cmd)
+	cleanup := configureProcessGroup(cmd)
+	defer cleanup()
 	cmd.WaitDelay = execWaitDelay
 
 	buf := &limitedBuffer{limit: MaxOutputBytes}

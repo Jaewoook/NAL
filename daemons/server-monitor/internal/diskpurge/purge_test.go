@@ -410,3 +410,92 @@ func TestDefaultCommandExecKillsProcessGroupOnTimeout(t *testing.T) {
 		t.Fatalf("process group cancellation took too long (%v); grandchild likely survived", elapsed)
 	}
 }
+
+func TestRunnerNormalizesMountPointWhitespace(t *testing.T) {
+	cfg := basePurgeConfig()
+	cfg.Health.Disk.MountPoint = "  /Volumes/Data/  "
+	var seenMounts []string
+
+	r := NewRunner(cfg,
+		WithDiskUsage(func(_ context.Context, mp string) (*DiskSnapshot, error) {
+			seenMounts = append(seenMounts, mp)
+			return &DiskSnapshot{MountPoint: mp, TotalBytes: 100, UsedBytes: 50, AvailableBytes: 50, UsedPercent: 50}, nil
+		}),
+		WithCommandExec(func(context.Context, []string) (string, int, error) {
+			return "ok", 0, nil
+		}),
+	)
+
+	res := r.Run(context.Background())
+	if res.Status != StatusOK || res.MountPoint != "/Volumes/Data" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	for _, mp := range seenMounts {
+		if mp != "/Volumes/Data" {
+			t.Errorf("unnormalized mount passed to diskUsage: %q", mp)
+		}
+	}
+}
+
+func TestRunnerCanceledDuringBeforeSnapshotDoesNotTriggerCooldown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	execCalls := 0
+	diskCalls := 0
+
+	r := NewRunner(basePurgeConfig(),
+		WithDiskUsage(func(_ context.Context, mp string) (*DiskSnapshot, error) {
+			diskCalls++
+			if diskCalls == 1 {
+				cancel()
+				return nil, context.Canceled
+			}
+			return &DiskSnapshot{MountPoint: mp, TotalBytes: 100, UsedBytes: 50, AvailableBytes: 50, UsedPercent: 50}, nil
+		}),
+		WithCommandExec(func(context.Context, []string) (string, int, error) {
+			execCalls++
+			return "ok", 0, nil
+		}),
+	)
+
+	res1 := r.Run(ctx)
+	if res1.Status != StatusFailed || !strings.Contains(res1.Message, "canceled before execution") {
+		t.Fatalf("unexpected result on before-snapshot cancel: %+v", res1)
+	}
+	if execCalls != 0 {
+		t.Fatalf("execCmd ran despite cancel during before snapshot: calls=%d", execCalls)
+	}
+
+	// Next valid call must not be blocked by cooldown.
+	res2 := r.Run(context.Background())
+	if res2.Status != StatusOK || execCalls != 1 {
+		t.Fatalf("expected subsequent run to succeed without cooldown, got %+v (calls=%d)", res2, execCalls)
+	}
+}
+
+func TestRunnerCanceledParentSkipsAfterSnapshot(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	diskCalls := 0
+
+	r := NewRunner(basePurgeConfig(),
+		WithDiskUsage(func(_ context.Context, mp string) (*DiskSnapshot, error) {
+			diskCalls++
+			return &DiskSnapshot{MountPoint: mp, TotalBytes: 100, UsedBytes: 50, AvailableBytes: 50, UsedPercent: 50}, nil
+		}),
+		WithCommandExec(func(cmdCtx context.Context, _ []string) (string, int, error) {
+			cancel()
+			<-cmdCtx.Done()
+			return "", -1, cmdCtx.Err()
+		}),
+	)
+
+	res := r.Run(ctx)
+	if res.Status != StatusFailed || res.Message != "purge command canceled" {
+		t.Fatalf("unexpected canceled result: %+v", res)
+	}
+	if diskCalls != 1 {
+		t.Errorf("diskUsage called %d times, want 1 (skip after snapshot on parent cancel)", diskCalls)
+	}
+	if res.After != nil {
+		t.Errorf("expected nil After snapshot on parent cancel, got %+v", res.After)
+	}
+}

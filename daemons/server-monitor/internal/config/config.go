@@ -63,6 +63,9 @@ type MemoryHealthConfig struct {
 // DiskPurgeConfig configures opt-in on-demand disk purge execution triggered
 // via CLI (`server-monitor purge`), Slack (`/server-monitor purge`), or the
 // authenticated peer HTTP `POST /purge` endpoint.
+// CooldownMinutes defaults to 5 via DefaultConfig; an explicit 0 disables
+// cooldown (matching LoggingConfig.MaxBackups), while negative values fall
+// back to the default during ValidateAndApplyDefaults.
 type DiskPurgeConfig struct {
 	Enabled         bool     `yaml:"enabled"`
 	Command         []string `yaml:"command"`
@@ -416,6 +419,7 @@ func ValidateAndApplyDefaults(cfg *Config) {
 	defaultString(&cfg.Health.Disk.MountPoint, def.Health.Disk.MountPoint)
 	defaultInt(&cfg.Health.Disk.CooldownMinutes, def.Health.Disk.CooldownMinutes)
 	defaultInt(&cfg.Health.Disk.Purge.TimeoutSeconds, def.Health.Disk.Purge.TimeoutSeconds)
+	// Explicit 0 disables cooldown; negative values fall back to default (matches Logging.MaxBackups).
 	if cfg.Health.Disk.Purge.CooldownMinutes < 0 {
 		cfg.Health.Disk.Purge.CooldownMinutes = def.Health.Disk.Purge.CooldownMinutes
 	}

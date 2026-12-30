@@ -191,12 +191,17 @@ func defaultCollector(cfg *config.Config) CollectorFunc {
 	return coll.CollectStatusContext
 }
 
-// NewHandler builds an http.Handler serving GET /metrics with constant-time
-// Bearer token authentication. It returns an error if authToken is blank.
+// NewHandler builds an http.Handler serving GET /metrics (and opt-in POST /purge)
+// with constant-time Bearer token authentication. It returns an error if authToken is blank.
 func NewHandler(hostname, authToken string, opts ...HandlerOption) (http.Handler, error) {
+	handler, _, err := newHandlerWithConfig(hostname, authToken, opts...)
+	return handler, err
+}
+
+func newHandlerWithConfig(hostname, authToken string, opts ...HandlerOption) (http.Handler, handlerConfig, error) {
 	token := strings.TrimSpace(authToken)
 	if token == "" {
-		return nil, errors.New("metrics_api requires a non-empty auth_token")
+		return nil, handlerConfig{}, errors.New("metrics_api requires a non-empty auth_token")
 	}
 
 	hc := handlerConfig{
@@ -327,7 +332,7 @@ func NewHandler(hostname, authToken string, opts ...HandlerOption) (http.Handler
 		_, _ = w.Write(body)
 	})
 
-	return mux, nil
+	return mux, hc, nil
 }
 
 func purgeHTTPStatus(status string) int {
@@ -363,7 +368,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 	)
 	allOpts = append(allOpts, opts...)
 
-	handler, err := NewHandler(cfg.Server.Name, cfg.MetricsAPI.AuthToken, allOpts...)
+	handler, hc, err := newHandlerWithConfig(cfg.Server.Name, cfg.MetricsAPI.AuthToken, allOpts...)
 	if err != nil {
 		return err
 	}
@@ -393,10 +398,14 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 	}
 
 	if logger != nil {
-		if cfg.Health.Disk.Purge.Enabled {
+		purgeActive := hc.purgeRunner != nil && hc.purgeRunner.Enabled()
+		if purgeActive {
 			logger.Printf("[metrics-api] serving authenticated %s and %s on %s", MetricsPath, PurgePath, ln.Addr().String())
 		} else {
 			logger.Printf("[metrics-api] serving authenticated %s on %s", MetricsPath, ln.Addr().String())
+			if cfg.Health.Disk.Purge.Enabled {
+				logger.Printf("[metrics-api] warning: health.disk.purge.enabled is true but no purge command is configured; %s will return not_configured", PurgePath)
+			}
 		}
 	}
 
@@ -413,7 +422,9 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger, opts ...Ha
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownGrace)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
+			_ = srv.Close()
+		}
 		return <-errCh
 	case serveErr := <-errCh:
 		return serveErr

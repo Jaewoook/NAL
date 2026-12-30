@@ -56,11 +56,13 @@ health:
     # Opt-in on-demand disk purge executed via `server-monitor purge`,
     # Slack `/server-monitor purge [host]`, or peer `POST /purge`.
     # Command is executed directly (execve argv array, no shell).
+    # When enabled alongside Slack commands, set notifications.slack_commands.allowed_users
+    # so only authorized operators can trigger purges.
     purge:
       enabled: false
       command: []                  # e.g. ["/usr/bin/tmutil", "thinlocalsnapshots", "/System/Volumes/Data", "100000000000", "4"]
       timeout_seconds: 120
-      cooldown_minutes: 5
+      cooldown_minutes: 5          # Set to 0 to disable cooldown explicitly
 
   # Thermal monitoring (CPU & GPU average temperature)
   temperature:
@@ -149,9 +151,9 @@ notifications:
     peers:
       - name: "atlas"
         url: "http://192.168.0.4:9109/metrics"
-        auth_token: ""  # Shared bearer token matching the peer's metrics_api.auth_token
+        auth_token: ""  # Shared bearer token matching the peer's metrics_api.auth_token (authorizes /metrics and opt-in /purge)
     peer_timeout_seconds: 15
-    peer_purge_timeout_seconds: 150
+    peer_purge_timeout_seconds: 150  # Should exceed slowest peer's health.disk.purge.timeout_seconds + 30s
 
   # Email (SMTP)
   email:
