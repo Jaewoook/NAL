@@ -13,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jaewoook/server-monitor/internal/alert"
+	"github.com/jaewoook/server-monitor/internal/config"
+	"github.com/jaewoook/server-monitor/internal/detector"
+	"github.com/jaewoook/server-monitor/internal/digest"
 	"github.com/jaewoook/server-monitor/internal/models"
 )
 
@@ -264,6 +268,58 @@ func TestSlackChannel(t *testing.T) {
 				t.Errorf("details = %q, want %q", att.Text, want)
 			}
 		})
+	}
+}
+
+func TestSlackPurgeableDiskAlerts(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Health.Disk.Enabled = true
+	cfg.Health.Disk.ThresholdPercent = 85
+	d := detector.New(cfg)
+	mgr := alert.NewManager("axis", nil, true)
+	for _, tc := range []struct {
+		percent           float64
+		purgeable         uint64
+		level             models.AlertLevel
+		current, estimate string
+	}{
+		{90, 20 << 30, models.AlertLevelCritical, "90.00%", "20.0 GiB"},
+		{80, 0, models.AlertLevelResolved, "80.00%", "0 B"},
+	} {
+		m := &models.SystemMetrics{
+			DiskMountPoint: "/", DiskTotalBytes: 100 << 30,
+			DiskPercent: tc.percent, DiskPurgeableBytes: &tc.purgeable,
+		}
+		alerts := mgr.ProcessEvents(d.Evaluate(m), m)
+		if len(alerts) != 1 || alerts[0].Level != tc.level {
+			t.Fatalf("unexpected events: %+v", alerts)
+		}
+		got := buildSlackPayload(&alerts[0]).Attachments[0].Text
+		if !strings.Contains(got, "Current: "+tc.current+" · Threshold: 85.00%") ||
+			!strings.Contains(got, "Purgeable (estimated): "+tc.estimate) {
+			t.Errorf("wrong %s details: %s", tc.level, got)
+		}
+	}
+}
+
+func TestSlackPurgeableDigestOmitted(t *testing.T) {
+	m := models.SystemMetrics{
+		DiskMountPoint: "/", DiskTotalBytes: 100 << 30, DiskPurgeableBytes: new(uint64(2 << 30)),
+		Disks: []models.DiskUsage{
+			{MountPoint: "/", TotalBytes: 100 << 30, PurgeableBytes: new(uint64(2 << 30))},
+			{MountPoint: "/Volumes/Other", TotalBytes: 10 << 30, PurgeableBytes: new(uint64(1 << 30))},
+		},
+	}
+	a, err := digest.New("axis", time.Hour).BuildDigest(time.Now(), &m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := buildSlackPayload(a).Attachments[0].Text
+	if strings.Contains(got, "Purgeable") || !strings.Contains(got, "Uptime:") {
+		t.Errorf("Slack digest must omit purgeable estimates:\n%s", got)
+	}
+	if strings.Contains(a.Message, "Purgeable") {
+		t.Error("changed non-Slack digest")
 	}
 }
 

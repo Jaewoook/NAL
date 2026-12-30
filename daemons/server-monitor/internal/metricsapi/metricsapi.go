@@ -50,6 +50,7 @@ type DiskPayload struct {
 	TotalBytes     uint64  `json:"total_bytes"`
 	UsedBytes      uint64  `json:"used_bytes"`
 	AvailableBytes uint64  `json:"available_bytes"`
+	PurgeableBytes *uint64 `json:"purgeable_bytes,omitempty"`
 	UsedPercent    float64 `json:"used_percent"`
 }
 
@@ -70,6 +71,7 @@ type Payload struct {
 	DiskUsedBytes      uint64        `json:"disk_used_bytes,omitempty"`
 	DiskTotalBytes     uint64        `json:"disk_total_bytes,omitempty"`
 	DiskAvailableBytes uint64        `json:"disk_available_bytes,omitempty"`
+	DiskPurgeableBytes *uint64       `json:"disk_purgeable_bytes,omitempty"`
 	DiskFailed         bool          `json:"disk_failed,omitempty"`
 	Disks              []DiskPayload `json:"disks,omitempty"`
 	CPUTempCelsius     float64       `json:"cpu_temp_celsius,omitempty"`
@@ -83,6 +85,13 @@ type Payload struct {
 	Load1              float64       `json:"load_1"`
 	Load5              float64       `json:"load_5"`
 	Load15             float64       `json:"load_15"`
+}
+
+func cloneUint64Ptr(p *uint64) *uint64 {
+	if p == nil {
+		return nil
+	}
+	return new(*p)
 }
 
 // FromSystemMetrics converts collected SystemMetrics into a JSON Payload.
@@ -101,6 +110,7 @@ func FromSystemMetrics(hostname string, m *models.SystemMetrics) Payload {
 				TotalBytes:     d.TotalBytes,
 				UsedBytes:      d.UsedBytes,
 				AvailableBytes: d.AvailableBytes,
+				PurgeableBytes: cloneUint64Ptr(d.PurgeableBytes),
 				UsedPercent:    d.UsedPercent,
 			}
 		}
@@ -119,6 +129,7 @@ func FromSystemMetrics(hostname string, m *models.SystemMetrics) Payload {
 		DiskUsedBytes:      m.DiskUsedBytes,
 		DiskTotalBytes:     m.DiskTotalBytes,
 		DiskAvailableBytes: m.DiskAvailableBytes,
+		DiskPurgeableBytes: cloneUint64Ptr(m.DiskPurgeableBytes),
 		DiskFailed:         m.DiskFailed,
 		Disks:              disks,
 		CPUTempCelsius:     m.CPUTempCelsius,

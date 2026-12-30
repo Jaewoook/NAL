@@ -38,6 +38,11 @@ func FormatBytes(bytes uint64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }
 
+// FormatPurgeable labels the estimate separately from immediately free space.
+func FormatPurgeable(bytes uint64) string {
+	return "Purgeable (estimated): " + FormatBytes(bytes)
+}
+
 // PrimaryDiskIndex returns the index in disks matching mount (exact match
 // first, otherwise the longest ancestor mount whose TotalBytes equals total).
 // Returns -1 when no entry matches.

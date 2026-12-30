@@ -688,3 +688,98 @@ func TestDaemonPopulatesAllDisksOnlyWhenDigestIsDue(t *testing.T) {
 		t.Errorf("digest disk population must not mutate cached lastMetrics in place, got %+v", cached.Disks)
 	}
 }
+
+type purgeablePopulatingCollector struct {
+	metrics        *models.SystemMetrics
+	purgeableBytes uint64
+	purgeableCalls int
+}
+
+func (c *purgeablePopulatingCollector) Collect() (*models.SystemMetrics, error) {
+	cp := *c.metrics
+	return &cp, nil
+}
+
+func (c *purgeablePopulatingCollector) PopulatePrimaryPurgeable(_ context.Context, m *models.SystemMetrics) {
+	c.purgeableCalls++
+	m.DiskPurgeableBytes = new(c.purgeableBytes)
+}
+
+func TestDaemonPopulatesPurgeableOnlyOnEmittedDiskAlerts(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Name = "axis"
+	cfg.CPU.Spike.Enabled = false
+	cfg.CPU.PlungeDrop.Enabled = false
+	cfg.CPU.FloorDrop.Enabled = false
+	cfg.Health.Memory.Enabled = false
+	cfg.Health.Temperature.Enabled = false
+	cfg.Health.Disk.Enabled = true
+	cfg.Health.Disk.ThresholdPercent = 85.0
+	cfg.Health.Disk.MountPoint = "/"
+	cfg.Health.Disk.CooldownMinutes = 60
+	cfg.Alerting.NotifyOnRecovery = true
+	cfg.Alerting.NotifyOnStartup = false
+	cfg.Alerting.NotifyOnShutdown = false
+	cfg.Digest.Enabled = false
+
+	coll := &purgeablePopulatingCollector{
+		purgeableBytes: 25 << 30,
+		metrics: &models.SystemMetrics{
+			Timestamp:          time.Now(),
+			DiskMountPoint:     "/",
+			DiskPercent:        70.0,
+			DiskTotalBytes:     100 << 30,
+			DiskUsedBytes:      70 << 30,
+			DiskAvailableBytes: 30 << 30,
+		},
+	}
+	ch := &mockChannel{name: "mock"}
+	d, err := New(cfg, WithCollector(coll), WithDispatcher(notifier.NewDispatcher(ch)))
+	if err != nil {
+		t.Fatalf("failed to create daemon: %v", err)
+	}
+
+	// Normal tick below threshold: must NOT probe purgeable space.
+	if err := d.Step(context.Background()); err != nil {
+		t.Fatalf("Step failed: %v", err)
+	}
+	if coll.purgeableCalls != 0 {
+		t.Fatalf("expected 0 purgeable probes on healthy tick, got %d", coll.purgeableCalls)
+	}
+
+	// First disk breach tick: emits CRITICAL alert and probes purgeable once.
+	coll.metrics.Timestamp = coll.metrics.Timestamp.Add(5 * time.Second)
+	coll.metrics.DiskPercent = 90.0
+	if err := d.Step(context.Background()); err != nil {
+		t.Fatalf("Step failed: %v", err)
+	}
+	if coll.purgeableCalls != 1 || len(ch.alerts) != 1 {
+		t.Fatalf("expected 1 probe and 1 alert, got calls=%d alerts=%d", coll.purgeableCalls, len(ch.alerts))
+	}
+	if ch.alerts[0].Purgeable == nil || ch.alerts[0].Purgeable.Bytes != 25<<30 || ch.alerts[0].Purgeable.MountPoint != "/" {
+		t.Fatalf("missing purgeable context on emitted disk alert: %+v", ch.alerts[0])
+	}
+
+	// Second breach tick inside cooldown: alert suppressed, so must NOT probe again.
+	coll.metrics.Timestamp = coll.metrics.Timestamp.Add(5 * time.Second)
+	if err := d.Step(context.Background()); err != nil {
+		t.Fatalf("Step failed: %v", err)
+	}
+	if coll.purgeableCalls != 1 || len(ch.alerts) != 1 {
+		t.Fatalf("suppressed cooldown tick should not probe purgeable: calls=%d alerts=%d", coll.purgeableCalls, len(ch.alerts))
+	}
+
+	// Recovery tick: emits RESOLVED alert and probes purgeable once more.
+	coll.metrics.Timestamp = coll.metrics.Timestamp.Add(5 * time.Second)
+	coll.metrics.DiskPercent = 75.0
+	coll.purgeableBytes = 5 << 30
+	if err := d.Step(context.Background()); err != nil {
+		t.Fatalf("Step failed: %v", err)
+	}
+	if coll.purgeableCalls != 2 || len(ch.alerts) != 2 {
+		t.Fatalf("expected 2 probes and 2 alerts on recovery, got calls=%d alerts=%d", coll.purgeableCalls, len(ch.alerts))
+	}
+	if ch.alerts[1].Level != models.AlertLevelResolved || ch.alerts[1].Purgeable == nil || ch.alerts[1].Purgeable.Bytes != 5<<30 {
+		t.Fatalf("missing purgeable context on disk recovery alert: %+v", ch.alerts[1])
+	}
+}

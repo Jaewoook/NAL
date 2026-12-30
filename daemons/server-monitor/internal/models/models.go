@@ -33,6 +33,7 @@ type DiskUsage struct {
 	TotalBytes     uint64  `json:"total_bytes" yaml:"total_bytes"`
 	UsedBytes      uint64  `json:"used_bytes" yaml:"used_bytes"`
 	AvailableBytes uint64  `json:"available_bytes" yaml:"available_bytes"`
+	PurgeableBytes *uint64 `json:"purgeable_bytes,omitempty" yaml:"purgeable_bytes,omitempty"`
 	UsedPercent    float64 `json:"used_percent" yaml:"used_percent"`
 }
 
@@ -61,11 +62,13 @@ type SystemMetrics struct {
 	MemoryTotalBytes uint64 `json:"memory_total_bytes,omitempty" yaml:"memory_total_bytes,omitempty"`
 
 	// Disk capacity for the configured primary mount point and all local
-	// mounted filesystems. Zero capacity fields mean unavailable.
+	// mounted filesystems. A nil purgeable estimate is unavailable, while
+	// a measured zero means no additional capacity is expected.
 	DiskMountPoint     string      `json:"disk_mount_point,omitempty" yaml:"disk_mount_point,omitempty"`
 	DiskUsedBytes      uint64      `json:"disk_used_bytes,omitempty" yaml:"disk_used_bytes,omitempty"`
 	DiskTotalBytes     uint64      `json:"disk_total_bytes,omitempty" yaml:"disk_total_bytes,omitempty"`
 	DiskAvailableBytes uint64      `json:"disk_available_bytes,omitempty" yaml:"disk_available_bytes,omitempty"`
+	DiskPurgeableBytes *uint64     `json:"disk_purgeable_bytes,omitempty" yaml:"disk_purgeable_bytes,omitempty"`
 	Disks              []DiskUsage `json:"disks,omitempty" yaml:"disks,omitempty"`
 
 	// GPU utilization (macOS accelerator telemetry). GPUFailed marks an
@@ -88,6 +91,12 @@ type RawConditionEvent struct {
 	TopProcesses   []ProcessInfo `json:"top_processes,omitempty" yaml:"top_processes,omitempty"`
 }
 
+// PurgeableEstimate is additional space macOS expects to reclaim on one mount.
+type PurgeableEstimate struct {
+	MountPoint string
+	Bytes      uint64
+}
+
 // Alert represents an actionable notification emitted by the alert manager.
 type Alert struct {
 	Title          string        `json:"title" yaml:"title"`
@@ -104,6 +113,17 @@ type Alert struct {
 	Timestamp      time.Time     `json:"timestamp" yaml:"timestamp"`
 	Hostname       string        `json:"hostname" yaml:"hostname"`
 	TopProcesses   []ProcessInfo `json:"top_processes,omitempty" yaml:"top_processes,omitempty"`
+
+	// Extra Slack context for disk alerts, excluded from webhook payloads.
+	Purgeable *PurgeableEstimate `json:"-" yaml:"-"`
+}
+
+// SetPurgeable attaches optional disk context without changing the message
+// shared with other notification channels.
+func (a *Alert) SetPurgeable(mount string, bytes *uint64) {
+	if a != nil && bytes != nil {
+		a.Purgeable = &PurgeableEstimate{MountPoint: mount, Bytes: *bytes}
+	}
 }
 
 // EffectiveUnit returns the alert's unit, falling back to rule metadata or "%".

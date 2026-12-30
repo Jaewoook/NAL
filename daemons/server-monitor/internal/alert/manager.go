@@ -264,6 +264,9 @@ func (m *Manager) createAlert(ev models.RawConditionEvent, now time.Time, level 
 		TopProcesses:   topProcs,
 	}
 	if metrics != nil {
+		if metricName == models.RuleDisk && !metrics.DiskFailed {
+			alert.SetPurgeable(metrics.DiskMountPoint, metrics.DiskPurgeableBytes)
+		}
 		if metrics.HasCPUTemp {
 			alert.HasCPUTemp = true
 			alert.CPUTempCelsius = metrics.CPUTempCelsius

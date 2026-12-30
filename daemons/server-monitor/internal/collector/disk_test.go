@@ -11,6 +11,28 @@ import (
 	"github.com/jaewoook/server-monitor/internal/models"
 )
 
+func TestPurgeableOnPrimarySubdirectory(t *testing.T) {
+	const total = 100 << 30
+	m := &models.SystemMetrics{
+		DiskMountPoint: "/volume2/docker", DiskTotalBytes: total, DiskPercent: 90,
+		DiskAvailableBytes: 10 << 30, DiskPurgeableBytes: new(uint64(15 << 30)),
+	}
+	c := New(0, m.DiskMountPoint)
+	c.populateAllDisksWith(t.Context(), m,
+		func(context.Context, bool) ([]disk.PartitionStat, error) {
+			return []disk.PartitionStat{{Mountpoint: "/volume2"}, {Mountpoint: "/"}}, nil
+		},
+		func(_ context.Context, mp string) (*disk.UsageStat, error) {
+			return &disk.UsageStat{Path: mp, Total: total, UsedPercent: 90, Free: 10 << 30}, nil
+		},
+	)
+	if len(m.Disks) != 2 || m.Disks[0].MountPoint != "/volume2" ||
+		m.Disks[0].PurgeableBytes == nil || *m.Disks[0].PurgeableBytes != 15<<30 ||
+		m.Disks[1].PurgeableBytes != nil {
+		t.Fatalf("primary estimate was lost or copied to a different volume: %+v", m.Disks)
+	}
+}
+
 func TestCollectAndPopulateDisksFiltersAndDeduplicates(t *testing.T) {
 	// Include leading/trailing spaces and trailing slash to verify normalization.
 	c := New(0, " /volume2/ ")
