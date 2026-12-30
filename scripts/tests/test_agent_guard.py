@@ -1,4 +1,5 @@
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "agent-guard"
 CODEX_ADAPTER = ROOT / "agent-hooks" / "codex-pretooluse"
 ANTIGRAVITY_ADAPTER = ROOT / "agent-hooks" / "antigravity-pretooluse"
+
+# Synthetic paths only. No authentication commands are executed.
+T3_DIR = Path.home() / ".t3" / "userdata" / "secrets" / "files"
+PASSWORD = T3_DIR / ("a" * 32)
+LOGIN = T3_DIR / ("b" * 32)
+SERVICE = ["--", "./manage-daemon.sh", "status", "server-monitor"]
+SUDO = shlex.join(["sudo", "-S", "-p", "", *SERVICE])
+REMOTE = shlex.join(["ssh", "-T", "nal-arca", "cd /volume2/docker/NAL && " + SUDO.replace("''", '""')])
 
 
 def run(program, payload, text_input=None):
@@ -33,6 +42,33 @@ def guard(payload):
 
 
 class AgentGuardPolicyTest(unittest.TestCase):
+    def test_t3_authentication_requires_approval(self):
+        for command in (
+            f"{SUDO} < {PASSWORD}",
+            f'{REMOTE} < "{PASSWORD}"',
+            f"sshpass -f {LOGIN} ssh -T nal-arca true",
+            f"sshpass -f {LOGIN} {REMOTE} < {PASSWORD}",
+        ):
+            with self.subTest(command=command):
+                verdict = guard({"tool": "command", "text": command})
+                self.assertEqual(verdict["decision"], "ask")
+                self.assertNotIn(str(PASSWORD), verdict["reason"])
+
+    def test_t3_files_stay_private(self):
+        for tool in ("read", "write"):
+            self.assertEqual(guard({"tool": tool, "text": str(PASSWORD)})["decision"], "deny")
+        for command in (
+            f"cat {PASSWORD}", f"cp {PASSWORD} /tmp/copy", f"echo $(cat {PASSWORD})",
+            SUDO.replace(shlex.join(SERVICE), "cat") + f" < {PASSWORD}",
+            f"ssh nal-arca cat < {PASSWORD}", f"sshpass -f {LOGIN} ssh other-host true",
+            f"{SUDO} < {PASSWORD} > /tmp/out", f"{SUDO} < {PASSWORD}; cat {LOGIN}",
+            f"{SUDO} < {PASSWORD}\nid", f"{SUDO} < {T3_DIR}/../{PASSWORD.name}",
+            f"{SUDO} < {PASSWORD}.bak", f"{SUDO} < /tmp{PASSWORD}",
+            f"{SUDO} < {T3_DIR}/.env.test", f"{SUDO} < {T3_DIR}/sub/{PASSWORD.name}",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(guard({"tool": "command", "text": command})["decision"], "deny")
+
     def test_secret_files_are_denied_for_read_and_write(self):
         for tool in ("read", "write"):
             for path in (
@@ -130,6 +166,13 @@ class AgentGuardPolicyTest(unittest.TestCase):
 
 @unittest.skipIf(shutil.which("python3") is None, "python3 is required for the adapters")
 class CodexAdapterTest(unittest.TestCase):
+    def test_t3_auth_keeps_codex_approval_boundary(self):
+        event = {"tool_name": "Bash", "tool_input": {"command": f"{SUDO} < {PASSWORD}"}}
+        result = run(CODEX_ADAPTER, None, text_input=json.dumps(event))
+        output = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(output["permissionDecision"], "deny")
+        self.assertIn("approval", output["permissionDecisionReason"])
+
     def test_deny_passes_through_as_codex_deny(self):
         event = {
             "tool_name": "Bash",
@@ -176,6 +219,11 @@ class CodexAdapterTest(unittest.TestCase):
 
 @unittest.skipIf(shutil.which("python3") is None, "python3 is required for the adapters")
 class AntigravityAdapterTest(unittest.TestCase):
+    def test_t3_auth_forces_prompt(self):
+        event = {"toolCall": {"name": "run_command", "args": {"CommandLine": f"{REMOTE} < {PASSWORD}"}}}
+        result = run(ANTIGRAVITY_ADAPTER, None, text_input=json.dumps(event))
+        self.assertEqual(json.loads(result.stdout)["decision"], "force_ask")
+
     def test_deny_maps_to_deny(self):
         event = {
             "toolCall": {"name": "read_file", "args": {"Path": "services/llm/.env"}},

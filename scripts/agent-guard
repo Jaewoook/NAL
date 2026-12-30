@@ -18,7 +18,11 @@ Input contract (normalised by the per-client adapter in scripts/agent-hooks):
 Rules:
   * deny reads or writes of secret material (.env files except .env.test
     fixtures and .env.example templates, secrets/, credentials*, id_rsa*,
-    *.pem, *.key, .netrc);
+    *.pem, *.key, .netrc); T3 Code request_secret files under
+    ~/.t3/userdata/secrets/files/ stay private too — they may only be
+    consumed as authentication input (trailing stdin redirect or
+    sshpass -f) by approved live-infrastructure commands or nal-* node
+    SSH targets, which downgrades the deny to an ask;
   * ask on live-infrastructure commands (deploy scripts, manage-service,
   * gh release, kubectl/helm/ansible, cloud CLIs, git push --force,
     git reset --hard, sudo, rm -rf);
@@ -42,6 +46,31 @@ SECRET_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 FIXTURE_NAMES = {".env.test", "env.test", ".env.example", "env.example"}
+
+# T3 Code delivers request_secret values as files under this directory.
+# They are secret material like any other, but may be consumed as
+# authentication input for approved live-infrastructure commands; that
+# usage is downgraded from deny to ask. Only exact <dir>/<32-hex-id>
+# paths qualify; traversal, suffixes, and nested paths stay denied.
+T3_SECRETS_DIR = str(Path.home() / ".t3" / "userdata" / "secrets" / "files")
+T3_AUTH_FILE_RE = re.compile(re.escape(T3_SECRETS_DIR) + r"/[0-9a-fA-F]{32}")
+
+# Programs that read or copy file contents; a command naming one of
+# these together with a T3 file is treated as reading the secret.
+T3_READER_RE = re.compile(
+    r"(?:^|[\s;&|(\"'])(?:cat|cp|mv|head|tail|more|less|strings|od|xxd|hexdump|base64|dd|tee"
+    r"|scp|rsync|tar|zip|gzip|bzip2|xz|open|source|eval|exec|xargs|awk|sed|grep|rg|jq"
+    r"|python[\d.]*|node|ruby|perl|php|vim|nano|emacs)(?:\s|$)"
+)
+
+T3_ASK_REASON = (
+    "T3 request_secret file used as authentication input for a "
+    "live-infrastructure command; confirm the user approved it."
+)
+T3_DENY_REASON = (
+    "T3 request_secret files stay private: the agent may not read, copy, "
+    "or repurpose them. Run the command yourself or ask the user to approve it."
+)
 
 # A path-looking token inside a command or apply_patch text: at least one
 # path separator or a leading dot, so bare words are not treated as paths.
@@ -70,10 +99,47 @@ LIVE_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 def is_secret_path(path: str) -> bool:
     normalised = path.replace("\\", "/")
+    if normalised.startswith(T3_SECRETS_DIR + "/"):
+        return True
     name = normalised.rsplit("/", 1)[-1]
     if name in FIXTURE_NAMES:
         return False
     return bool(SECRET_NAME_RE.search(normalised))
+
+
+def t3_command_decision(text: str) -> dict | None:
+    """Policy for commands referencing T3 request_secret files.
+
+    Returns None when the command does not reference the T3 secrets
+    directory so the generic rules apply. Otherwise T3 files stay
+    private (deny) unless every reference is authentication input — a
+    trailing stdin redirect or sshpass -f — for an approved flow: a
+    live-infrastructure command, or sshpass feeding a nal-* node alias.
+    """
+    tokens = [c for c in pathish_candidates(text) if c.startswith(T3_SECRETS_DIR + "/")]
+    if not tokens:
+        return None
+    if "\n" in text or T3_READER_RE.search(text):
+        return {"decision": "deny", "reason": T3_DENY_REASON}
+    for token in tokens:
+        if not T3_AUTH_FILE_RE.fullmatch(token):
+            return {"decision": "deny", "reason": T3_DENY_REASON}
+        escaped = re.escape(token)
+        stdin_input = re.search(r"<\s*\"?" + escaped + r"\"?\s*$", text)
+        sshpass_input = re.search(r"sshpass\s+-f\s+\"?" + escaped + r"\"?(?:\s|$)", text)
+        if not (stdin_input or sshpass_input):
+            return {"decision": "deny", "reason": T3_DENY_REASON}
+    # Every reference is authentication input; require an approved flow.
+    for token in tokens:
+        escaped = re.escape(token)
+        ssh_to_node = re.search(
+            r"sshpass\s+-f\s+\"?" + escaped + r"\"?\s+ssh\s+(?:-\w+\s+)*nal-[\w.-]+", text
+        )
+        if ssh_to_node:
+            return {"decision": "ask", "reason": T3_ASK_REASON}
+    if any(pattern.search(text) for pattern, _ in LIVE_COMMAND_PATTERNS):
+        return {"decision": "ask", "reason": T3_ASK_REASON}
+    return {"decision": "deny", "reason": T3_DENY_REASON}
 
 
 def decide(payload: dict) -> dict:
@@ -92,8 +158,11 @@ def decide(payload: dict) -> dict:
     if tool == "command" and text:
         # Commands (and Codex apply_patch patch text) that name secret
         # files are denied like the read/write tools are. Any token that
-        # looks like a path is tested as one.
+        # looks like a path is tested as one. T3 request_secret files are
+        # skipped here and handled by their own policy below.
         for candidate in pathish_candidates(text):
+            if candidate.startswith(T3_SECRETS_DIR + "/"):
+                continue
             if is_secret_path(candidate):
                 return {
                     "decision": "deny",
@@ -102,6 +171,9 @@ def decide(payload: dict) -> dict:
                         "Use the committed .env.test or .env.example template instead."
                     ),
                 }
+        t3_verdict = t3_command_decision(text)
+        if t3_verdict is not None:
+            return t3_verdict
         for pattern, why in LIVE_COMMAND_PATTERNS:
             if pattern.search(text):
                 return {"decision": "ask", "reason": why}
