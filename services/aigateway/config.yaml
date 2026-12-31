@@ -4,6 +4,11 @@ general_settings:
   disable_env_credential_login: true
   disable_password_login_when_sso_enabled: true
   auto_redirect_ui_login_to_sso: true
+  # Prevent large base64 MCP tool arguments (e.g. Marker PDF chunks) from being
+  # persisted into LiteLLM_SpendLogs.metadata while keeping mcp_namespaced_tool_name.
+  spend_logs_metadata_fields:
+    exclude:
+      - "mcp_tool_call_metadata"
 
 router_settings:
   enable_pre_call_checks: true
@@ -40,6 +45,19 @@ search_tools:
     litellm_params:
       search_provider: "searxng"
       api_base: "http://searxng:8080"
+
+mcp_servers:
+  marker:
+    url: "http://marker-mcp:8766/mcp"
+    transport: "http"
+    auth_type: "bearer_token"
+    authentication_token: "os.environ/MARKER_MCP_TOKEN"
+    alias: "marker"
+    description: "Marker PDF-to-Markdown conversion service on Axis (backed by Atlas runner)"
+    timeout: 120
+    access_groups:
+      - "marker"
+    allow_all_keys: false
 
 model_list:
   # =================================================================

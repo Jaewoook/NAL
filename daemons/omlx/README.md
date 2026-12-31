@@ -7,7 +7,7 @@ This directory contains the host configuration files for running **oMLX** bare-m
 - **Atlas**: Dedicated ML inference node running `omlx` natively bare-metal on port `8000`.
 - **Axis (`192.168.0.2`)**: Primary control plane node (Mac Mini) running the AI Gateway and orchestrators.
 - **Service Management**: Managed as a native macOS user **LaunchAgent** (`~/Library/LaunchAgents/ai.omlx.server.plist`) with automatic supervision (`KeepAlive: true`).
-- **Network Ingress Policy**: Port `8000` on Atlas is strictly restricted to Axis (`192.168.0.2`) via macOS Packet Filter (`pfctl`). All other inbound traffic to port 8000 is blocked at the kernel network filter level.
+- **Network ingress**: Atlas permits Axis (`192.168.0.2`) and loopback to reach oMLX on port `8000`. [Atlas firewall policy](../../nodes/atlas/README.md#inference-firewall)
 - **Dashboard access (Cloudflare Tunnel → Nginx Proxy Manager → Authentik)**: the flow is *hostname → Authentik login (if needed) → oMLX dashboard, no key prompt* — implemented with **config only**: the proxy host's `location = /admin` (behind the authentik template's `auth_request`) internally `proxy_pass`es to oMLX's built-in `GET /admin/auto-login`, which sets the 24 h `omlx_admin_session` cookie and lands on the dashboard. oMLX itself cannot skip the dashboard key on a network bind (0.8.5: admin auth = session cookie or main key only; upstream declined Authentik/OIDC, jundot/omlx #618/#1953), which is why the proxy — never the user — submits the key, and why the key never appears in a browser-visible redirect (server-side URI rewrite, not a 30x). **Nothing on the server changes**: the API key (`omlx-local`) stays enabled for inference and admin, and `allow_unauthenticated_inference` stays off — the goal is only that the administrator never has to type the key to open the console.
   **Key storage**: the LaunchAgent keeps passing `--api-key omlx-local` (it takes precedence over `~/.omlx/settings.json`). The value is visible in git history **by decision**: Atlas port 8000 is pfctl-restricted to Axis and the dashboard is only reachable behind Authentik, so the real exposure surface is nil.
 
@@ -147,56 +147,7 @@ If configuring macOS `launchd` manually without the helper script:
 
 ## 3. Ingress Firewall (`pfctl`) Setup
 
-> [!NOTE]
-> Configuring the host packet filter (`pfctl`) to restrict port 8000 to Axis is a one-time network configuration requiring administrative privileges (`sudo`).
-
-The configuration `pf-omlx.conf` enforces that port `8000` only accepts incoming TCP packets from Axis (`192.168.0.2`):
-
-```pf
-# Atlas oMLX Ingress Filter: Only permit Axis (192.168.0.2)
-block in proto tcp from any to any port 8000
-pass in quick proto tcp from 192.168.0.2 to any port 8000
-```
-
-### Enable Rules Immediately
-```bash
-# Enable pf and load pf-omlx.conf
-sudo pfctl -ef pf-omlx.conf
-
-# Verify active filter rules
-sudo pfctl -sr
-```
-
-### Persistent Across macOS Reboots
-To ensure the packet filter rules reload automatically upon host reboot:
-
-1. Copy the configuration file:
-   ```bash
-   sudo cp pf-omlx.conf /etc/pf.anchors/omlx.conf
-   sudo chmod 644 /etc/pf.anchors/omlx.conf
-   ```
-
-2. Reference the anchor in `/etc/pf.conf`:
-   Add after existing anchor declarations in `/etc/pf.conf`:
-   ```pf
-   anchor "omlx"
-   load anchor "omlx" from "/etc/pf.anchors/omlx.conf"
-   ```
-
-3. Test and reload `/etc/pf.conf`:
-   ```bash
-   sudo pfctl -vnf /etc/pf.conf
-   sudo pfctl -ef /etc/pf.conf
-   ```
-
-4. **Install Boot Daemon for Persistent pfctl**:
-   Install `ai.omlx.pfctl.plist` to reload rules at system boot:
-   ```bash
-   sudo cp ai.omlx.pfctl.plist /Library/LaunchDaemons/ai.omlx.pfctl.plist
-   sudo chown root:wheel /Library/LaunchDaemons/ai.omlx.pfctl.plist
-   sudo chmod 644 /Library/LaunchDaemons/ai.omlx.pfctl.plist
-   sudo launchctl bootstrap system /Library/LaunchDaemons/ai.omlx.pfctl.plist
-   ```
+The shared [Atlas inference firewall](../../nodes/atlas/README.md#inference-firewall) restricts access to oMLX. It loads alongside the Apple PF anchors and persists across reboots.
 
 ---
 

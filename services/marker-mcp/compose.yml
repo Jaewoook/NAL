@@ -1,0 +1,7 @@
+# Resolve storage paths from the NAL root while loading services/marker-mcp/.env,
+# including via manage-services.sh.
+include:
+  - path: ./axis.yml
+    project_directory: ../..
+    env_file:
+      - ./.env

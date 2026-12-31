@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "atlas-llm-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local agentic MCP server bridging Antigravity, Claude Code, and Codex to Atlas local LLMs via NAL AI Gateway."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,7 +24,11 @@ atlas-llm-mcp = "local_server:main"
 marker-mcp-client = "marker_client:main"
 
 [tool.setuptools]
-py-modules = ["agent", "local_server", "marker_client"]
+py-modules = ["agent", "local_server", "marker_client", "marker_bundle"]
+packages = ["atlas_mcp_skills"]
+
+[tool.setuptools.package-data]
+atlas_mcp_skills = ["atlas-convert-pdf/SKILL.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

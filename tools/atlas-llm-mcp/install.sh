@@ -172,7 +172,7 @@ else
   exit 1
 fi
 
-echo "==> Installing /atlas-llm slash command skill (${SCOPE} scope)..."
+echo "==> Installing atlas-llm and atlas-convert-pdf skills (${SCOPE} scope)..."
 SKILL_ARGS=(--install-skill --scope "$SCOPE")
 if [ "$SCOPE" = "local" ]; then
   SKILL_ARGS+=(--workspace "$WORKSPACE")

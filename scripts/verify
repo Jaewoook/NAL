@@ -54,6 +54,16 @@ PACKAGES = {
         "dir": "web",
         "scripts": ["lint", "test", "build"],
     },
+    "daemons/marker-runner": {
+        "kind": "go",
+        "dir": "daemons/marker-runner",
+        "steps": [
+            {"label": "gofmt", "argv": ["gofmt", "-l", "."], "expect": "empty"},
+            {"label": "go vet", "argv": ["go", "vet", "./..."]},
+            {"label": "go test", "argv": ["go", "test", "-count=1", "./..."]},
+            {"label": "go build", "argv": ["go", "build", "-o", os.devnull, "."]},
+        ],
+    },
     "daemons/security-hub": {
         "kind": "go",
         "dir": "daemons/security-hub",
@@ -95,6 +105,15 @@ PACKAGES = {
         "kind": "yarn",
         "dir": "services/llm/gateway/frontend",
         "scripts": ["typecheck", "lint", "format:check", "test", "build"],
+    },
+    "services/marker-mcp": {
+        "kind": "python",
+        "dir": "services/marker-mcp",
+        "min_python": (3, 11),
+        "modules": ["httpx", "mcp", "starlette"],
+        "steps": [
+            {"label": "unittest", "argv": ["{python}", "-m", "unittest", "discover", "-s", "tests"]},
+        ],
     },
     "tools/atlas-llm-mcp": {
         "kind": "python",

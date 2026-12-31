@@ -3,7 +3,7 @@ name: atlas-llm
 description: >-
   Offload a coding, refactoring, test-writing, review, or research task to a
   local LLM hosted on Atlas via the `atlas-llm` MCP server. Use when the user
-  invokes `/atlas-llm` or asks to delegate work to Atlas LLM.
+  invokes `/atlas-llm` or asks to delegate work to Atlas LLM / Qwen.
 ---
 
 # Offload Task to Atlas LLM (`/atlas-llm`)

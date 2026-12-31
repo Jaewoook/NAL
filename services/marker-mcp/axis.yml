@@ -1,0 +1,57 @@
+services:
+  marker-mcp:
+    build:
+      context: ./services/marker-mcp
+      target: axis
+    container_name: marker-mcp
+    restart: unless-stopped
+    init: true
+    expose:
+      - 8766
+    ports:
+      - "127.0.0.1:8766:8766"
+    volumes:
+      - type: bind
+        source: ${MARKER_STORAGE_PATH:-./data/pdf-convert}
+        target: /data/pdf-convert
+        bind:
+          create_host_path: false
+    environment:
+      MARKER_MCP_TOKEN: ${MARKER_MCP_TOKEN:?Set the internal MCP token shared with AI Gateway}
+      MARKER_WORKER_TOKEN: ${MARKER_WORKER_TOKEN:?Set the private runner token}
+      MARKER_STORAGE_PATH: /data/pdf-convert
+      MARKER_DEFAULT_MODE: ${MARKER_DEFAULT_MODE:-vllm}
+      MARKER_MAX_FILE_SIZE_MIB: ${MARKER_MAX_FILE_SIZE_MIB:-100}
+      MARKER_MAX_PAGES: ${MARKER_MAX_PAGES:-500}
+      MARKER_MAX_RETRIES: ${MARKER_MAX_RETRIES:-3}
+      MARKER_RETENTION_HOURS: ${MARKER_RETENTION_HOURS:-24}
+      MARKER_CLEANUP_INTERVAL_SECONDS: ${MARKER_CLEANUP_INTERVAL_SECONDS:-300}
+      MARKER_TIMESTAMP_FORMAT: "${MARKER_TIMESTAMP_FORMAT:-%Y-%m-%d-%H-%M}"
+      MARKER_TIMEZONE: ${MARKER_TIMEZONE:-Asia/Seoul}
+      MARKER_MAX_ACTIVE_JOBS: ${MARKER_MAX_ACTIVE_JOBS:-12}
+      MARKER_UPLOAD_TTL_HOURS: ${MARKER_UPLOAD_TTL_HOURS:-1}
+      MARKER_QUEUE_TTL_HOURS: ${MARKER_QUEUE_TTL_HOURS:-24}
+      MARKER_FAILED_JOB_TTL_HOURS: ${MARKER_FAILED_JOB_TTL_HOURS:-24}
+      MARKER_JOB_TIMEOUT_HOURS: ${MARKER_JOB_TIMEOUT_HOURS:-6}
+      MARKER_LEASE_SECONDS: ${MARKER_LEASE_SECONDS:-120}
+      MARKER_HEARTBEAT_SECONDS: ${MARKER_HEARTBEAT_SECONDS:-30}
+      MARKER_STORAGE_QUOTA_GIB: ${MARKER_STORAGE_QUOTA_GIB:-50}
+      MARKER_MIN_FREE_SPACE_GIB: ${MARKER_MIN_FREE_SPACE_GIB:-10}
+      MARKER_MAX_BUNDLE_MIB: ${MARKER_MAX_BUNDLE_MIB:-1024}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      default:
+        ipv4_address: 172.22.0.16
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  default:
+    external: true
+    name: nginx_network

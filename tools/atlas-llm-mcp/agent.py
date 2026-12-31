@@ -18,12 +18,12 @@ import re
 import socket
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 
-from marker_client import MarkerClient
+from marker_client import MarkerClient, Mode
 
 MAX_TOOL_OUTPUT_CHARS = 16_000
 MAX_FILE_READ_LINES = 400
@@ -561,13 +561,19 @@ def build_tool_schemas(
                 "function": {
                     "name": "convert_pdf",
                     "description": (
-                        "Convert a workspace PDF to Markdown using Marker on Axis. Give path on the first call. "
-                        "If queued or running, call again with document_id. To read more, use next_offset as offset."
+                        "Convert a workspace PDF to Markdown through Marker MCP on Axis. Give path on the first call. "
+                        "If queued, running or interrupted, call again with document_id and the original mode. To read more, use next_offset as offset."
                     ),
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "path": {"type": "string", "description": "Path to a .pdf within the workspace."},
+                            "mode": {"type": "string", "enum": list(get_args(Mode)),
+                                     "description": (
+                                         "Native Marker modes include vllm/surya/accurate for quality, balanced "
+                                         "for adaptive OCR, fast/indra for speed, no_ocr for text only "
+                                         "and auto for device defaults."
+                                     )},
                             "document_id": {"type": "string", "description": "ID from a previous conversion call."},
                             "offset": {"type": "integer", "minimum": 0},
                         },
@@ -941,7 +947,8 @@ async def execute_tool(
         if name == "convert_pdf" and marker is not None:
             path = safe_workspace_path(workspace, args["path"]) if args.get("path") else None
             result = await marker.convert_pdf(
-                pdf_path=path, document_id=args.get("document_id", ""), offset=args.get("offset", 0)
+                pdf_path=path, document_id=args.get("document_id", ""), offset=args.get("offset", 0),
+                mode=args.get("mode"),
             )
             if result["status"] == "failed":
                 return f"Error: {result['error']}"
@@ -999,7 +1006,7 @@ async def run_agent_loop(
 ) -> dict[str, Any]:
     """Run an autonomous OpenAI tool-calling loop in `workspace` against AI Gateway."""
     max_steps = max(1, min(max_steps, 30))
-    marker = MarkerClient.from_environment()
+    marker = MarkerClient.from_environment(strict=False)
     tools = build_tool_schemas(
         allow_shell=allow_shell, allow_web_fetch=allow_web_fetch, allow_marker=marker is not None
     )

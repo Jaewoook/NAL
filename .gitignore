@@ -41,3 +41,6 @@ services/llm/gateway/frontend/dist/
 # Python bytecode / cache
 __pycache__/
 *.py[cod]
+
+# Marker conversion inputs, queue state and results
+/data/pdf-convert/
