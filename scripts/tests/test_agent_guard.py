@@ -46,8 +46,6 @@ class AgentGuardPolicyTest(unittest.TestCase):
         for command in (
             f"{SUDO} < {PASSWORD}",
             f'{REMOTE} < "{PASSWORD}"',
-            f"sshpass -f {LOGIN} ssh -T nal-arca true",
-            f"sshpass -f {LOGIN} {REMOTE} < {PASSWORD}",
         ):
             with self.subTest(command=command):
                 verdict = guard({"tool": "command", "text": command})
@@ -59,8 +57,12 @@ class AgentGuardPolicyTest(unittest.TestCase):
             self.assertEqual(guard({"tool": tool, "text": str(PASSWORD)})["decision"], "deny")
         for command in (
             f"cat {PASSWORD}", f"cp {PASSWORD} /tmp/copy", f"echo $(cat {PASSWORD})",
+            f"echo {PASSWORD} && {SUDO} < {PASSWORD}",
             SUDO.replace(shlex.join(SERVICE), "cat") + f" < {PASSWORD}",
-            f"ssh nal-arca cat < {PASSWORD}", f"sshpass -f {LOGIN} ssh other-host true",
+            f"ssh nal-arca cat < {PASSWORD}",
+            f"sshpass -f {LOGIN} ssh -T nal-arca true",
+            f"sshpass -f {LOGIN} {REMOTE} < {PASSWORD}",
+            f"sshpass -f {LOGIN} ssh other-host true",
             f"{SUDO} < {PASSWORD} > /tmp/out", f"{SUDO} < {PASSWORD}; cat {LOGIN}",
             f"{SUDO} < {PASSWORD}\nid", f"{SUDO} < {T3_DIR}/../{PASSWORD.name}",
             f"{SUDO} < {PASSWORD}.bak", f"{SUDO} < /tmp{PASSWORD}",
