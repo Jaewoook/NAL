@@ -183,7 +183,9 @@ AI Gateway exposes LiteLLM's native Streamable HTTP MCP endpoints on `https://ai
 
 ### Access control
 
-MCP servers default to `allow_all_keys: false` with explicit `access_groups` so restricted or inference-only keys (such as `sk-openwebui-guest`) cannot invoke MCP backends. To grant a virtual key access to Marker, add `"marker"` to its MCP access groups in the AI Gateway Admin UI or via the key update API:
+MCP servers default to `allow_all_keys: false` with explicit `access_groups` so restricted or inference-only keys (such as `sk-openwebui-guest`) cannot invoke MCP backends. To grant a virtual key access to Marker, add `"marker"` to its MCP access groups in the AI Gateway Admin UI or via the key update API.
+
+> **Important:** LiteLLM's `POST /key/update` replaces the `mcp_access_groups` list inside `object_permission` rather than appending to it. Inspect existing grants with `GET /key/info?key=<VIRTUAL_KEY>` first and pass the complete desired list so other MCP access groups are not revoked:
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:4000/key/update \
@@ -191,6 +193,11 @@ curl -fsS -X POST http://127.0.0.1:4000/key/update \
   -H "Content-Type: application/json" \
   -d '{"key": "<VIRTUAL_KEY>", "object_permission": {"mcp_access_groups": ["marker"]}}'
 ```
+
+### Spend logs & rollout order
+
+- `general_settings.spend_logs_metadata_fields.exclude` excludes `mcp_tool_call_metadata` so multi-megabyte base64 MCP tool arguments (such as Marker PDF upload chunks) are never written into PostgreSQL `LiteLLM_SpendLogs.metadata`, while the `mcp_namespaced_tool_name` column still records tool usage.
+- When rolling out a new `mcp_servers` entry alongside `daemons/aigateway-deploy`, add the internal upstream token (such as `MARKER_MCP_TOKEN`) to `services/aigateway/.env` and start the backend container before (or together with) recreating `aigateway`; if the token is unset, `/v1` stays healthy while the unconfigured MCP server fails closed.
 
 ### Registering additional MCP servers
 

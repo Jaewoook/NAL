@@ -289,7 +289,12 @@ async def convert_pdf(
     if "mode" in result:
         receipt["mode"] = result["mode"]
     if result["status"] == "interrupted":
-        receipt["error"] = "Request interrupted. Resume with document_id, output_path, workspace and mode."
+        cause = str(result.get("error") or "").strip()
+        receipt["error"] = (
+            f"{cause} Pass document_id, output_path, workspace and mode."
+            if cause
+            else "Request interrupted. Resume with document_id, output_path, workspace and mode."
+        )
         receipt["workspace"] = str(root)
     if result["status"] != "ready":
         return receipt

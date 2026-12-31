@@ -217,7 +217,8 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
     mcp = FastMCP(
         "marker",
         instructions=(
-            "Check get_capabilities, upload a PDF via begin_pdf_upload and upload_pdf_chunk, "
+            "Check get_capabilities, upload a PDF via begin_pdf_upload and upload_pdf_chunk "
+            "(or cancel an incomplete upload with abort_pdf_upload), "
             "queue/poll with convert_pdf, and retrieve the ZIP archive with download_bundle_chunk."
         ),
         stateless_http=True,
@@ -294,6 +295,10 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
             )
             if active >= settings.max_active:
                 raise HTTPException(429, "Conversion queue is full.")
+            uploading = sum(job.status == "uploading" for job in queue.jobs.values())
+            max_uploading = max(1, settings.max_active // 2)
+            if uploading >= max_uploading:
+                raise HTTPException(429, "Too many uploads in progress. Try again later.")
             return queue.begin_upload(filename, size_bytes, mode)
 
         try:
@@ -348,6 +353,7 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
                     return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
                 if job.status != "uploading":
                     if (finalize and sha256 and job.sha256
+                            and job.status in {"uploaded", "queued", "running", "ready"}
                             and secrets.compare_digest(job.sha256, sha256.lower())):
                         return {
                             "status": job.status,
@@ -445,6 +451,25 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
             return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
 
     @mcp.tool()
+    async def abort_pdf_upload(document_id: str) -> dict[str, Any]:
+        """Cancel an incomplete chunked PDF upload and release its reserved slot and disk space."""
+        if not DOC_ID_RE.fullmatch(document_id):
+            return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
+        lock = lock_for(document_id)
+        async with lock:
+            job = queue.jobs.get(document_id)
+            if job is None:
+                return {"status": "error", "code": 404, "error": "Document ID is unknown or expired."}
+            if job.status != "uploading":
+                return {
+                    "status": "error",
+                    "code": 409,
+                    "error": "Only incomplete uploads can be aborted.",
+                }
+            queue.remove(job)
+            return {"status": "aborted", "document_id": document_id}
+
+    @mcp.tool()
     async def convert_pdf(
         document_id: str,
         offset: Annotated[int, Field(ge=0)] = 0,
@@ -491,7 +516,7 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
             result.update(await asyncio.to_thread(read_chunk, path, offset, max_chars))
         return result
 
-    @mcp.tool()
+    @mcp.tool(structured_output=False)
     async def download_bundle_chunk(
         document_id: str,
         offset: Annotated[int, Field(ge=0)] = 0,
@@ -614,7 +639,8 @@ def create_app(token: str, worker_token: str, settings: Settings | None = None) 
                        code not in {"invalid", "unsupported", "output", "storage"})
             available.set()
         elif action == "result" and request.method == "PUT":
-            size = transfer_size(request, settings.bundle_bytes)
+            wire_limit = settings.bundle_bytes + settings.bundle_bytes // 50 + 16 * 1024**2
+            size = transfer_size(request, wire_limit)
             async with storage.reserve(size + 4096):
                 with TemporaryDirectory(dir=queue.state, prefix=".tmp-") as directory:
                     archive = Path(directory) / "result.zip"

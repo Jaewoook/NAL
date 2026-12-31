@@ -59,8 +59,11 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
         self.assertNotIn("error", body, body)
-        self.assertFalse(body["result"].get("isError"), body)
-        return body["result"]["structuredContent"]
+        result = body["result"]
+        self.assertFalse(result.get("isError"), body)
+        if result.get("structuredContent") is not None:
+            return result["structuredContent"]
+        return json.loads(result["content"][0]["text"])
 
     def upload(self, name="scan.pdf", data=PDF, mode=None, chunk_size=64):
         begin_args = {"filename": name, "size_bytes": len(data)}
@@ -439,6 +442,188 @@ class QueueTest(unittest.TestCase):
             self.assertEqual(err["code"], 507)
         raw_zip = self.download_bundle(doc)
         self.assertGreater(len(raw_zip), 0)
+
+    def test_download_bundle_chunk_avoids_structured_duplication_and_defers_expiry(self):
+        # H1: download_bundle_chunk must omit structuredContent so base64 isn't serialized twice.
+        doc = self.upload()
+        self.convert(doc)
+        job = self.claim()
+        headers = {**RUNNER, "X-Job-Lease": job["lease"]}
+        incompressible = os.urandom(512 * 1024)
+        payload = io.BytesIO()
+        with ZipFile(payload, "w") as bundle:
+            bundle.writestr("document.md", "![fig](images/fig.png)")
+            bundle.writestr("metadata.json", '{"marker_version":"test"}')
+            bundle.writestr("images/fig.png", incompressible)
+        self.assertEqual(
+            self.client.put(f"/runner/{doc}/result", headers=headers, content=payload.getvalue()).status_code,
+            204,
+        )
+
+        resp = self.mcp_call("download_bundle_chunk", {"document_id": doc, "offset": 0, "max_bytes": 1024 * 1024})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertNotIn("structuredContent", body["result"])
+        part = json.loads(body["result"]["content"][0]["text"])
+        self.assertTrue(part["eof"])
+        raw_zip_len = part["total_bytes"]
+        self.assertGreater(raw_zip_len, 512 * 1024)
+        # Base64 is ~1.333x; without structuredContent duplication the entire JSON-RPC body stays < 1.4x.
+        self.assertLess(len(resp.content), int(raw_zip_len * 1.4))
+
+        # L1: active_bundles defers retention expiry until the download finishes.
+        recovered = Queue(self.settings)
+        folder = self.root / recovered.jobs[doc].folder
+        bundle_cache = self.root / ".jobs" / f"{doc}.bundle.zip"
+        recovered.jobs[doc].updated -= 86401
+        recovered.expire(active_bundles={doc})
+        self.assertIn(doc, recovered.jobs)
+        self.assertTrue(folder.is_dir())
+        self.assertTrue(bundle_cache.is_file())
+        recovered.expire()
+        self.assertNotIn(doc, recovered.jobs)
+        self.assertFalse(folder.exists())
+        self.assertFalse(bundle_cache.exists())
+
+    def test_abort_upload_uploading_cap_and_failed_replay(self):
+        # M4: concurrent uploading cap prevents abandoned uploads from exhausting all max_active slots,
+        # and abort_pdf_upload releases uploading slots immediately.
+        capped_root = self.root / "capped"
+        capped_root.mkdir()
+        capped_settings = Settings(capped_root, max_mib=1, min_free_gib=0, max_active=4, bundle_mib=2)
+        with TestClient(create_app("a" * 32, "b" * 32, capped_settings)) as capped_client:
+            def call(tool: str, arguments: dict | None = None):
+                r = capped_client.post(
+                    "/mcp",
+                    headers={**CLIENT, "Accept": "application/json, text/event-stream"},
+                    json={"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": {"name": tool, "arguments": arguments or {}}},
+                )
+                self.assertEqual(r.status_code, 200, r.text)
+                res = r.json()["result"]
+                return res["structuredContent"] if res.get("structuredContent") is not None else json.loads(res["content"][0]["text"])
+
+            up1 = call("begin_pdf_upload", {"filename": "a.pdf", "size_bytes": len(PDF)})
+            up2 = call("begin_pdf_upload", {"filename": "b.pdf", "size_bytes": len(PDF)})
+            self.assertEqual(up1["status"], "uploading")
+            self.assertEqual(up2["status"], "uploading")
+            # max_uploading = max(1, 4 // 2) = 2 -> 3rd concurrent upload is rejected with 429.
+            up3 = call("begin_pdf_upload", {"filename": "c.pdf", "size_bytes": len(PDF)})
+            self.assertEqual(up3["code"], 429)
+
+            # Invalid / unknown abort returns 404.
+            self.assertEqual(call("abort_pdf_upload", {"document_id": "bad"})["code"], 404)
+            self.assertEqual(call("abort_pdf_upload", {"document_id": "z" * 32})["code"], 404)
+
+            # Aborting up1 removes its .part and frees a slot for up3.
+            aborted = call("abort_pdf_upload", {"document_id": up1["document_id"]})
+            self.assertEqual(aborted, {"status": "aborted", "document_id": up1["document_id"]})
+            self.assertFalse((capped_root / ".jobs" / f"{up1['document_id']}.part").exists())
+            up3_ok = call("begin_pdf_upload", {"filename": "c.pdf", "size_bytes": len(PDF)})
+            self.assertEqual(up3_ok["status"], "uploading")
+
+            # Finalize up2 -> abort_pdf_upload must reject finalized jobs with 409.
+            digest = hashlib.sha256(PDF).hexdigest()
+            done = call(
+                "upload_pdf_chunk",
+                {
+                    "document_id": up2["document_id"],
+                    "offset": 0,
+                    "data_base64": base64.b64encode(PDF).decode("ascii"),
+                    "finalize": True,
+                    "sha256": digest,
+                },
+            )
+            self.assertEqual(done["status"], "uploaded")
+            self.assertEqual(call("abort_pdf_upload", {"document_id": up2["document_id"]})["code"], 409)
+
+            # Failed job must not accept idempotent upload_pdf_chunk replay.
+            call("convert_pdf", {"document_id": up2["document_id"]})
+            claimed = capped_client.post("/runner/claim", headers=RUNNER).json()
+            capped_client.post(
+                f"/runner/{claimed['id']}/fail",
+                headers={**RUNNER, "X-Job-Lease": claimed["lease"], "X-Job-Error": "invalid"},
+            )
+            replay_failed = call(
+                "upload_pdf_chunk",
+                {
+                    "document_id": up2["document_id"],
+                    "offset": 0,
+                    "data_base64": base64.b64encode(PDF).decode("ascii"),
+                    "finalize": True,
+                    "sha256": digest,
+                },
+            )
+            self.assertEqual(replay_failed["code"], 409)
+
+    def test_runner_result_allows_zip_overhead_within_expanded_limit(self):
+        # L2: compressed ZIP slightly over bundle_bytes (due to ZIP headers on incompressible data)
+        # must succeed when uncompressed expanded content is <= bundle_bytes.
+        tight_root = self.root / "tight"
+        tight_root.mkdir()
+        tight_settings = Settings(tight_root, max_mib=1, min_free_gib=0, bundle_mib=1)
+        with TestClient(create_app("a" * 32, "b" * 32, tight_settings)) as tight_client:
+            def call(tool: str, arguments: dict | None = None):
+                r = tight_client.post(
+                    "/mcp",
+                    headers={**CLIENT, "Accept": "application/json, text/event-stream"},
+                    json={"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": {"name": tool, "arguments": arguments or {}}},
+                )
+                res = r.json()["result"]
+                return res["structuredContent"] if res.get("structuredContent") is not None else json.loads(res["content"][0]["text"])
+
+            start = call("begin_pdf_upload", {"filename": "tight.pdf", "size_bytes": len(PDF)})
+            doc = start["document_id"]
+            call(
+                "upload_pdf_chunk",
+                {
+                    "document_id": doc,
+                    "offset": 0,
+                    "data_base64": base64.b64encode(PDF).decode("ascii"),
+                    "finalize": True,
+                    "sha256": hashlib.sha256(PDF).hexdigest(),
+                },
+            )
+            call("convert_pdf", {"document_id": doc})
+            claimed = tight_client.post("/runner/claim", headers=RUNNER).json()
+            headers = {**RUNNER, "X-Job-Lease": claimed["lease"]}
+
+            # Build a ZIP whose uncompressed total is <= 1 MiB, but whose ZIP wire size > 1 MiB.
+            md = "![img](images/raw.png)"
+            meta = '{"marker_version":"test"}'
+            img_size = 1024**2 - len(md.encode()) - len(meta.encode())
+            buf = io.BytesIO()
+            with ZipFile(buf, "w") as bundle:
+                bundle.writestr("document.md", md)
+                bundle.writestr("metadata.json", meta)
+                bundle.writestr("images/raw.png", os.urandom(img_size))
+            wire_zip = buf.getvalue()
+            self.assertGreater(len(wire_zip), 1024**2)
+
+            resp = tight_client.put(f"/runner/{doc}/result", headers=headers, content=wire_zip)
+            self.assertEqual(resp.status_code, 204, resp.text)
+
+            # A ZIP whose uncompressed content exceeds bundle_bytes must still fail with 422.
+            start2 = call("begin_pdf_upload", {"filename": "over.pdf", "size_bytes": len(PDF)})
+            doc2 = start2["document_id"]
+            call(
+                "upload_pdf_chunk",
+                {
+                    "document_id": doc2,
+                    "offset": 0,
+                    "data_base64": base64.b64encode(PDF).decode("ascii"),
+                    "finalize": True,
+                    "sha256": hashlib.sha256(PDF).hexdigest(),
+                },
+            )
+            call("convert_pdf", {"document_id": doc2})
+            claimed2 = tight_client.post("/runner/claim", headers=RUNNER).json()
+            headers2 = {**RUNNER, "X-Job-Lease": claimed2["lease"]}
+            over_buf = io.BytesIO()
+            with ZipFile(over_buf, "w") as bundle:
+                bundle.writestr("document.md", "x" * (1024**2 + 1))
+                bundle.writestr("metadata.json", meta)
+            resp2 = tight_client.put(f"/runner/{doc2}/result", headers=headers2, content=over_buf.getvalue())
+            self.assertEqual(resp2.status_code, 422, resp2.text)
 
     def test_end_to_end_via_simulated_litellm_gateway(self):
         import httpx

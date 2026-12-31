@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,5 +180,65 @@ func TestReconcileOrphans(t *testing.T) {
 	s.reconcile()
 	if calls != 1 || s.running {
 		t.Fatal("startup cleanup skipped")
+	}
+}
+
+func TestSuryaHealthyIgnoresProxy(t *testing.T) {
+	transport, ok := suryaClient.Transport.(*http.Transport)
+	if !ok || transport.Proxy != nil {
+		t.Fatal("suryaClient must disable environment proxies")
+	}
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		fmt.Fprint(w, `{"loaded_model":"surya-fixture"}`)
+	}))
+	defer server.Close()
+	s := &surya{url: server.URL}
+	if !s.healthy(t.Context()) {
+		t.Fatal("expected healthy loopback check to bypass proxy")
+	}
+}
+
+func TestTaskCapabilitiesParsesWrappedRichClickHelp(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	temp := t.TempDir()
+	distInfo := filepath.Join(temp, "marker_pdf-2.2.1.dist-info")
+	if err := os.MkdirAll(distInfo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(distInfo, "METADATA"), []byte("Metadata-Version: 2.1\nName: marker-pdf\nVersion: 2.2.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(temp, "marker_single")
+	// Simulate Rich-Click wrapping --mode choices across a two-column Unicode box with ANSI codes
+	// and a help description mentioning a mode word.
+	cliScript := `#!/bin/sh
+cat <<'EOF'
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ --mode  ` + "\x1b[36m" + `[auto|no_ocr|fast|balanced|` + "\x1b[0m" + `    Conversion mode (avoid slow mode)   │
+│         ` + "\x1b[36m" + `indra|vllm|surya|accurate]` + "\x1b[0m" + `   [default: auto]                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+EOF
+`
+	if err := os.WriteFile(cli, []byte(cliScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), python, "task.py", "capabilities")
+	cmd.Env = append(os.Environ(), "MARKER_CLI="+cli, "PYTHONPATH="+temp)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("task.py capabilities failed: %v", err)
+	}
+	var caps capabilities
+	if err := json.Unmarshal(out, &caps); err != nil {
+		t.Fatalf("invalid json %q: %v", out, err)
+	}
+	want := []string{"auto", "no_ocr", "fast", "balanced", "indra", "vllm", "surya", "accurate"}
+	if caps.Version != "2.2.1" || !slices.Equal(caps.Modes, want) {
+		t.Fatalf("got %+v, want version 2.2.1 modes %v", caps, want)
 	}
 }

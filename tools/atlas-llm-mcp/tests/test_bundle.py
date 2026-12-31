@@ -260,3 +260,86 @@ class BundleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Oversized"):
                 publish(archive, self.folder, "scan.md", self.root / self.folder)
         self.assertFalse((self.root / self.folder).exists())
+
+    def test_failed_upload_calls_abort_pdf_upload(self):
+        from types import SimpleNamespace
+        import marker_client
+
+        pdf_path = self.root / "fail.pdf"
+        pdf_path.write_bytes(b"%PDF-1.7\n" + b"body\n" * 20)
+        aborted_ids: list[str] = []
+
+        class _FakeTransport:
+            async def __aenter__(self):
+                return (None, None, None)
+
+            async def __aexit__(self, *_a):
+                return None
+
+        class _AbortTrackingSession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return None
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self):
+                names = (
+                    "marker-get_capabilities",
+                    "marker-begin_pdf_upload",
+                    "marker-upload_pdf_chunk",
+                    "marker-abort_pdf_upload",
+                )
+                return SimpleNamespace(tools=[SimpleNamespace(name=n) for n in names], nextCursor=None)
+
+            async def call_tool(self, name: str, args: dict):
+                if name == "marker-get_capabilities":
+                    return SimpleNamespace(
+                        isError=False,
+                        structuredContent={
+                            "status": "ok",
+                            "version": "2.2.1",
+                            "modes": ["vllm"],
+                            "default_mode": "vllm",
+                            "max_bytes": 1024 * 1024,
+                            "chunk_bytes": 32,
+                        },
+                        content=[],
+                    )
+                if name == "marker-begin_pdf_upload":
+                    return SimpleNamespace(
+                        isError=False,
+                        structuredContent={
+                            "status": "uploading",
+                            "document_id": "c" * 32,
+                            "folder": "2026-12-31-00-00-fail",
+                            "mode": "vllm",
+                            "chunk_bytes": 32,
+                        },
+                        content=[],
+                    )
+                if name == "marker-upload_pdf_chunk":
+                    return SimpleNamespace(
+                        isError=False,
+                        structuredContent={"status": "error", "code": 422, "error": "checksum mismatch"},
+                        content=[],
+                    )
+                if name == "marker-abort_pdf_upload":
+                    aborted_ids.append(args["document_id"])
+                    return SimpleNamespace(
+                        isError=False,
+                        structuredContent={"status": "aborted", "document_id": args["document_id"]},
+                        content=[],
+                    )
+                raise AssertionError(name)
+
+        client = marker_client.MarkerClient("https://aigateway.jaewook.dev/marker/mcp", "sk-test")
+        with patch("marker_client.streamable_http_client", side_effect=lambda *_a, **_kw: _FakeTransport()), patch(
+            "marker_client.ClientSession", side_effect=lambda *_a, **_kw: _AbortTrackingSession()
+        ):
+            with self.assertRaisesRegex(ValueError, "422.*checksum"):
+                asyncio.run(client._upload_pdf(pdf_path, "vllm"))
+        self.assertEqual(aborted_ids, ["c" * 32])

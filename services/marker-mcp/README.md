@@ -29,7 +29,7 @@ LiteLLM authenticates users via virtual keys and `access_groups: ["marker"]` (`a
 
 ## Axis configuration
 
-Run a single ASGI process per storage directory. Provide distinct random `MARKER_MCP_TOKEN` and `MARKER_WORKER_TOKEN` values of at least 32 characters through Compose. `MARKER_MCP_TOKEN` is shared internally between `services/aigateway` and `services/marker-mcp`; `MARKER_WORKER_TOKEN` belongs only to Axis and the Atlas runner. The following non-secret settings are optional.
+Run a single ASGI process per storage directory. Copy `.env.example` to `.env` inside `services/marker-mcp/` and provide distinct random `MARKER_MCP_TOKEN` and `MARKER_WORKER_TOKEN` values of at least 32 characters. `compose.yml` loads `services/marker-mcp/.env` for interpolation while resolving relative `MARKER_STORAGE_PATH` values from the NAL repository root. `MARKER_MCP_TOKEN` is shared internally between `services/aigateway` and `services/marker-mcp`; `MARKER_WORKER_TOKEN` belongs only to Axis and the Atlas runner. The following non-secret settings are optional.
 
 ```dotenv
 MARKER_STORAGE_PATH="./data/pdf-convert"
@@ -57,7 +57,7 @@ Relative storage paths resolve from the NAL repository root. An absolute host pa
 
 Start with `./manage-services.sh start marker-mcp` from the NAL root. Check `http://127.0.0.1:8766/health` on Axis. Use the [private HTTPS proxy configuration](nginx-runner.conf) on a LAN-only Axis host with a certificate trusted by Atlas. The proxy must see the actual Atlas source IP. Match proxy upload limits to any larger file-size setting. Keep the runner endpoint off public routes. Apply configuration through the repository deployment workflow.
 
-For migration, drain the queue and stop the old runner first. Update Axis (including `MARKER_MCP_TOKEN` in `services/aigateway/.env` and granting the `marker` MCP access group to authorized virtual keys), reinstall the runner with its new helper scripts, then update the client. Confirm `get_capabilities` returns the expected modes before sending a PDF.
+For migration or initial rollout, provision `services/marker-mcp/.env` and start `marker-mcp`, add the matching `MARKER_MCP_TOKEN` to `services/aigateway/.env` before recreating `aigateway` (and grant the `marker` MCP access group to authorized virtual keys while preserving any existing groups), install/restart the Atlas runner with its helper scripts, then update the client. Confirm `get_capabilities` returns the expected modes before sending a PDF.
 
 ## Pure MCP protocol, queue and retention
 
@@ -68,8 +68,9 @@ All client operations run over MCP tools on `/mcp` so binary transfers never ent
 | `get_capabilities` | Return installed Marker version, supported native modes, default mode, limits and chunk size (`1.5 MiB` raw / `2 MiB` base64). |
 | `begin_pdf_upload` | Pre-validate mode, size, active-job limit and storage quota, reserving a unique folder and upload slot. |
 | `upload_pdf_chunk` | Append base64 PDF chunks sequentially with idempotent retry, early `%PDF-` validation and final SHA-256 verification (`finalize=true`). |
+| `abort_pdf_upload` | Release an incomplete `uploading` slot and remove its staged `.part` file immediately after a client-side upload failure. |
 | `convert_pdf` | Enqueue an uploaded PDF, poll conversion status and read Markdown text chunks (`offset`, `max_chars`). |
-| `download_bundle_chunk` | Stream base64 chunks of the cached result ZIP archive with full-archive SHA-256 verification. |
+| `download_bundle_chunk` | Stream single-copy base64 JSON chunks (`structured_output=False`, avoiding duplicate payload serialization) of the cached result ZIP archive with full-archive SHA-256 verification. |
 
 The local `atlas-llm-mcp` client handles chunked upload, polling and bundle extraction automatically, writing the result beside the input PDF or at the requested workspace destination.
 

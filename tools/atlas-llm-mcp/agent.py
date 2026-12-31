@@ -1006,7 +1006,7 @@ async def run_agent_loop(
 ) -> dict[str, Any]:
     """Run an autonomous OpenAI tool-calling loop in `workspace` against AI Gateway."""
     max_steps = max(1, min(max_steps, 30))
-    marker = MarkerClient.from_environment()
+    marker = MarkerClient.from_environment(strict=False)
     tools = build_tool_schemas(
         allow_shell=allow_shell, allow_web_fetch=allow_web_fetch, allow_marker=marker is not None
     )

@@ -11,9 +11,16 @@ import (
 	"time"
 )
 
+var suryaClient = func() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &http.Client{Transport: transport}
+}()
+
 // One shared MLX process. Hold the lock through startup so only one bootstrap runs.
 type surya struct {
 	cleanup func(context.Context) error
+	client  *http.Client
 	mu      sync.Mutex
 	users   int
 	script  string
@@ -35,7 +42,11 @@ func (s *surya) healthy(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", s.url, nil)
-	response, err := http.DefaultClient.Do(req)
+	client := s.client
+	if client == nil {
+		client = suryaClient
+	}
+	response, err := client.Do(req)
 	if err != nil {
 		return false
 	}

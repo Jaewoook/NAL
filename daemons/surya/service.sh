@@ -142,8 +142,8 @@ esac
 case "${1:-status}" in
     runner-start)
         if ! is_loaded; then
-            touch "$owner"
             start
+            touch "$owner"
         fi
         ;;
     runner-stop)

@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-from mcp import ClientSession
+from mcp import ClientSession, McpError
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
@@ -83,6 +83,8 @@ def _format_http_error(response: httpx.Response) -> ValueError:
 def _unwrap_exception(exc: BaseException) -> ValueError | None:
     if isinstance(exc, ValueError):
         return exc
+    if isinstance(exc, McpError):
+        return ValueError(f"Marker MCP error: {exc}")
     if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
         return _format_http_error(exc.response)
     if isinstance(exc, BaseExceptionGroup):
@@ -113,6 +115,17 @@ def _contains_value_error(exc: BaseException) -> bool:
     return False
 
 
+def _contains_mcp_error(exc: BaseException) -> bool:
+    if isinstance(exc, McpError):
+        return True
+    if isinstance(exc, BaseExceptionGroup):
+        return any(_contains_mcp_error(sub) for sub in exc.exceptions)
+    cause = exc.__cause__ or exc.__context__
+    if cause is not None and cause is not exc:
+        return _contains_mcp_error(cause)
+    return False
+
+
 def _is_non_retryable_http(exc: BaseException) -> bool:
     if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
         return exc.response.status_code in {400, 401, 403, 404, 405, 413, 422}
@@ -127,8 +140,19 @@ def _is_non_retryable_http(exc: BaseException) -> bool:
 def _is_auth_error(exc: BaseException) -> bool:
     if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
         return exc.response.status_code in {401, 403}
-    if isinstance(exc, ValueError) and "unavailable for this API key" in str(exc):
-        return True
+    if isinstance(exc, (ValueError, McpError)):
+        msg = str(exc).lower()
+        if any(
+            phrase in msg
+            for phrase in (
+                "unavailable for this api key",
+                "not allowed to access",
+                "access denied",
+                "forbidden",
+                "unauthorized",
+            )
+        ):
+            return True
     if isinstance(exc, BaseExceptionGroup):
         return any(_is_auth_error(sub) for sub in exc.exceptions)
     cause = exc.__cause__ or exc.__context__
@@ -212,41 +236,56 @@ class MarkerClient:
     token: str = field(repr=False)
 
     @classmethod
-    def from_environment(cls) -> MarkerClient | None:
+    def from_environment(cls, *, strict: bool = True) -> MarkerClient | None:
         if os.environ.get("MARKER_MCP_DISABLED", "").strip().lower() in {"1", "true", "yes"}:
             return None
 
         marker_token = os.environ.get("MARKER_MCP_TOKEN", "").strip()
-        if not marker_token:
-            path = Path.home() / ".config" / "marker-mcp" / "token"
-            try:
-                marker_token = path.read_text(encoding="utf-8").strip()
-            except FileNotFoundError:
-                marker_token = ""
-
         marker_url = os.environ.get("MARKER_MCP_URL", "").strip()
-        gateway_key = (
-            os.environ.get("ATLAS_API_KEY")
-            or os.environ.get("NAL_AIGATEWAY_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or ""
-        ).strip()
-        gateway_url = (
+        explicit_gateway_url = (
             os.environ.get("ATLAS_GATEWAY_URL")
             or os.environ.get("AIGATEWAY_BASE_URL")
-            or DEFAULT_GATEWAY_URL
+            or ""
         ).strip()
+        atlas_key = (
+            os.environ.get("ATLAS_API_KEY")
+            or os.environ.get("NAL_AIGATEWAY_KEY")
+            or ""
+        ).strip()
+        openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        # Only fall back to OPENAI_API_KEY when an explicit gateway/Marker endpoint is configured,
+        # so an unrelated OpenAI key is never sent to the default NAL AI Gateway host.
+        gateway_key = atlas_key or (openai_key if (explicit_gateway_url or marker_url) else "")
 
+        derived_url = False
         if marker_token:
             token = marker_token
             url = marker_url or "http://127.0.0.1:8766/mcp"
         elif gateway_key:
             token = gateway_key
-            url = marker_url or derive_marker_mcp_url(gateway_url)
+            if marker_url:
+                url = marker_url
+            else:
+                url = derive_marker_mcp_url(explicit_gateway_url or DEFAULT_GATEWAY_URL)
+                derived_url = True
         else:
-            return None
+            path = Path.home() / ".config" / "marker-mcp" / "token"
+            try:
+                file_token = path.read_text(encoding="utf-8").strip()
+            except FileNotFoundError:
+                file_token = ""
+            if not file_token:
+                return None
+            token = file_token
+            url = marker_url or "http://127.0.0.1:8766/mcp"
 
-        return cls(_validate_mcp_url(url), token)
+        try:
+            validated = _validate_mcp_url(url)
+        except ValueError:
+            if not strict and derived_url:
+                return None
+            raise
+        return cls(validated, token)
 
     def _http_client(self, *, timeout: float = 120.0) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -256,8 +295,17 @@ class MarkerClient:
         )
 
     async def _discover_tools(self, session: ClientSession, required: tuple[str, ...]) -> dict[str, str]:
-        listed = await session.list_tools()
-        available = [tool.name for tool in listed.tools]
+        available: list[str] = []
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        for _ in range(50):
+            listed = await (session.list_tools(cursor=cursor) if cursor is not None else session.list_tools())
+            available.extend(tool.name for tool in listed.tools)
+            next_cursor = getattr(listed, "nextCursor", None)
+            if not next_cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
         return {name: _resolve_tool_name(available, name) for name in required}
 
     async def _call_tool(
@@ -269,6 +317,19 @@ class MarkerClient:
     ) -> dict[str, Any]:
         result = await session.call_tool(tool_map[canonical], arguments)
         return _extract_payload(result)
+
+    async def _abort_upload_best_effort(self, document_id: str) -> None:
+        try:
+            async with self._http_client(timeout=15.0) as client:
+                async with streamable_http_client(self.url, http_client=client) as (read, write, _):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        tool_map = await self._discover_tools(session, ("abort_pdf_upload",))
+                        await self._call_tool(session, tool_map, "abort_pdf_upload", {"document_id": document_id})
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
+                raise
+            return
 
     async def _upload_pdf(self, pdf_path: Path, mode: Mode | None) -> tuple[dict[str, Any], Mode]:
         size = _check_local_pdf(pdf_path)
@@ -352,12 +413,20 @@ class MarkerClient:
                     raise
                 unwrapped = _unwrap_exception(exc)
                 # Never retry non-transient errors (validation/auth/4xx) or pre-upload failures.
-                if _contains_value_error(exc) or _is_non_retryable_http(exc) or not document_id:
+                if (
+                    _contains_value_error(exc)
+                    or _is_non_retryable_http(exc)
+                    or _is_auth_error(exc)
+                    or not document_id
+                ):
+                    if document_id:
+                        await self._abort_upload_best_effort(document_id)
                     if unwrapped is not None:
                         raise unwrapped from exc
                     raise ValueError(f"Marker upload failed: {_leaf_exception(exc)}") from exc
                 consecutive_failures += 1
                 if consecutive_failures >= CHUNK_RETRIES:
+                    await self._abort_upload_best_effort(document_id)
                     if unwrapped is not None:
                         raise unwrapped from exc
                     raise ValueError(
@@ -412,14 +481,27 @@ class MarkerClient:
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
                 raise
+            unwrapped = _unwrap_exception(exc)
             if _is_auth_error(exc):
-                raise (_unwrap_exception(exc) or exc) from exc
-            # The upload succeeded (or we are polling an existing job). Return a resumable
-            # receipt so callers never re-upload the PDF.
+                raise (unwrapped or ValueError(f"Marker MCP error: {_leaf_exception(exc)}")) from exc
+            if pdf_path is None and (
+                _contains_value_error(exc)
+                or _is_non_retryable_http(exc)
+                or _contains_mcp_error(exc)
+            ):
+                raise (unwrapped or ValueError(f"Marker MCP error: {_leaf_exception(exc)}")) from exc
+            # The upload succeeded (or a transient transport error occurred while polling).
+            # Return a resumable receipt so callers never re-upload the PDF.
+            reason = str(unwrapped or _leaf_exception(exc)).strip()
+            detail = (
+                f"Marker MCP request interrupted ({reason}). Resume using this document_id."
+                if reason
+                else "Marker MCP request interrupted. Resume using this document_id."
+            )
             receipt: dict[str, Any] = {
                 **submission,
                 "status": "interrupted",
-                "error": "Marker MCP request interrupted. Resume using this document_id.",
+                "error": detail,
             }
             if mode:
                 receipt["mode"] = mode
@@ -485,7 +567,7 @@ class MarkerClient:
                     if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
                         raise
                     unwrapped = _unwrap_exception(exc)
-                    if _contains_value_error(exc) or _is_non_retryable_http(exc):
+                    if _contains_value_error(exc) or _is_non_retryable_http(exc) or _is_auth_error(exc):
                         if unwrapped is not None:
                             raise unwrapped from exc
                         raise ValueError(f"Marker bundle download failed: {_leaf_exception(exc)}") from exc

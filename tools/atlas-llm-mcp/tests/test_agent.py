@@ -478,6 +478,195 @@ class AgentToolsTest(unittest.TestCase):
             ):
                 self.assertIsNone(marker_client.MarkerClient.from_environment())
 
+            # H2: Stale legacy token file must NOT hijack ATLAS_API_KEY.
+            token_file = Path(fake_home) / ".config" / "marker-mcp" / "token"
+            token_file.parent.mkdir(parents=True, exist_ok=True)
+            token_file.write_text("stale-legacy-token\n", encoding="utf-8")
+            with patch.dict(
+                "os.environ",
+                {"ATLAS_API_KEY": "sk-user-virtual", "ATLAS_GATEWAY_URL": "https://aigateway.jaewook.dev/v1"},
+                clear=True,
+            ):
+                client = marker_client.MarkerClient.from_environment()
+                assert client is not None
+                self.assertEqual(client.url, "https://aigateway.jaewook.dev/marker/mcp")
+                self.assertEqual(client.token, "sk-user-virtual")
+
+            # Legacy token file still works as lowest-precedence fallback when no env credentials exist.
+            with patch.dict("os.environ", {}, clear=True):
+                client = marker_client.MarkerClient.from_environment()
+                assert client is not None
+                self.assertEqual(client.url, "http://127.0.0.1:8766/mcp")
+                self.assertEqual(client.token, "stale-legacy-token")
+
+            # H2: Bare OPENAI_API_KEY without an explicit gateway/Marker URL must not leak to default NAL gateway.
+            token_file.unlink()
+            with patch.dict("os.environ", {"OPENAI_API_KEY": "sk-openai-personal"}, clear=True):
+                self.assertIsNone(marker_client.MarkerClient.from_environment())
+
+            with patch.dict(
+                "os.environ",
+                {"OPENAI_API_KEY": "sk-gateway-key", "ATLAS_GATEWAY_URL": "https://aigateway.jaewook.dev/v1"},
+                clear=True,
+            ):
+                client = marker_client.MarkerClient.from_environment()
+                assert client is not None
+                self.assertEqual(client.url, "https://aigateway.jaewook.dev/marker/mcp")
+                self.assertEqual(client.token, "sk-gateway-key")
+
+            # H2: LAN HTTP ATLAS_GATEWAY_URL fails in strict mode (convert_pdf) but degrades to None in agent loop.
+            with patch.dict(
+                "os.environ",
+                {"ATLAS_API_KEY": "sk-lan", "ATLAS_GATEWAY_URL": "http://192.168.0.2:4000/v1"},
+                clear=True,
+            ):
+                with self.assertRaises(ValueError):
+                    marker_client.MarkerClient.from_environment(strict=True)
+                self.assertIsNone(marker_client.MarkerClient.from_environment(strict=False))
+
+            # Explicit invalid MARKER_MCP_URL still raises even when strict=False.
+            with patch.dict(
+                "os.environ",
+                {"ATLAS_API_KEY": "sk-lan", "MARKER_MCP_URL": "http://192.168.0.2:8766/mcp"},
+                clear=True,
+            ):
+                with self.assertRaises(ValueError):
+                    marker_client.MarkerClient.from_environment(strict=False)
+
+    def test_skill_markdown_matches_embedded_constant(self) -> None:
+        disk_skill = (SERVICE_DIR / "skill" / "SKILL.md").read_text(encoding="utf-8").strip()
+        self.assertEqual(disk_skill, agent.ATLAS_SKILL_MD.strip())
+
+    def test_agent_loop_tolerates_lan_http_gateway_url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            fake_client = _FakeAsyncClient(
+                [
+                    {
+                        "model": "Qwen",
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                        "choices": [{"message": {"role": "assistant", "content": "Done."}}],
+                    }
+                ]
+            )
+            with patch.dict(
+                "os.environ",
+                {"ATLAS_API_KEY": "sk-lan", "ATLAS_GATEWAY_URL": "http://192.168.0.2:4000/v1"},
+                clear=True,
+            ), patch.object(agent.httpx, "AsyncClient", return_value=fake_client):
+                res = asyncio.run(
+                    agent.run_agent_loop(
+                        task="Say done.",
+                        workspace=ws,
+                        gateway_base_url="http://192.168.0.2:4000/v1",
+                        api_key="sk-lan",
+                        model="Qwen",
+                        max_steps=2,
+                    )
+                )
+            self.assertEqual(res["status"], "done")
+            tool_names = {t["function"]["name"] for t in fake_client.requests[0]["json"]["tools"]}
+            self.assertNotIn("convert_pdf", tool_names)
+
+    def test_resume_surfaces_mcp_and_tool_errors_and_discovers_paginated_tools(self) -> None:
+        import marker_client
+        from mcp import McpError
+        from mcp.types import ErrorData
+        from types import SimpleNamespace
+
+        client = marker_client.MarkerClient("https://aigateway.jaewook.dev/marker/mcp", "sk-test")
+
+        class _FakeTransport:
+            async def __aenter__(self):
+                return (None, None, None)
+
+            async def __aexit__(self, *_a):
+                return None
+
+        # M1: LiteLLM JSON-RPC McpError access denial must raise on resume instead of returning interrupted.
+        class _DeniedSession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return None
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self):
+                raise McpError(
+                    ErrorData(code=-32603, message="The key is not allowed to access the requested MCP servers: marker")
+                )
+
+        with patch("marker_client.streamable_http_client", return_value=_FakeTransport()), patch(
+            "marker_client.ClientSession", return_value=_DeniedSession()
+        ):
+            with self.assertRaisesRegex(ValueError, r"not allowed to access.*marker"):
+                asyncio.run(client.convert_pdf(document_id="a" * 32))
+
+        # M1: Non-transient isError=True on resume must raise rather than returning status='interrupted'.
+        class _ToolErrorSession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return None
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self):
+                return SimpleNamespace(tools=[SimpleNamespace(name="marker-convert_pdf")], nextCursor=None)
+
+            async def call_tool(self, _name: str, _args: dict[str, Any]):
+                return SimpleNamespace(
+                    isError=True,
+                    structuredContent=None,
+                    content=[SimpleNamespace(text="Upstream Marker auth misconfigured")],
+                )
+
+        with patch("marker_client.streamable_http_client", return_value=_FakeTransport()), patch(
+            "marker_client.ClientSession", return_value=_ToolErrorSession()
+        ):
+            with self.assertRaisesRegex(ValueError, "Upstream Marker auth misconfigured"):
+                asyncio.run(client.convert_pdf(document_id="a" * 32))
+
+        # M5: Paginated tools/list follows nextCursor until required tools are found.
+        cursors_seen: list[str | None] = []
+
+        class _PaginatedReadySession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return None
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self, cursor: str | None = None):
+                cursors_seen.append(cursor)
+                if cursor is None:
+                    return SimpleNamespace(tools=[SimpleNamespace(name="other-tool")], nextCursor="page-2")
+                if cursor == "page-2":
+                    return SimpleNamespace(tools=[SimpleNamespace(name="marker-convert_pdf")], nextCursor=None)
+                raise AssertionError(f"Unexpected cursor {cursor}")
+
+            async def call_tool(self, _name: str, _args: dict[str, Any]):
+                return SimpleNamespace(
+                    isError=False,
+                    structuredContent={"status": "ready", "document_id": "a" * 32, "markdown": "# Ok"},
+                    content=[],
+                )
+
+        with patch("marker_client.streamable_http_client", return_value=_FakeTransport()), patch(
+            "marker_client.ClientSession", return_value=_PaginatedReadySession()
+        ):
+            res = asyncio.run(client.convert_pdf(document_id="a" * 32))
+        self.assertEqual(res["status"], "ready")
+        self.assertEqual(cursors_seen, [None, "page-2"])
+
     def test_native_mode_preflight_prefixed_tools_and_proxy_errors(self) -> None:
         import marker_client
         from types import SimpleNamespace
@@ -573,7 +762,7 @@ class AgentToolsTest(unittest.TestCase):
             new_callable=AsyncMock,
             return_value=({"document_id": "a" * 32, "folder": "timestamp-scan"}, "balanced"),
         ) as upload_mock, patch(
-            "marker_client.streamable_http_client", side_effect=ConnectionError
+            "marker_client.streamable_http_client", side_effect=ConnectionError("socket reset")
         ), patch.object(agent.MarkerClient, "from_environment", return_value=client):
             root = Path(tmp).resolve()
             (root / "scan.pdf").write_bytes(b"%PDF-fixture")
@@ -581,6 +770,7 @@ class AgentToolsTest(unittest.TestCase):
                 result = asyncio.run(local_server.convert_pdf("scan.pdf", target, str(root), mode="balanced"))
                 self.assertEqual(upload_mock.await_args.args[1], "balanced")
                 self.assertEqual(result["status"], "interrupted")
+                self.assertIn("socket reset", result["error"])
                 self.assertEqual(result["output_path"], str(root / (target or "timestamp-scan")))
                 self.assertEqual(result["mode"], "balanced")
                 self.assertEqual(result["workspace"], str(root))

@@ -19,9 +19,18 @@ AUX_HOME = Path(__file__).resolve().parent / "aux-home"
 
 
 def capabilities():
-    help_text = subprocess.check_output([CLI, "--help"], text=True)
+    env = {**os.environ, "COLUMNS": "240", "NO_COLOR": "1", "TERM": "dumb"}
+    help_text = subprocess.check_output([CLI, "--help"], text=True, env=env)
+    help_text = re.sub(r"\x1b\[[0-9;]*m", "", help_text)
     choices = re.search(r"--mode\s+\[([^\]]+)\]", help_text)
-    modes = [m.strip() for m in choices[1].split("|") if m.strip() in MODES] if choices else []
+    modes: list[str] = []
+    if choices:
+        for line in choices[1].splitlines():
+            segment = re.sub(r"^[\s│┃|]+", "", line)
+            segment = re.split(r"\s{2,}|[│┃]", segment, maxsplit=1)[0]
+            for token in re.findall(r"[a-z_]+", segment):
+                if token in MODES and token not in modes:
+                    modes.append(token)
     if not modes:
         raise RuntimeError("Cannot detect marker_single --mode choices")
     print(json.dumps({"version": version("marker-pdf"), "modes": modes}))

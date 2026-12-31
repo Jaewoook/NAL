@@ -208,7 +208,7 @@ The client extracts a ZIP containing Markdown, images and metadata into a timest
 | Variable | Description | Default |
 | --- | --- | --- |
 | `ATLAS_GATEWAY_URL` | AI Gateway OpenAI-compatible URL (also reads `AIGATEWAY_BASE_URL`) | `https://aigateway.jaewook.dev/v1` |
-| `ATLAS_API_KEY` | User's LiteLLM virtual key (also reads `NAL_AIGATEWAY_KEY` / `OPENAI_API_KEY`) | *(required)* |
+| `ATLAS_API_KEY` | User's LiteLLM virtual key (also reads `NAL_AIGATEWAY_KEY`, or `OPENAI_API_KEY` when a gateway/Marker URL is explicitly set) | *(required)* |
 | `DEFAULT_MODEL` | Default model when callers omit `model` | `Qwen 3.8 27B (6Bit)` |
 | `ATLAS_DEFAULT_WORKSPACE` | Fallback workspace path when `run_agent_task` omits `workspace` | current working dir |
 | `ATLAS_ALLOW_SHELL` | Default `allow_shell` value for `run_agent_task` | `false` |
@@ -216,7 +216,7 @@ The client extracts a ZIP containing Markdown, images and metadata into a timest
 | `ATLAS_ALLOW_WEB_FETCH` | Default `allow_web_fetch` value for `run_agent_task` | `true` |
 | `AGENT_MAX_STEPS` | Default max tool-calling steps per task | `15` |
 | `MARKER_MCP_URL` | Optional Marker MCP endpoint override (e.g. `https://aigateway.jaewook.dev/mcp` or `http://127.0.0.1:8766/mcp`) | derived from `ATLAS_GATEWAY_URL` (`/marker/mcp`), or `http://127.0.0.1:8766/mcp` when using `MARKER_MCP_TOKEN` |
-| `MARKER_MCP_TOKEN` | Optional direct Marker bearer token override (also reads `~/.config/marker-mcp/token`) | reuses `ATLAS_API_KEY` |
+| `MARKER_MCP_TOKEN` | Optional direct Marker bearer token override (precedence: `MARKER_MCP_TOKEN` env → `ATLAS_API_KEY` → legacy `~/.config/marker-mcp/token` file) | reuses `ATLAS_API_KEY` |
 | `MARKER_MCP_DISABLED` | Set `true` to disable Marker PDF conversion tools in `atlas-llm-mcp` | `false` |
 | `MARKER_MAX_BUNDLE_MIB` | Local maximum extracted bundle size in MiB (align with Axis) | `1024` |
 

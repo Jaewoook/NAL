@@ -164,8 +164,13 @@ jobs:
           fi
           # The console script must start and parse arguments without a gateway.
           smoke-venv/bin/atlas-llm-mcp --help > /dev/null
-          # Packaged modules must import from site-packages, not a checkout.
-          (cd /tmp && smoke-venv/bin/python -c "import agent, local_server, marker_client")
+          # Packaged modules and bundled skill resources must work from site-packages, not a checkout.
+          (cd /tmp && smoke-venv/bin/python -c "import agent, local_server, marker_bundle, marker_client")
+          SMOKE_WS="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_WS"' EXIT
+          (cd /tmp && HOME="$SMOKE_WS/home" smoke-venv/bin/atlas-llm-mcp --install-skill --scope local --workspace "$SMOKE_WS/ws")
+          test -f "$SMOKE_WS/ws/.agents/skills/atlas-llm/SKILL.md"
+          test -f "$SMOKE_WS/ws/.agents/skills/atlas-convert-pdf/SKILL.md"
           echo "Smoke test passed for version $VERSION"
 
   publish:

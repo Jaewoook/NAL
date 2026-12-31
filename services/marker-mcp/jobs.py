@@ -404,6 +404,8 @@ class Queue:
             age = now - job.updated
             ttl = lifetimes.get(job.status)
             if ttl is not None and age >= ttl * 3600:
+                if job.status == "ready" and job.id in active_bundles:
+                    continue
                 try:
                     self.remove(job)
                 except (OSError, ValueError):
