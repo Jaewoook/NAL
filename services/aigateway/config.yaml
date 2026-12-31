@@ -31,8 +31,7 @@ litellm_settings:
   public_model_groups:
     - "Qwen 3.8 Flash Next (4Bit)"
     - "GLM 5.3 Flash (2Bit)"
-    - "Qwen 3.8 27B (6Bit)"
-    - "Gemma 4 31B (6Bit)"
+    - "Muse Glimmer 1.5 30B (4Bit)"
     - "Qwen 4 35B A3B (4Bit)"
 
 search_tools:
@@ -47,7 +46,7 @@ model_list:
   # =================================================================
   - model_name: "Qwen 3.8 Flash Next (4Bit)"
     litellm_params:
-      model: "openai/Qwen3.8-Flash-Next-oQ4e-mtp"
+      model: "openai/qwen-3.8-flash-next"
       api_base: "os.environ/ATLAS_OPEN_API_BASE"
       api_key: "omlx-local"
       temperature: 0.6
@@ -66,7 +65,7 @@ model_list:
 
   - model_name: "Qwen 4 35B A3B (4Bit)"
     litellm_params:
-      model: "openai/Qwen4-35B-A3B-oQ4e-mtp"
+      model: "openai/qwen4-35b"
       api_base: "os.environ/ATLAS_OPEN_API_BASE"
       api_key: "omlx-local"
       temperature: 0.6
@@ -97,30 +96,11 @@ model_list:
       supports_function_calling: true
       supports_vision: true
 
-  - model_name: "Qwen 3.8 27B (6Bit)"
+  - model_name: "Muse Glimmer 1.5 30B (4Bit)"
     litellm_params:
-      model: "openai/Qwen3.8-27B-oQ6e-mtp"
+      model: "openai/Muse-Glimmer-1.5-30B-oQ4e"
       api_base: "os.environ/ATLAS_OPEN_API_BASE"
       api_key: "omlx-local"
-      # Set based on Gemini 3.8 Flash pricing (In: $0.75 / Out: $3.75 per 1M token)
-      input_cost_per_token: 0.00000075
-      output_cost_per_token: 0.00000375
-    model_info:
-      mode: "chat"
-      supports_reasoning: true
-      supports_function_calling: true
-      supports_vision: true
-
-  - model_name: "Gemma 4 31B (6Bit)"
-    litellm_params:
-      model: "openai/gemma-4-31B-it-oQ6e-mtp"
-      api_base: "os.environ/ATLAS_OPEN_API_BASE"
-      api_key: "omlx-local"
-      temperature: 1.0
-      top_p: 0.95
-      extra_body:
-        chat_template_kwargs:
-          enable_thinking: true
       # Set based on Gemini 3.8 Flash pricing (In: $0.75 / Out: $3.75 per 1M token)
       input_cost_per_token: 0.00000075
       output_cost_per_token: 0.00000375
