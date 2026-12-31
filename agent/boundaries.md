@@ -13,6 +13,15 @@ Coding agents (Codex, Antigravity, OpenCode) share one policy engine,
   `git reset --hard`, `sudo`, `rm -rf`;
 - **allow** everything else.
 
+T3 Code delivers `request_secret` values as files under
+`~/.t3/userdata/secrets/files/`. They are secret material like any
+other: reads, writes, and commands that read, copy, or repurpose them
+stay denied. The one exception is a trailing stdin redirect
+(`sudo ... < <file>`) supplying authentication input to an approved
+live-infrastructure command. That usage is downgraded to **ask** so
+the user approves it explicitly, and the reason never quotes the file
+path.
+
 The guard reads one JSON object on stdin (`{"tool": "read|write|command|other", "text": ...}`)
 and prints `{"decision": "allow|ask|deny", "reason": ...}`. Malformed input
 fails closed with `deny`.
