@@ -33,6 +33,7 @@ litellm_settings:
     - "GLM 5.3 Flash (2Bit)"
     - "Muse Glimmer 1.5 30B (4Bit)"
     - "Qwen 4 35B A3B (4Bit)"
+    - "NemoChonk Nano 95B A7B Preview (4Bit)"
 
 search_tools:
   - search_tool_name: "websearch-searxng"
@@ -108,4 +109,16 @@ model_list:
       mode: "chat"
       supports_reasoning: true
       supports_function_calling: true
+      supports_vision: true
+
+  - model_name: "NemoChonk Nano 95B A7B Preview (4Bit)"
+    litellm_params:
+      model: "openai/NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp"
+      api_base: "os.environ/ATLAS_OPEN_API_BASE"
+      api_key: "omlx-local"
+      # Set based on Gemini 3.8 Flash pricing (In: $0.75 / Out: $3.75 per 1M token)
+      input_cost_per_token: 0.00000075
+      output_cost_per_token: 0.00000375
+    model_info:
+      mode: "chat"
       supports_vision: true
