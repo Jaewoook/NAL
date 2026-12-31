@@ -116,9 +116,18 @@ model_list:
       model: "openai/NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp"
       api_base: "os.environ/ATLAS_OPEN_API_BASE"
       api_key: "omlx-local"
+      temperature: 1.0
+      top_p: 1.0
+      reasoning_effort: "low"
+      extra_body:
+        min_p: 0.005
       # Set based on Gemini 3.8 Flash pricing (In: $0.75 / Out: $3.75 per 1M token)
       input_cost_per_token: 0.00000075
       output_cost_per_token: 0.00000375
     model_info:
       mode: "chat"
+      max_input_tokens: 1048576
+      supports_reasoning: true
+      supports_function_calling: true
       supports_vision: true
+      reasoning_effort_levels: ["low", "high", "max"]
