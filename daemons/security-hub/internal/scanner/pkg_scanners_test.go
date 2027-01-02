@@ -3,11 +3,21 @@ package scanner
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jaewoook/security-hub/internal/models"
 )
+
+type ctxFakeRunner struct {
+	handler func(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+func (r *ctxFakeRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return r.handler(ctx, name, args...)
+}
 
 func TestBrewScanner_OutdatedAndBrokenLinkage(t *testing.T) {
 	runner := &fakeRunner{
@@ -62,6 +72,72 @@ func TestBrewScanner_OutdatedAndBrokenLinkage(t *testing.T) {
 	}
 	if nodeItem == nil || !nodeItem.broken || !strings.Contains(nodeItem.details, "libsimdjson.33.dylib") {
 		t.Fatalf("expected node@22 to be flagged with broken linkage libsimdjson.33.dylib, got %+v", nodeItem)
+	}
+}
+
+func TestBrewScanner_IgnoresLinkageTimeoutAndEmptyFailures(t *testing.T) {
+	// Produce a real signal-terminated *exec.ExitError (!Exited()) to verify signal kills are ignored even with output.
+	sigErr := exec.Command("sh", "-c", "kill -9 $$").Run()
+	var exitErr *exec.ExitError
+	if !errors.As(sigErr, &exitErr) || exitErr.Exited() {
+		t.Fatalf("expected signal-terminated *exec.ExitError, got %v", sigErr)
+	}
+
+	runner := &ctxFakeRunner{
+		handler: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			cmdLine := name + " " + strings.Join(args, " ")
+			switch {
+			case strings.Contains(cmdLine, "brew info --json=v2 --installed"):
+				return []byte(`{
+					"formulae": [
+						{"name":"llvm","versions":{"stable":"23.1.8"},"installed":[{"version":"23.1.8"}]},
+						{"name":"ncurses","versions":{"stable":"6.6"},"installed":[{"version":"6.6"}]},
+						{"name":"sigkilled","versions":{"stable":"1.0"},"installed":[{"version":"1.0"}]},
+						{"name":"kegerr","versions":{"stable":"1.0"},"installed":[{"version":"1.0"}]},
+						{"name":"node@22","versions":{"stable":"22.24.0"},"installed":[{"version":"22.23.2_2"}]}
+					],
+					"casks": []
+				}`), nil
+			case strings.Contains(cmdLine, "brew outdated --json=v2"):
+				return []byte(`{"formulae": [], "casks": []}`), nil
+			case strings.Contains(cmdLine, "brew linkage --test llvm"):
+				// Simulate per-formula timeout returning partial output and non-context error after lCtx expires.
+				<-ctx.Done()
+				return []byte("Warning: partial output before kill\n"), errors.New("signal: killed")
+			case strings.Contains(cmdLine, "brew linkage --test ncurses"):
+				// Simulate silent failure with no diagnostic output.
+				return []byte("   \n"), errors.New("exit status 1")
+			case strings.Contains(cmdLine, "brew linkage --test sigkilled"):
+				return []byte("Missing libraries:\n  /opt/homebrew/opt/x/lib/libx.dylib\n"), sigErr
+			case strings.Contains(cmdLine, "brew linkage --test kegerr"):
+				return []byte("Warning: Formula was upgraded\nError: No such keg: /opt/homebrew/Cellar/kegerr\n"), errors.New("exit status 1")
+			case strings.Contains(cmdLine, "brew linkage --test node@22"):
+				return []byte("Missing libraries:\n  /opt/homebrew/opt/simdjson/lib/libsimdjson.33.dylib\n"), errors.New("exit status 1")
+			default:
+				return nil, nil
+			}
+		},
+	}
+
+	bs := NewBrewScanner(runner)
+	bs.linkageTimeout = 30 * time.Millisecond
+
+	items, err := bs.ScanBrew(context.Background())
+	if err != nil {
+		t.Fatalf("ScanBrew failed: %v", err)
+	}
+
+	byName := make(map[string]models.ManagedItem, len(items))
+	for _, it := range items {
+		byName[it.Name] = it
+	}
+	for _, shouldNotFlag := range []string{"llvm", "ncurses", "sigkilled", "kegerr"} {
+		if byName[shouldNotFlag].BrokenLinkage {
+			t.Fatalf("expected %s not to flag BrokenLinkage, got %+v", shouldNotFlag, byName[shouldNotFlag])
+		}
+	}
+	if !byName["node@22"].BrokenLinkage || !strings.Contains(byName["node@22"].LinkageDetails, "libsimdjson.33.dylib") {
+		t.Fatalf("expected genuine broken linkage for node@22 to remain flagged, got %+v", byName["node@22"])
 	}
 }
 

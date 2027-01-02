@@ -3,7 +3,9 @@ package scanner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -11,12 +13,25 @@ import (
 	"github.com/jaewoook/security-hub/internal/models"
 )
 
+const defaultBrewLinkageTimeout = 45 * time.Second
+
 type BrewScanner struct {
-	runner CommandRunner
+	runner         CommandRunner
+	linkageTimeout time.Duration
 }
 
 func NewBrewScanner(runner CommandRunner) *BrewScanner {
-	return &BrewScanner{runner: runner}
+	return &BrewScanner{
+		runner:         runner,
+		linkageTimeout: defaultBrewLinkageTimeout,
+	}
+}
+
+func (b *BrewScanner) formulaLinkageTimeout() time.Duration {
+	if b != nil && b.linkageTimeout > 0 {
+		return b.linkageTimeout
+	}
+	return defaultBrewLinkageTimeout
 }
 
 type brewFormulaInfo struct {
@@ -98,6 +113,21 @@ func (b *BrewScanner) queryBrewOutdated(ctx context.Context) (map[string]string,
 	return outdatedMap, true
 }
 
+func isOperationalBrewError(out string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "warning:") {
+			continue
+		}
+		return strings.HasPrefix(lower, "error:")
+	}
+	return false
+}
+
 func (b *BrewScanner) checkFormulaLinkage(ctx context.Context, formulae []brewFormulaInfo) ([]bool, []string) {
 	nFormulae := len(formulae)
 	brokenFlags := make([]bool, nFormulae)
@@ -106,6 +136,7 @@ func (b *BrewScanner) checkFormulaLinkage(ctx context.Context, formulae []brewFo
 		return brokenFlags, linkageDetails
 	}
 
+	timeout := b.formulaLinkageTimeout()
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for idx, f := range formulae {
@@ -118,12 +149,22 @@ func (b *BrewScanner) checkFormulaLinkage(ctx context.Context, formulae []brewFo
 			case <-ctx.Done():
 				return
 			}
-			lCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			lCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			if linkOut, linkErr := b.runner.Run(lCtx, "brew", "linkage", "--test", formulaName); linkErr != nil && ctx.Err() == nil {
-				brokenFlags[i] = true
-				linkageDetails[i] = strings.TrimSpace(string(linkOut))
+			linkOut, linkErr := b.runner.Run(lCtx, "brew", "linkage", "--test", formulaName)
+			if linkErr == nil || lCtx.Err() != nil || errors.Is(linkErr, context.DeadlineExceeded) || errors.Is(linkErr, context.Canceled) {
+				return
 			}
+			var exitErr *exec.ExitError
+			if errors.As(linkErr, &exitErr) && !exitErr.Exited() {
+				return
+			}
+			details := strings.TrimSpace(string(linkOut))
+			if details == "" || isOperationalBrewError(details) {
+				return
+			}
+			brokenFlags[i] = true
+			linkageDetails[i] = details
 		}(idx, f.Name)
 	}
 	wg.Wait()
