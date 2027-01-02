@@ -1,0 +1,9 @@
+NAL Security Hub — Rollback Alert
+=================================
+Service:   {{.ServiceName}}
+Reverted:  {{.AttemptedTarget}} -> {{.RevertedTo}}
+Timestamp: {{.TimestampLabel}}
+Reason:    {{.Reason}}
+{{if .DashboardURL}}
+Dashboard: {{.DashboardURL}}
+{{end}}

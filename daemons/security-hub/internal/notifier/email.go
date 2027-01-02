@@ -1,10 +1,15 @@
 package notifier
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"time"
 
@@ -16,9 +21,11 @@ import (
 type Alerter struct {
 	cfg          config.EmailConfig
 	store        db.AlertStore
+	dashboardURL string
 	sendMailFunc sendMailFunc
 	dialer       dialerFunc
 	timeout      time.Duration
+	nowFunc      func() time.Time
 }
 
 func NewAlerter(cfg config.EmailConfig, store db.AlertStore) *Alerter {
@@ -31,41 +38,50 @@ func NewAlerter(cfg config.EmailConfig, store db.AlertStore) *Alerter {
 	}
 }
 
-type pendingFinding struct {
-	fingerprint string
-	alertType   string
-	line        string
+// SetDashboardURL configures the clickable Security Hub web dashboard URL embedded in alert emails.
+// Non-HTTP(S) or malformed URLs are ignored.
+func (a *Alerter) SetDashboardURL(rawURL string) {
+	if a == nil {
+		return
+	}
+	a.dashboardURL = sanitizeDashboardURL(rawURL)
+}
+
+func (a *Alerter) now() time.Time {
+	if a != nil && a.nowFunc != nil {
+		return a.nowFunc()
+	}
+	return time.Now()
 }
 
 func sanitizeEmailHeader(s string) string {
 	return strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(strings.TrimSpace(s))
 }
 
-func (a *Alerter) appendFindingIfUnsent(ctx context.Context, findings []pendingFinding, fp, alertType, line string) []pendingFinding {
+func (a *Alerter) appendFindingIfUnsent(ctx context.Context, findings []alertFinding, seen map[string]struct{}, f alertFinding) []alertFinding {
+	if _, dup := seen[f.Fingerprint]; dup {
+		return findings
+	}
 	if a.store != nil {
-		if sent, _ := a.store.HasAlertBeenSent(ctx, fp); sent {
+		if sent, _ := a.store.HasAlertBeenSent(ctx, f.Fingerprint); sent {
 			return findings
 		}
 	}
-	return append(findings, pendingFinding{
-		fingerprint: fp,
-		alertType:   alertType,
-		line:        line,
-	})
+	seen[f.Fingerprint] = struct{}{}
+	return append(findings, f)
 }
 
 func (a *Alerter) NotifyScanFindings(ctx context.Context, scan *models.ScanResult) (int, error) {
 	if scan == nil || !a.cfg.Enabled {
 		return 0, nil
 	}
-	var findings []pendingFinding
+	var findings []alertFinding
+	seen := make(map[string]struct{})
 
 	for _, item := range scan.Items {
 		nodePrefix := ""
-		nodeLabel := ""
 		if item.Node != "" {
 			nodePrefix = item.Node + ":"
-			nodeLabel = "[" + item.Node + "] "
 		}
 
 		for _, v := range item.Vulnerabilities {
@@ -73,28 +89,17 @@ func (a *Alerter) NotifyScanFindings(ctx context.Context, scan *models.ScanResul
 				continue
 			}
 			fp := fmt.Sprintf("%scve:%s:%s:%s", nodePrefix, item.TargetType, item.Name, v.ID)
-			fix := ""
-			if v.FixedVersion != "" {
-				fix = fmt.Sprintf(" (Fixed in %s)", v.FixedVersion)
-			}
-			line := fmt.Sprintf("- [VULNERABILITY - %s] %s%s (%s): %s — %s%s", v.Severity, nodeLabel, item.Name, item.CurrentVersion, v.ID, v.Summary, fix)
-			findings = a.appendFindingIfUnsent(ctx, findings, fp, "cve", line)
+			findings = a.appendFindingIfUnsent(ctx, findings, seen, newCVEFinding(fp, item, v))
 		}
 
 		if item.EoL.Status == models.EoLExpired || item.EoL.Status == models.EoLExpiringSoon {
 			fp := fmt.Sprintf("%seol:%s:%s:%s:%s", nodePrefix, item.TargetType, item.Name, item.EoL.Cycle, item.EoL.Status)
-			line := fmt.Sprintf("- [LTS/EoL - %s] %s%s (%s %s): EoL date %s (%d days remaining)", strings.ToUpper(string(item.EoL.Status)), nodeLabel, item.Name, item.EoL.Product, item.EoL.Cycle, item.EoL.EoLDate, item.EoL.DaysRemaining)
-			findings = a.appendFindingIfUnsent(ctx, findings, fp, "eol", line)
+			findings = a.appendFindingIfUnsent(ctx, findings, seen, newEoLFinding(fp, item))
 		}
 
 		if item.BrokenLinkage {
 			fp := fmt.Sprintf("%slinkage:%s:%s:%s", nodePrefix, item.TargetType, item.Name, item.CurrentVersion)
-			label := "HOMEBREW BROKEN LINKAGE"
-			if item.TargetType == models.TargetApt {
-				label = "APT BROKEN DEPENDENCY"
-			}
-			line := fmt.Sprintf("- [%s] %s%s (%s): %s", label, nodeLabel, item.Name, item.CurrentVersion, item.LinkageDetails)
-			findings = a.appendFindingIfUnsent(ctx, findings, fp, "linkage", line)
+			findings = a.appendFindingIfUnsent(ctx, findings, seen, newLinkageFinding(fp, item))
 		}
 	}
 
@@ -102,23 +107,22 @@ func (a *Alerter) NotifyScanFindings(ctx context.Context, scan *models.ScanResul
 		return 0, nil
 	}
 
-	var body strings.Builder
-	body.WriteString("NAL Security Hub — Security & Lifecycle Alert\n")
-	body.WriteString(strings.Repeat("=", 52) + "\n\n")
-	fmt.Fprintf(&body, "Detected %d new security/lifecycle finding(s) requiring attention:\n\n", len(findings))
-	for _, f := range findings {
-		body.WriteString(f.line + "\n")
+	scannedAt := scan.ScannedAt
+	if scannedAt.IsZero() {
+		scannedAt = a.now()
 	}
-	body.WriteString("\nOpen your NAL Security Hub web dashboard to review and trigger controlled updates.\n")
 
-	subject := fmt.Sprintf("[NAL Security Alert] %d New Vulnerability / EoL Finding(s)", len(findings))
-	if err := a.sendEmail(ctx, subject, body.String()); err != nil {
+	subject, textBody, htmlBody, err := renderScanAlert(findings, scannedAt, a.dashboardURL)
+	if err != nil {
+		return 0, err
+	}
+	if err := a.sendEmail(ctx, subject, textBody, htmlBody); err != nil {
 		return 0, err
 	}
 
 	if a.store != nil {
 		for _, f := range findings {
-			_ = a.store.RecordAlertSent(ctx, f.fingerprint, f.alertType)
+			_ = a.store.RecordAlertSent(ctx, f.Fingerprint, f.AlertType)
 		}
 	}
 
@@ -129,25 +133,72 @@ func (a *Alerter) NotifyDeadManRollback(ctx context.Context, serviceName, fromVe
 	if !a.cfg.Enabled {
 		return nil
 	}
-	subject := fmt.Sprintf("[NAL ROLLBACK ALERT] %s automatically rolled back to %s", sanitizeEmailHeader(serviceName), sanitizeEmailHeader(fromVer))
-	body := fmt.Sprintf("NAL Security Hub — Automatic 60s Dead-Man's Rollback Executed\n"+
-		"===============================================================\n"+
-		"Service:          %s\n"+
-		"Attempted Target: %s\n"+
-		"Reverted To:      %s\n"+
-		"Reason:           %s\n"+
-		"Timestamp:        %s\n",
-		serviceName, toVer, fromVer, reason, time.Now().UTC().Format(time.RFC1123Z))
-	return a.sendEmail(ctx, subject, body)
+	subject, textBody, htmlBody, err := renderRollbackAlert(serviceName, fromVer, toVer, reason, a.now(), a.dashboardURL)
+	if err != nil {
+		return err
+	}
+	return a.sendEmail(ctx, subject, textBody, htmlBody)
 }
 
 func (a *Alerter) SendTestEmail(ctx context.Context) error {
-	subject := "[NAL Security Hub] Test Notification"
-	body := "This is a test email from NAL Security Hub (daemons/security-hub)."
-	return a.sendEmail(ctx, subject, body)
+	subject, textBody, htmlBody, err := renderTestAlert(a.cfg.ToEmail, a.now(), a.dashboardURL)
+	if err != nil {
+		return err
+	}
+	return a.sendEmail(ctx, subject, textBody, htmlBody)
 }
 
-func (a *Alerter) sendEmail(ctx context.Context, subject, body string) error {
+func normalizeLF(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+func writeQuotedPrintablePart(mw *multipart.Writer, contentType, body string) error {
+	headers := textproto.MIMEHeader{}
+	headers.Set("Content-Type", contentType)
+	headers.Set("Content-Transfer-Encoding", "quoted-printable")
+
+	part, err := mw.CreatePart(headers)
+	if err != nil {
+		return err
+	}
+	qpw := quotedprintable.NewWriter(part)
+	if _, err := qpw.Write([]byte(normalizeLF(body))); err != nil {
+		_ = qpw.Close()
+		return err
+	}
+	return qpw.Close()
+}
+
+func buildMIMEAlternativeMessage(from, to, subject string, now time.Time, textBody, htmlBody string) ([]byte, error) {
+	var bodyBuf bytes.Buffer
+	mw := multipart.NewWriter(&bodyBuf)
+
+	if err := writeQuotedPrintablePart(mw, "text/plain; charset=UTF-8", textBody); err != nil {
+		return nil, fmt.Errorf("encode text/plain MIME part: %w", err)
+	}
+	if err := writeQuotedPrintablePart(mw, "text/html; charset=UTF-8", htmlBody); err != nil {
+		return nil, fmt.Errorf("encode text/html MIME part: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return nil, fmt.Errorf("finalize MIME multipart message: %w", err)
+	}
+
+	encodedSubject := mime.QEncoding.Encode("utf-8", sanitizeEmailHeader(subject))
+	var msgBuf bytes.Buffer
+	fmt.Fprintf(&msgBuf, "From: %s\r\n", from)
+	fmt.Fprintf(&msgBuf, "To: %s\r\n", to)
+	fmt.Fprintf(&msgBuf, "Subject: %s\r\n", encodedSubject)
+	fmt.Fprintf(&msgBuf, "Date: %s\r\n", now.UTC().Format(time.RFC1123Z))
+	msgBuf.WriteString("MIME-Version: 1.0\r\n")
+	msgBuf.WriteString("Auto-Submitted: auto-generated\r\n")
+	fmt.Fprintf(&msgBuf, "Content-Type: multipart/alternative; boundary=%q\r\n", mw.Boundary())
+	msgBuf.WriteString("\r\n")
+	msgBuf.Write(bodyBuf.Bytes())
+	return msgBuf.Bytes(), nil
+}
+
+func (a *Alerter) sendEmail(ctx context.Context, subject, textBody, htmlBody string) error {
 	if a.cfg.SMTPHost == "" {
 		return errors.New("smtp_host is not configured")
 	}
@@ -165,20 +216,16 @@ func (a *Alerter) sendEmail(ctx context.Context, subject, body string) error {
 	if from == "" {
 		from = "security-hub@localhost"
 	}
-	cleanSubject := sanitizeEmailHeader(subject)
 	addr := fmt.Sprintf("%s:%d", a.cfg.SMTPHost, a.cfg.SMTPPort)
 	var auth smtp.Auth
 	if a.cfg.Username != "" && a.cfg.Password != "" {
 		auth = smtp.PlainAuth("", a.cfg.Username, a.cfg.Password, a.cfg.SMTPHost)
 	}
-	now := time.Now().UTC().Format(time.RFC1123Z)
-	msg := []byte(fmt.Sprintf("From: %s\r\n"+
-		"To: %s\r\n"+
-		"Subject: %s\r\n"+
-		"MIME-Version: 1.0\r\n"+
-		"Content-Type: text/plain; charset=UTF-8\r\n"+
-		"Date: %s\r\n\r\n%s",
-		from, toEmail, cleanSubject, now, body))
+
+	msg, err := buildMIMEAlternativeMessage(from, toEmail, subject, a.now(), textBody, htmlBody)
+	if err != nil {
+		return err
+	}
 
 	timeout := a.timeout
 	if timeout <= 0 {

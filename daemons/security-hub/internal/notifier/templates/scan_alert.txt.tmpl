@@ -1,0 +1,10 @@
+NAL Security Hub — Security Alert
+=================================
+Scanned: {{.ScannedAtLabel}}
+Critical: {{.CritCVECount}} | High: {{.HighCVECount}} | EoL: {{.EoLCount}} | Linkage: {{.LinkageCount}}
+{{range .HostGroups}}
+[{{.Node}}] ({{len .Findings}})
+{{range .Findings}}- [{{.BadgeText}}] {{.Component}}{{if .Version}} ({{.Version}}){{end}}{{if .Target}} [{{.Target}}]{{end}}{{if or .RefLabel .Meta}} — {{if .RefLabel}}{{.RefLabel}}{{end}}{{if and .RefLabel .Meta}} · {{end}}{{if .Meta}}{{.Meta}}{{end}}{{end}}
+{{end}}{{end}}{{if .DashboardURL}}
+Dashboard: {{.DashboardURL}}
+{{end}}
