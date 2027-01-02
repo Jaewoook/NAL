@@ -123,8 +123,22 @@ gzip -t "$archive" &&
 ### Optional integrations
 
 - **Authentik OIDC.** Create a confidential client with the redirect URI `<public-url>/api/auth/oidc/callback`. Set `auth.oidc_issuer`, `auth.oidc_client_id`, `auth.oidc_client_secret`, and `auth.redirect_url`. The issuer, client ID, and secret also support the corresponding `AUTHENTIK_*` or `OIDC_*` environment variables. Register a passkey after your first sign-in for direct login when the identity provider is unavailable.
-- **Email alerts.** Configure SMTP under `notifications.email` and set `enabled: true`. The `EMAIL_*` and `SMTP_*` environment variables can supply connection details and addresses. Run `./security-hub hub test-alert` to check delivery.
+- **Email alerts.** Configure SMTP under `notifications.email` and set `enabled: true`. The `EMAIL_*` and `SMTP_*` environment variables can supply connection details and addresses. Alerts are delivered as `multipart/alternative` HTML and plain-text emails grouped by host with severity-coded headers (red for Critical/High CVEs, yellow for EoL/linkage findings, orange for rollbacks, blue for test alerts) and direct links to `web.public_url` when configured. Run `./security-hub hub test-alert` to check delivery.
 - **Git commits after Docker updates.** Configure the author and signing key under `updater.git`. Set `updater.git.enabled: false` or `SECURITY_HUB_GIT_COMMIT_ENABLED=false` to disable automatic commits after successful updates.
+
+#### Sample email alerts
+
+Critical / High security scan alert:
+
+<img src="./assets/email-scan-alert.png" alt="NAL Security Hub critical and high scan alert email" width="640">
+
+EoL / broken linkage scan alert:
+
+<img src="./assets/email-warning-alert.png" alt="NAL Security Hub EoL and broken linkage scan alert email" width="640">
+
+Automatic rollback alert:
+
+<img src="./assets/email-rollback-alert.png" alt="NAL Security Hub rollback alert email" width="560">
 
 ### Troubleshooting
 

@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NAL Security Alert</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
+  <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#f1f5f9;">{{.Preheader}}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f1f5f9;padding:20px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:640px;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+          <!-- Header -->
+          <tr>
+            <td style="{{if or (gt .CritCVECount 0) (gt .HighCVECount 0)}}background-color:#7f1d1d;{{else}}background-color:#854d0e;{{end}}padding:18px 22px;">
+              <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#f1f5f9;">NAL Security Hub</div>
+              <div style="font-size:18px;font-weight:700;line-height:1.3;color:#ffffff;margin-top:4px;">Security Alert</div>
+              <div style="font-size:12.5px;color:#e2e8f0;margin-top:4px;">{{.ScannedAtLabel}} &middot; {{.ScopeMeta}}</div>
+            </td>
+          </tr>
+
+          <!-- Summary Counts -->
+          <tr>
+            <td style="background-color:#f8fafc;border-bottom:1px solid #e2e8f0;padding:12px 16px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td width="25%" align="center" style="padding:2px 4px;">
+                    <div style="font-size:18px;font-weight:700;line-height:1.2;{{if gt .CritCVECount 0}}color:#b91c1c;{{else}}color:#94a3b8;{{end}}">{{.CritCVECount}}</div>
+                    <div style="font-size:11px;font-weight:600;color:#64748b;margin-top:2px;">Critical</div>
+                  </td>
+                  <td width="25%" align="center" style="padding:2px 4px;border-left:1px solid #e2e8f0;">
+                    <div style="font-size:18px;font-weight:700;line-height:1.2;{{if gt .HighCVECount 0}}color:#b45309;{{else}}color:#94a3b8;{{end}}">{{.HighCVECount}}</div>
+                    <div style="font-size:11px;font-weight:600;color:#64748b;margin-top:2px;">High</div>
+                  </td>
+                  <td width="25%" align="center" style="padding:2px 4px;border-left:1px solid #e2e8f0;">
+                    <div style="font-size:18px;font-weight:700;line-height:1.2;{{if gt .EoLExpiredCount 0}}color:#b91c1c;{{else if gt .EoLCount 0}}color:#b45309;{{else}}color:#94a3b8;{{end}}">{{.EoLCount}}</div>
+                    <div style="font-size:11px;font-weight:600;color:#64748b;margin-top:2px;">EoL</div>
+                  </td>
+                  <td width="25%" align="center" style="padding:2px 4px;border-left:1px solid #e2e8f0;">
+                    <div style="font-size:18px;font-weight:700;line-height:1.2;{{if gt .LinkageCount 0}}color:#be123c;{{else}}color:#94a3b8;{{end}}">{{.LinkageCount}}</div>
+                    <div style="font-size:11px;font-weight:600;color:#64748b;margin-top:2px;">Linkage</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Host Tables -->
+          <tr>
+            <td style="padding:18px 20px 6px;">
+              {{range .HostGroups}}
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:16px;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
+                <tr>
+                  <td colspan="3" style="background-color:#f8fafc;border-bottom:1px solid #e2e8f0;padding:8px 12px;font-size:13px;font-weight:700;color:#0f172a;">
+                    {{.Node}}
+                    <span style="display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;background-color:#e2e8f0;color:#334155;font-size:11px;font-weight:600;">{{len .Findings}}</span>
+                  </td>
+                </tr>
+                {{range $idx, $f := .Findings}}
+                <tr>
+                  <td width="150" valign="top" style="padding:9px 10px 9px 12px;{{if gt $idx 0}}border-top:1px solid #e2e8f0;{{end}}white-space:nowrap;">
+                    {{if eq $f.SeverityTone "crit"}}<span style="display:inline-block;padding:2px 7px;border-radius:4px;font-size:10.5px;font-weight:700;letter-spacing:0.03em;background-color:#fef2f2;color:#b91c1c;border:1px solid #fecaca;">{{$f.BadgeText}}</span>{{else if eq $f.SeverityTone "warn"}}<span style="display:inline-block;padding:2px 7px;border-radius:4px;font-size:10.5px;font-weight:700;letter-spacing:0.03em;background-color:#fffbeb;color:#b45309;border:1px solid #fde68a;">{{$f.BadgeText}}</span>{{else}}<span style="display:inline-block;padding:2px 7px;border-radius:4px;font-size:10.5px;font-weight:700;letter-spacing:0.03em;background-color:#fff1f2;color:#be123c;border:1px solid #fecdd3;">{{$f.BadgeText}}</span>{{end}}
+                  </td>
+                  <td valign="top" style="padding:9px 10px;{{if gt $idx 0}}border-top:1px solid #e2e8f0;{{end}}word-break:break-word;">
+                    <div style="font-size:13.5px;font-weight:700;color:#0f172a;line-height:1.35;">{{$f.Component}}</div>
+                    {{if or $f.Version $f.Target}}<div style="font-size:11.5px;color:#64748b;margin-top:2px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">{{$f.Version}}{{if and $f.Version $f.Target}} &middot; {{end}}{{$f.Target}}</div>{{end}}
+                  </td>
+                  <td valign="top" align="right" style="padding:9px 12px 9px 10px;{{if gt $idx 0}}border-top:1px solid #e2e8f0;{{end}}font-size:12px;line-height:1.4;color:#334155;word-break:break-word;">
+                    {{if $f.RefLabel}}<div>{{if $f.RefURL}}<a href="{{$f.RefURL}}" style="color:#0284c7;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-weight:600;text-decoration:none;">{{$f.RefLabel}} &#8599;</a>{{else}}<span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-weight:600;color:#0f172a;">{{$f.RefLabel}}</span>{{end}}</div>{{end}}
+                    {{if $f.Meta}}<div style="color:#475569;{{if $f.RefLabel}}margin-top:2px;{{end}}">{{$f.Meta}}</div>{{end}}
+                  </td>
+                </tr>
+                {{end}}
+              </table>
+              {{end}}
+
+              {{if .DashboardURL}}
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:2px 0 14px;">
+                <tr>
+                  <td align="center">
+                    <a href="{{.DashboardURL}}" style="display:inline-block;background-color:#0284c7;color:#ffffff;font-size:13.5px;font-weight:600;text-decoration:none;padding:10px 20px;border-radius:6px;">Open Security Hub</a>
+                  </td>
+                </tr>
+              </table>
+              {{end}}
+            </td>
+          </tr>
+
+          {{if .DashboardURL}}
+          <tr>
+            <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:10px 20px;font-size:11.5px;color:#64748b;text-align:center;">
+              <a href="{{.DashboardURL}}" style="color:#0284c7;text-decoration:none;">{{.DashboardURL}}</a>
+            </td>
+          </tr>
+          {{end}}
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

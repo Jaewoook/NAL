@@ -86,6 +86,7 @@ func runDaemon(cfg *config.Config, out io.Writer) int {
 		return 1
 	}
 	alerter := notifier.NewAlerter(cfg.Notifications.Email, store)
+	alerter.SetDashboardURL(cfg.Web.PublicURL)
 	cmdBroker := broker.New()
 	orch := scanner.NewOrchestrator(cfg, store, nil, nil)
 	orch.SetBroker(cmdBroker)

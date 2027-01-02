@@ -241,6 +241,7 @@ func runRollbackCommand(rest []string, cfg *config.Config, out io.Writer) int {
 		return 1
 	}
 	alerter := notifier.NewAlerter(cfg.Notifications.Email, store)
+	alerter.SetDashboardURL(cfg.Web.PublicURL)
 	updMgr := updater.NewManager(cfg, store, nil, alerter)
 	task, err := updMgr.RollbackService(context.Background(), rest[0], "cli")
 	if err != nil {
@@ -258,6 +259,7 @@ func runTestAlertCommand(cfg *config.Config, out io.Writer) int {
 		return 1
 	}
 	alerter := notifier.NewAlerter(cfg.Notifications.Email, store)
+	alerter.SetDashboardURL(cfg.Web.PublicURL)
 	if err := alerter.SendTestEmail(context.Background()); err != nil {
 		fmt.Fprintf(out, "Test alert failed: %v\n", err)
 		return 1
